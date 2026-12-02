@@ -1,0 +1,2056 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import * as echarts from 'echarts';
+import {
+  useReactTable,
+  getCoreRowModel,
+  getSortedRowModel,
+  getFilteredRowModel,
+  flexRender,
+  createColumnHelper,
+  type SortingState
+} from '@tanstack/react-table';
+import * as XLSX from 'xlsx';
+import {
+  ArrowUpRight,
+  ArrowDownRight,
+  Download,
+  Search,
+  Sparkles,
+  ArrowUpDown,
+  Filter,
+  X,
+  ChevronLeft,
+  ChevronRight,
+  ChevronsLeft,
+  ChevronsRight
+} from 'lucide-react';
+import type { ChartConfig, NumberFormatType } from '@wondertech/shared';
+import { COLOR_PALETTES } from '@wondertech/shared';
+import { ErrorBoundary } from '../components/ErrorBoundary';
+
+/** Coerce any cell value to a finite number (handles '1,234.5', '$99', bigint strings, null). */
+function toNum(v: unknown): number {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+  if (v === null || v === undefined || v === '') return 0;
+  const n = Number(String(v).replace(/[^0-9.eE+-]/g, ''));
+  return Number.isFinite(n) ? n : 0;
+}
+
+export function formatMetricValue(
+  val: unknown,
+  format: NumberFormatType = 'number',
+  currencySymbol = '$'
+): string {
+  if (val === null || val === undefined || val === '') return '—';
+  const n = Number(val);
+  if (!Number.isFinite(n)) return String(val);
+
+  if (format === 'percent') return `${Number(n.toFixed(2)).toLocaleString()}%`;
+  if (format === 'integer') return Math.round(n).toLocaleString();
+  if (format === 'currency') {
+    const abs = Math.abs(n);
+    const sign = n < 0 ? '-' : '';
+    if (abs >= 1e9) return `${sign}${currencySymbol}${(abs / 1e9).toFixed(2)}B`;
+    if (abs >= 1e6) return `${sign}${currencySymbol}${(abs / 1e6).toFixed(2)}M`;
+    if (abs >= 1e4) return `${sign}${currencySymbol}${(abs / 1e3).toFixed(1)}K`;
+    return `${sign}${currencySymbol}${abs.toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
+  }
+  if (format === 'compact') {
+    const abs = Math.abs(n);
+    const sign = n < 0 ? '-' : '';
+    if (abs >= 1e9) return `${sign}${(abs / 1e9).toFixed(2)}B`;
+    if (abs >= 1e6) return `${sign}${(abs / 1e6).toFixed(2)}M`;
+    if (abs >= 1e3) return `${sign}${(abs / 1e3).toFixed(1)}K`;
+  }
+  return n.toLocaleString(undefined, { maximumFractionDigits: 2 });
+}
+
+function linearRegression(values: number[]): { slope: number; intercept: number; r2: number; fitted: number[] } {
+  const n = values.length;
+  if (n < 2) return { slope: 0, intercept: values[0] || 0, r2: 0, fitted: values };
+  let sumX = 0, sumY = 0, sumXY = 0, sumXX = 0;
+  for (let i = 0; i < n; i++) {
+    sumX += i;
+    sumY += values[i];
+    sumXY += i * values[i];
+    sumXX += i * i;
+  }
+  const denom = n * sumXX - sumX * sumX;
+  const slope = denom !== 0 ? (n * sumXY - sumX * sumY) / denom : 0;
+  const intercept = (sumY - slope * sumX) / n;
+  const fitted = values.map((_, i) => Math.round((intercept + slope * i) * 100) / 100);
+  const meanY = sumY / n;
+  let ssTot = 0, ssRes = 0;
+  for (let i = 0; i < n; i++) {
+    ssTot += (values[i] - meanY) ** 2;
+    ssRes += (values[i] - fitted[i]) ** 2;
+  }
+  const r2 = ssTot > 0 ? Math.max(0, Math.min(1, 1 - ssRes / ssTot)) : 0;
+  return { slope, intercept, r2: Math.round(r2 * 100) / 100, fitted };
+}
+
+function detectAnomaliesZScore(values: number[], threshold = 1.65): { index: number; value: number; z: number }[] {
+  if (values.length < 5) return [];
+  const mean = values.reduce((a, b) => a + b, 0) / values.length;
+  const variance = values.reduce((a, b) => a + (b - mean) ** 2, 0) / values.length;
+  const std = Math.sqrt(variance);
+  if (std === 0) return [];
+  const out: { index: number; value: number; z: number }[] = [];
+  values.forEach((v, idx) => {
+    const z = (v - mean) / std;
+    if (Math.abs(z) >= threshold) {
+      out.push({ index: idx, value: v, z: Math.round(z * 100) / 100 });
+    }
+  });
+  return out;
+}
+
+/**
+ * Automatically compute the ideal height for any visual based on chart type
+ * and actual data volume so charts, maps, tables, and KPIs fit completely
+ * without clipping, overflowing, or wasting space.
+ */
+export function computeDynamicVisualHeight(
+  config: ChartConfig,
+  rows: Record<string, unknown>[],
+  columns: { name: string; type: string }[]
+): number {
+  const n = rows.length;
+  switch (config.chartType) {
+    case 'kpi':
+      return config.kpiSparkline && n > 1 ? 156 : 112;
+    case 'gauge':
+      return 230;
+    case 'map':
+      return 480;
+    case 'bar_horizontal':
+    case 'bullet': {
+      const xKey = config.xField || columns[0]?.name;
+      const maxLen = xKey ? Math.max(0, ...rows.map((r) => String(r[xKey] ?? '').length)) : 0;
+      const perRow = maxLen > 28 ? 44 : 36;
+      return Math.min(720, Math.max(300, Math.min(n, 16) * perRow + 84));
+    }
+    case 'heatmap': {
+      const yField = config.seriesField || columns[1]?.name;
+      const distinctY = yField ? new Set(rows.map((r) => String(r[yField] ?? ''))).size : 6;
+      return Math.min(600, Math.max(320, distinctY * 44 + 120));
+    }
+    case 'treemap':
+    case 'sunburst':
+    case 'sankey':
+    case 'funnel':
+    case 'radar':
+    case 'scatter':
+      return 410;
+    case 'combo':
+    case 'waterfall':
+      return 380;
+    case 'donut':
+    case 'pie':
+      return Math.min(440, Math.max(320, 260 + Math.min(n, 10) * 16));
+    case 'bar':
+    case 'bar_stacked':
+    case 'bar_stacked_100':
+    case 'line':
+    case 'area':
+    case 'area_stacked': {
+      const xKey = config.xField || columns[0]?.name;
+      const maxLen = xKey ? Math.max(0, ...rows.map((r) => String(r[xKey] ?? '').length)) : 0;
+      const labelExtra = maxLen > 18 ? 90 : maxLen > 10 ? 55 : 0;
+      return Math.min(540, (config.showDataZoom || n > 12 ? 400 : 350) + labelExtra);
+    }
+    default:
+      return 360;
+  }
+}
+
+export interface VisualRendererProps {
+  config: ChartConfig;
+  rows: Record<string, unknown>[];
+  columns: { name: string; type: string }[];
+  darkMode?: boolean;
+  height?: number | string;
+  whatIfPercent?: number;
+  onDataClick?: (field: string, value: string, row?: Record<string, unknown>) => void;
+  onChartReady?: (instance: echarts.ECharts | null) => void;
+  /** Values currently selected in page slicers; a map zooms to and highlights a matching region. */
+  focusValues?: string[];
+}
+
+/**
+ * Public entry point. Each visual kind is its own component so React hook order
+ * never changes when the user switches chart type (that crashed the whole app before),
+ * and every visual is isolated by an Error Boundary.
+ */
+export const VisualRenderer: React.FC<VisualRendererProps> = (props) => {
+  const safeRows = Array.isArray(props.rows) ? props.rows.filter((r) => r && typeof r === 'object') : [];
+  const safeCols = Array.isArray(props.columns) && props.columns.length > 0
+    ? props.columns
+    : safeRows[0]
+      ? Object.keys(safeRows[0]).map((name) => ({ name, type: typeof safeRows[0][name] === 'number' ? 'DOUBLE' : 'VARCHAR' }))
+      : [];
+  const config: ChartConfig = {
+    ...(props.config || ({} as ChartConfig)),
+    palette: props.config?.palette || 'metabase',
+    numberFormat: props.config?.numberFormat || 'number',
+    chartType: props.config?.chartType || 'bar',
+    yFields: Array.isArray(props.config?.yFields) ? props.config.yFields : []
+  };
+  const resolvedHeight =
+    props.height === undefined || props.height === 'auto'
+      ? computeDynamicVisualHeight(config, safeRows, safeCols)
+      : props.height;
+
+  if (safeRows.length === 0) {
+    return (
+      <div
+        className="flex flex-col items-center justify-center text-center text-xs text-slate-400 gap-1"
+        style={{ height: typeof resolvedHeight === 'number' ? `${Math.min(resolvedHeight, 160)}px` : '140px' }}
+      >
+        <span className="font-semibold">No rows to display</span>
+        <span className="text-[11px]">The query ran successfully but returned 0 rows (check filters).</span>
+      </div>
+    );
+  }
+
+  return (
+    <ErrorBoundary variant="card" label={`Visual "${config.title || config.chartType}"`} resetKey={`${config.chartType}|${safeRows.length}|${props.darkMode}`}>
+      <VisualRendererCore {...props} config={config} rows={safeRows} columns={safeCols} height={resolvedHeight} />
+    </ErrorBoundary>
+  );
+};
+
+const VisualRendererCore: React.FC<VisualRendererProps> = ({
+  config,
+  rows,
+  columns,
+  darkMode = true,
+  height = 'auto',
+  whatIfPercent = 0,
+  onDataClick,
+  onChartReady,
+  focusValues
+}) => {
+  // Per-visual dynamic Power BI filters (works universally on any dataset & visual)
+  const [localFilters, setLocalFilters] = useState<Record<string, string>>({});
+  const [filtersOpen, setFiltersOpen] = useState(false);
+
+  // Reset local filters when the underlying dataset columns change
+  const colSig = columns.map((c) => c.name).join('|');
+  useEffect(() => {
+    setLocalFilters({});
+  }, [colSig, config.chartType]);
+
+  // Discover filterable categorical/text columns (2..500 distinct values, non-numeric, non-ID)
+  const filterableDims = useMemo(() => {
+    if (rows.length <= 1 || config.chartType === 'kpi' || config.chartType === 'multi_kpi') return [];
+    const dims: { name: string; values: string[] }[] = [];
+    for (const c of columns) {
+      if (isNumericCol(c, rows) || isIdName(c.name)) continue;
+      const uniq = new Set<string>();
+      for (const r of rows) {
+        const v = r[c.name];
+        if (v !== null && v !== undefined && String(v).trim() !== '') {
+          uniq.add(String(v));
+          if (uniq.size > 500) break;
+        }
+      }
+      if (uniq.size >= 2 && uniq.size <= 500) {
+        dims.push({ name: c.name, values: [...uniq].sort((a, b) => a.localeCompare(b)) });
+      }
+    }
+    return dims.slice(0, 3);
+  }, [rows, columns, config.chartType]);
+
+  const activeLocalFilterCount = Object.values(localFilters).filter((v) => v && v !== 'ALL').length;
+
+  // Apply per-visual filters + live What-If scenario multiplier
+  const displayRows = useMemo(() => {
+    let filtered = rows;
+    if (activeLocalFilterCount > 0) {
+      filtered = rows.filter((r) =>
+        Object.entries(localFilters).every(([col, val]) => !val || val === 'ALL' || String(r[col] ?? '') === val)
+      );
+    }
+    if (!whatIfPercent || whatIfPercent === 0) return filtered;
+    const mult = 1 + whatIfPercent / 100;
+    return filtered.map((r) => {
+      const next = { ...r };
+      for (const yf of config.yFields || []) {
+        if (typeof next[yf] === 'number' && !/(pct|percent|rate|margin_pct|count|orders|score|rating)/i.test(yf)) {
+          next[yf] = Math.round((next[yf] as number) * mult * 100) / 100;
+        }
+      }
+      if (config.secondaryYField && typeof next[config.secondaryYField] === 'number' && !/(pct|percent|rate|count|orders)/i.test(config.secondaryYField)) {
+        next[config.secondaryYField] = Math.round((next[config.secondaryYField] as number) * mult * 100) / 100;
+      }
+      return next;
+    });
+  }, [rows, localFilters, activeLocalFilterCount, whatIfPercent, config.yFields, config.secondaryYField]);
+
+  const palette = COLOR_PALETTES[config.palette] || COLOR_PALETTES.powerbi;
+  const xField = config.xField && columns.some((c) => c.name === config.xField) ? config.xField : columns[0]?.name || '';
+  const validY = (config.yFields || []).filter((f) => columns.some((c) => c.name === f));
+  const yFields = validY.length ? validY : [columns[columns.length - 1]?.name].filter(Boolean);
+  const primaryY = yFields[0] || '';
+
+  const showFilterBarAlways =
+    filterableDims.length > 0 &&
+    (config.chartType === 'table' || config.chartType === 'pivot' || config.chartType === 'cards' || config.chartType === 'map');
+
+  const renderVisualFilterBar = () => {
+    if (filterableDims.length === 0) return null;
+    if (!showFilterBarAlways && !filtersOpen && activeLocalFilterCount === 0) {
+      return (
+        <div className="flex justify-end mb-1.5 no-print">
+          <button
+            type="button"
+            onClick={() => setFiltersOpen(true)}
+            className="inline-flex items-center gap-1 text-[10.5px] font-semibold px-2 py-0.5 rounded-md border border-[#E2E8F0] dark:border-slate-700 text-[#696E7B] dark:text-slate-400 hover:border-[#509EE3] hover:text-[#509EE3] cursor-pointer transition"
+          >
+            <Filter className="w-3 h-3" /> Slice / Filter ({filterableDims.length})
+          </button>
+        </div>
+      );
+    }
+    return (
+      <div className="flex flex-wrap items-center gap-2 mb-2 px-2.5 py-1.5 rounded-xl bg-[#F7F9FC] dark:bg-slate-900/70 border border-[#E8EDF3] dark:border-slate-800 text-[11px] no-print">
+        <span className="inline-flex items-center gap-1 font-bold text-[#509EE3] shrink-0">
+          <Filter className="w-3 h-3" /> Filter:
+        </span>
+        {filterableDims.map((dim) => (
+          <label key={dim.name} className="inline-flex items-center gap-1.5">
+            <span className="text-[#696E7B] dark:text-slate-400 font-semibold">{labelOf(dim.name)}:</span>
+            <select
+              value={localFilters[dim.name] || 'ALL'}
+              onChange={(e) => setLocalFilters((prev) => ({ ...prev, [dim.name]: e.target.value }))}
+              className="px-2 py-0.5 rounded-lg bg-white dark:bg-slate-950 border border-[#D8E0EA] dark:border-slate-700 text-[#22242B] dark:text-slate-100 text-[11px] max-w-[175px] focus:outline-none focus:border-[#509EE3] cursor-pointer"
+            >
+              <option value="ALL">All ({dim.values.length})</option>
+              {dim.values.map((v) => (
+                <option key={v} value={v}>
+                  {v}
+                </option>
+              ))}
+            </select>
+          </label>
+        ))}
+        {activeLocalFilterCount > 0 && (
+          <button
+            type="button"
+            onClick={() => setLocalFilters({})}
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-rose-50 dark:bg-rose-500/15 text-rose-600 dark:text-rose-400 font-bold hover:underline cursor-pointer"
+          >
+            <X className="w-3 h-3" /> Reset
+          </button>
+        )}
+        {!showFilterBarAlways && activeLocalFilterCount === 0 && (
+          <button
+            type="button"
+            onClick={() => setFiltersOpen(false)}
+            className="ml-auto text-slate-400 hover:text-slate-600 cursor-pointer"
+            title="Hide filter bar"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        )}
+      </div>
+    );
+  };
+
+  if (config.chartType === 'kpi') {
+    return <KpiVisual config={config} rows={displayRows} primaryY={primaryY} palette={palette} darkMode={darkMode} />;
+  }
+
+  if (config.chartType === 'multi_kpi') {
+    return <MultiKpiVisual config={config} rows={displayRows} columns={columns} palette={palette} />;
+  }
+
+  if (displayRows.length === 0) {
+    return (
+      <div>
+        {renderVisualFilterBar()}
+        <div className="py-8 text-center text-xs text-slate-400">
+          No matching rows for the selected visual filter.{' '}
+          <button type="button" onClick={() => setLocalFilters({})} className="text-[#509EE3] font-bold hover:underline cursor-pointer">
+            Reset filter
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (config.chartType === 'map') {
+    return (
+      <div>
+        {renderVisualFilterBar()}
+        <MapVisual
+          config={config}
+          rows={displayRows}
+          columns={columns}
+          palette={palette}
+          darkMode={darkMode}
+          height={typeof height === 'number' ? Math.max(height, 440) : height}
+          onDataClick={onDataClick}
+          focusValues={focusValues}
+        />
+      </div>
+    );
+  }
+
+  if (config.chartType === 'cards') {
+    return (
+      <div>
+        {renderVisualFilterBar()}
+        <CardsVisual config={config} rows={displayRows} columns={columns} palette={palette} onDataClick={onDataClick} />
+      </div>
+    );
+  }
+
+  if (config.chartType === 'table' || config.chartType === 'pivot') {
+    return (
+      <div>
+        {renderVisualFilterBar()}
+        <DataGridVisual
+          rows={displayRows}
+          columns={columns}
+          config={config}
+          darkMode={darkMode}
+          onRowClick={(r) => xField && onDataClick?.(xField, String(r[xField] ?? ''), r)}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      {renderVisualFilterBar()}
+      <EChartVisual
+        config={{ ...config, secondaryYField: config.secondaryYField && columns.some((c) => c.name === config.secondaryYField) ? config.secondaryYField : undefined }}
+        displayRows={displayRows}
+        columns={columns}
+        darkMode={darkMode}
+        height={height}
+        palette={palette}
+        xField={xField}
+        yFields={yFields}
+        primaryY={primaryY}
+        onDataClick={onDataClick}
+        onChartReady={onChartReady}
+      />
+    </div>
+  );
+};
+
+const KpiVisual: React.FC<{
+  config: ChartConfig;
+  rows: Record<string, unknown>[];
+  primaryY: string;
+  palette: string[];
+  darkMode: boolean;
+}> = ({ config, rows, primaryY, palette, darkMode }) => {
+  const val = rows[0]?.[primaryY] ?? null;
+  const delta = config.kpiDeltaPercent;
+  // Only draw a sparkline from REAL rows — never fabricate a trend from a single value
+  const sparkValues = rows.length > 1 ? rows.map((r) => toNum(r[primaryY])) : [];
+  const max = Math.max(...sparkValues.map(Math.abs), 1);
+
+  return (
+    <div className="flex flex-col justify-between h-full py-1 px-1">
+      <div>
+        <div
+          className="text-3xl md:text-4xl font-extrabold tracking-tight tabular-nums"
+          style={{ color: darkMode ? '#f8fafc' : '#0f172a' }}
+        >
+          {formatMetricValue(val, config.numberFormat, config.currencySymbol)}
+        </div>
+        {primaryY && <div className="mt-0.5 text-[11px] text-slate-400 capitalize">{primaryY.replace(/_/g, ' ')}</div>}
+        {delta !== undefined && delta !== null && Number.isFinite(delta) && (
+          <div className="mt-2 flex items-center gap-2">
+            <span
+              className={`inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-xs font-bold ${
+                delta >= 0
+                  ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30'
+                  : 'bg-rose-500/15 text-rose-600 dark:text-rose-400 border border-rose-500/30'
+              }`}
+            >
+              {delta >= 0 ? <ArrowUpRight className="w-3.5 h-3.5" /> : <ArrowDownRight className="w-3.5 h-3.5" />}
+              {delta >= 0 ? '+' : ''}
+              {delta}%
+            </span>
+            {config.kpiComparisonText && <span className="text-xs text-slate-400">{config.kpiComparisonText}</span>}
+          </div>
+        )}
+      </div>
+      {config.kpiSparkline && sparkValues.length > 1 && (
+        <div className="mt-3 h-10 flex items-end gap-1">
+          {sparkValues.slice(-24).map((sv, i, arr) => (
+            <div
+              key={i}
+              className="flex-1 rounded-t-sm transition-all"
+              style={{
+                height: `${Math.max(12, Math.round((Math.abs(sv) / max) * 100))}%`,
+                background: i === arr.length - 1 ? palette[0] : `${palette[0]}55`
+              }}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
+
+const isNumericCol = (c: { name: string; type: string }, rows: Record<string, unknown>[]) =>
+  /(INT|DOUBLE|FLOAT|DECIMAL|NUMERIC|REAL)/i.test(c.type) || typeof rows[0]?.[c.name] === 'number';
+const isPctName = (n: string) => /(pct|percent|share|^of_votes$)/i.test(n);
+const isIdName = (n: string) => /(^id$|_id$|^sn$|^sno$|_no$)/i.test(n);
+const labelOf = (n: string) =>
+  /^(pct|percent|share)$/i.test(n)
+    ? '% of Total'
+    : n.replace(/_pct$/i, ' %').replace(/_/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase());
+const fmtCell = (name: string, v: unknown, config: ChartConfig) =>
+  typeof v === 'number' || (v !== null && v !== '' && Number.isFinite(Number(v)) && typeof v !== 'string')
+    ? formatMetricValue(v, isPctName(name) ? 'percent' : config.fieldFormats?.[name] || (config.numberFormat === 'currency' ? 'currency' : 'number'), config.currencySymbol)
+    : String(v ?? '—');
+
+/** Accent colour for a row: explicit category colours first, then the palette by position. */
+function accentFor(config: ChartConfig, row: Record<string, unknown>, idx: number, palette: string[]): string {
+  const key = config.colorField ? String(row[config.colorField] ?? '') : '';
+  if (key && config.categoryColors?.[key]) return config.categoryColors[key];
+  for (const v of Object.values(row)) {
+    if (typeof v === 'string' && config.categoryColors?.[v]) return config.categoryColors[v];
+  }
+  return palette[idx % palette.length];
+}
+
+/** Power BI "multi-row card": one result row shown as a row of coloured KPI tiles. */
+const MultiKpiVisual: React.FC<{
+  config: ChartConfig;
+  rows: Record<string, unknown>[];
+  columns: { name: string; type: string }[];
+  palette: string[];
+}> = ({ config, rows, columns, palette }) => {
+  const row = rows[0] || {};
+  const cols = columns.filter((c) => !isIdName(c.name));
+  return (
+    <div className="grid gap-3 h-full" style={{ gridTemplateColumns: `repeat(auto-fit, minmax(${cols.length > 4 ? 130 : 160}px, 1fr))` }}>
+      {cols.map((c, i) => {
+        const color = config.categoryColors?.[c.name] || palette[i % palette.length];
+        return (
+          <div
+            key={c.name}
+            className="rounded-xl px-4 py-3 flex flex-col justify-center border"
+            style={{ background: `${color}1A`, borderColor: `${color}55` }}
+          >
+            <div className="text-2xl md:text-3xl font-extrabold tabular-nums text-[#22242B] dark:text-white truncate">
+              {fmtCell(c.name, row[c.name], config)}
+            </div>
+            <div className="text-[11px] font-semibold uppercase tracking-wide text-[#696E7B] dark:text-slate-400 mt-0.5">{labelOf(c.name)}</div>
+          </div>
+        );
+      })}
+    </div>
+  );
+};
+
+/**
+ * One card per row. "strip" = compact tiles (party + seats) in a horizontally scrolling strip;
+ * "record" = large detail cards (winner / runner-up / 2nd runner-up). Clicking a card cross-filters.
+ */
+const CardsVisual: React.FC<{
+  config: ChartConfig;
+  rows: Record<string, unknown>[];
+  columns: { name: string; type: string }[];
+  palette: string[];
+  onDataClick?: VisualRendererProps['onDataClick'];
+}> = ({ config, rows, columns, palette, onDataClick }) => {
+  const textCols = columns.filter((c) => !isNumericCol(c, rows) && !isIdName(c.name));
+  const numCols = columns.filter((c) => isNumericCol(c, rows) && !isIdName(c.name));
+  const headCol = (config.xField && columns.some((c) => c.name === config.xField) ? config.xField : textCols[0]?.name) || columns[0]?.name;
+  const style = config.cardStyle || (rows.length <= 4 && columns.length >= 4 ? 'record' : 'strip');
+  const click = (row: Record<string, unknown>) => headCol && onDataClick?.(headCol, String(row[headCol] ?? ''), row);
+
+  if (style === 'strip') {
+    const valueCol = (config.yFields || []).find((f) => numCols.some((c) => c.name === f)) || numCols[0]?.name;
+    const subCols = textCols.filter((c) => c.name !== headCol).slice(0, 1);
+    return (
+      <div className="flex gap-2.5 overflow-x-auto pb-1 h-full items-stretch">
+        {rows.map((row, i) => {
+          const color = accentFor(config, row, i, palette);
+          return (
+            <button
+              key={i}
+              type="button"
+              onClick={() => click(row)}
+              className="min-w-[96px] shrink-0 rounded-xl border border-[#E8EDF3] dark:border-slate-700 bg-white dark:bg-slate-900 hover:shadow-md hover:-translate-y-0.5 transition px-3 py-2.5 flex flex-col items-center justify-center text-center cursor-pointer"
+              style={{ borderTop: `4px solid ${color}` }}
+              title={String(row[headCol] ?? '')}
+            >
+              <span className="text-[11px] font-bold text-[#22242B] dark:text-slate-100 leading-tight line-clamp-2 max-w-[110px]">
+                {String(row[headCol] ?? '—').replace(/^.* - /, '')}
+              </span>
+              {subCols.map((c) => (
+                <span key={c.name} className="text-[10px] text-[#7C8391] dark:text-slate-400 truncate max-w-[110px]">{String(row[c.name] ?? '')}</span>
+              ))}
+              {valueCol && (
+                <span className="mt-1 text-xl font-extrabold tabular-nums" style={{ color }}>
+                  {fmtCell(valueCol, row[valueCol], config)}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+    );
+  }
+
+  // Record cards: a position-like column is the badge (WON / RUNNER UP / 2ND RUNNER UP), a name column the headline.
+  const looksLikePosition = (c: { name: string }) =>
+    /(position|rank|status|result|outcome|role|place|label)/i.test(c.name) ||
+    rows.some((r) => /^(won|winner|winning|runner|lost|2nd|3rd|first|second|third)/i.test(String(r[c.name] ?? '')));
+  const badgeCol = textCols.length >= 2 ? (textCols.find(looksLikePosition) || textCols[0]).name : undefined;
+  const titleCol = badgeCol
+    ? (textCols.find((c) => c.name !== badgeCol && /(candidate|name|title|winner)/i.test(c.name)) || textCols.find((c) => c.name !== badgeCol)!).name
+    : headCol;
+  const restText = textCols.filter((c) => c.name !== badgeCol && c.name !== titleCol);
+  const visibleRows = rows.length > 6 ? rows.slice(0, 3) : rows;
+  const podiumColor = (badgeText: string, idx: number, row: Record<string, unknown>) => {
+    const b = badgeText.toLowerCase();
+    if (/won|winner|1st|first/.test(b)) return '#16A34A';
+    if (/2nd|second runner|3rd|third/.test(b)) return '#F97316';
+    if (/runner/.test(b)) return '#2563EB';
+    return accentFor(config, row, idx, ['#16A34A', '#2563EB', '#F97316', ...palette]);
+  };
+  return (
+    <div className="space-y-2 h-full">
+      {rows.length > 6 && (
+        <div className="text-[11px] text-[#696E7B] dark:text-slate-400">
+          Showing top 3 podium cards of {rows.length} rows (slicer filters to 1 entity on the live dashboard).
+        </div>
+      )}
+      <div className="grid gap-4" style={{ gridTemplateColumns: `repeat(auto-fit, minmax(220px, 1fr))` }}>
+        {visibleRows.map((row, i) => {
+          const badgeVal = badgeCol ? String(row[badgeCol] ?? '') : '';
+          const color = podiumColor(badgeVal, i, row);
+          return (
+            <button
+              key={i}
+              type="button"
+              onClick={() => click(row)}
+              className="rounded-2xl border-2 bg-white dark:bg-slate-900 overflow-hidden text-center flex flex-col items-stretch hover:shadow-lg hover:-translate-y-0.5 transition cursor-pointer"
+              style={{ borderColor: color }}
+            >
+              {badgeVal && (
+                <div className="px-4 py-2 text-sm font-extrabold uppercase tracking-wider text-white" style={{ background: color }}>
+                  {badgeVal}
+                </div>
+              )}
+              <div className="px-4 py-4 flex-1 flex flex-col items-center gap-1.5">
+                <span className="text-sm md:text-base font-extrabold text-[#22242B] dark:text-white leading-tight">
+                  {String(row[titleCol] ?? '—')}
+                </span>
+                {restText.map((c) => (
+                  <span
+                    key={c.name}
+                    className="inline-block px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#EEF6FC] dark:bg-sky-500/15 text-[#2C6FA8] dark:text-sky-300"
+                  >
+                    {String(row[c.name] ?? '')}
+                  </span>
+                ))}
+                <div className="mt-2 pt-2 border-t border-[#F0F3F6] dark:border-slate-800 w-full space-y-1">
+                  {numCols.map((c) => (
+                    <div key={c.name} className="flex items-center justify-between text-xs text-[#4C5773] dark:text-slate-300 px-1">
+                      <span className="font-medium text-[#696E7B] dark:text-slate-400">{labelOf(c.name)}</span>
+                      <span className="font-extrabold tabular-nums text-[#22242B] dark:text-white">{fmtCell(c.name, row[c.name], config)}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+};
+
+interface EChartVisualProps {
+  config: ChartConfig;
+  displayRows: Record<string, unknown>[];
+  columns: { name: string; type: string }[];
+  darkMode: boolean;
+  height: number | string;
+  palette: string[];
+  xField: string;
+  yFields: string[];
+  primaryY: string;
+  onDataClick?: VisualRendererProps['onDataClick'];
+  onChartReady?: VisualRendererProps['onChartReady'];
+}
+
+const EChartVisual: React.FC<EChartVisualProps> = ({
+  config,
+  displayRows,
+  columns,
+  darkMode,
+  height,
+  palette,
+  xField,
+  yFields,
+  primaryY,
+  onDataClick,
+  onChartReady
+}) => {
+  const chartDivRef = useRef<HTMLDivElement | null>(null);
+  const chartInstRef = useRef<echarts.ECharts | null>(null);
+  const clickRef = useRef(onDataClick);
+  clickRef.current = onDataClick;
+  const rowsRef = useRef(displayRows);
+  rowsRef.current = displayRows;
+
+  // Render ECharts Interactive Visual
+  const option = useMemo(() => {
+    const txt = darkMode ? '#cbd5e1' : '#334155';
+    const subTxt = darkMode ? '#94a3b8' : '#64748b';
+    const gridLine = darkMode ? '#1e293b' : '#e2e8f0';
+    const tooltipBg = darkMode ? '#0f172a' : '#ffffff';
+    const tooltipBorder = darkMode ? '#334155' : '#cbd5e1';
+
+    const baseTooltip = {
+      backgroundColor: tooltipBg,
+      borderColor: tooltipBorder,
+      textStyle: { color: darkMode ? '#f8fafc' : '#0f172a', fontSize: 12 }
+    };
+
+    const labels = displayRows.map((r) => String(r[xField] ?? ''));
+    const primaryVals = displayRows.map((r) => toNum(r[primaryY]));
+
+    // Gauge / Speedometer
+    if (config.chartType === 'gauge') {
+      const val = toNum(displayRows[0]?.[primaryY]);
+      const maxVal = config.numberFormat === 'percent' ? Math.max(100, Math.ceil(val)) : Math.max(val * 1.35, (config.targetValue || 0) * 1.25, 10);
+      return {
+        color: palette,
+        series: [
+          {
+            type: 'gauge',
+            startAngle: 205,
+            endAngle: -25,
+            min: 0,
+            max: maxVal,
+            progress: { show: true, width: 15, roundCap: true },
+            pointer: { show: true, length: '55%', width: 4 },
+            axisLine: { roundCap: true, lineStyle: { width: 15, color: [[1, gridLine]] } },
+            axisTick: { show: false },
+            splitLine: { show: false },
+            axisLabel: { show: false },
+            title: { show: true, offsetCenter: [0, '68%'], fontSize: 11, color: subTxt },
+            detail: {
+              valueAnimation: true,
+              fontSize: 22,
+              fontWeight: 800,
+              offsetCenter: [0, '28%'],
+              color: darkMode ? '#f8fafc' : '#0f172a',
+              formatter: (v: number) => formatMetricValue(v, config.numberFormat, config.currencySymbol)
+            },
+            data: [{ value: val, name: config.targetValue ? `Target: ${formatMetricValue(config.targetValue, config.numberFormat, config.currencySymbol)}` : '' }]
+          }
+        ]
+      };
+    }
+
+    // Bullet Target Chart (Tableau Classic)
+    if (config.chartType === 'bullet') {
+      const targetVal = config.targetValue || (Math.max(...primaryVals, 1) * 0.9);
+      return {
+        color: palette,
+        tooltip: { ...baseTooltip, trigger: 'axis' },
+        grid: { left: 105, right: 24, top: 18, bottom: 28 },
+        xAxis: { type: 'value', axisLabel: { color: txt }, splitLine: { lineStyle: { color: gridLine } } },
+        yAxis: { type: 'category', data: labels, axisLabel: { color: txt } },
+        series: [
+          {
+            name: 'Target Band',
+            type: 'bar',
+            barWidth: 22,
+            barGap: '-100%',
+            itemStyle: { color: darkMode ? '#1e293b' : '#e2e8f0', borderRadius: 4 },
+            data: labels.map(() => Math.round(targetVal * 1.15))
+          },
+          {
+            name: primaryY,
+            type: 'bar',
+            barWidth: 12,
+            itemStyle: { color: palette[0], borderRadius: 4 },
+            data: primaryVals,
+            markLine: {
+              symbol: 'none',
+              lineStyle: { color: '#f59e0b', width: 2, type: 'dashed' },
+              data: [{ xAxis: targetVal, name: 'Target' }]
+            }
+          }
+        ]
+      };
+    }
+
+    // Donut & Pie (Exact Metabase left-legend % + center total callout!)
+    if (config.chartType === 'donut' || config.chartType === 'pie') {
+      const total = primaryVals.reduce((a, b) => a + b, 0);
+      const pieData = displayRows.map((r) => {
+        const name = String(r[xField] ?? 'Unknown');
+        const color = config.categoryColors?.[name] || (config.colorField ? config.categoryColors?.[String(r[config.colorField] ?? '')] : undefined);
+        return { name, value: toNum(r[primaryY]), ...(color ? { itemStyle: { color } } : {}) };
+      });
+      return {
+        color: palette,
+        tooltip: {
+          ...baseTooltip,
+          trigger: 'item',
+          formatter: (p: { name: string; value: number; percent: number }) =>
+            `<strong>${p.name}</strong><br/>${formatMetricValue(p.value, config.numberFormat, config.currencySymbol)} (${p.percent}%)`
+        },
+        legend:
+          config.showLegend !== false
+            ? {
+                orient: 'vertical',
+                left: '4%',
+                top: 'middle',
+                icon: 'circle',
+                itemWidth: 9,
+                itemHeight: 9,
+                textStyle: { color: txt, fontSize: 12 },
+                formatter: (name: string) => {
+                  const found = pieData.find((d) => d.name === name);
+                  const pct = total > 0 && found ? ((found.value / total) * 100).toFixed(1) : '0.0';
+                  return `${name}   ${pct}%`;
+                }
+              }
+            : undefined,
+        title:
+          config.chartType === 'donut'
+            ? {
+                text: formatMetricValue(total, config.numberFormat, config.currencySymbol),
+                subtext: 'Total',
+                left: '58%',
+                top: '43%',
+                textAlign: 'center',
+                textStyle: { fontSize: 22, fontWeight: 800, color: darkMode ? '#f8fafc' : '#22242B' },
+                subtextStyle: { fontSize: 12, color: subTxt }
+              }
+            : undefined,
+        series: [
+          {
+            type: 'pie',
+            radius: config.chartType === 'donut' ? ['54%', '82%'] : '76%',
+            center: ['58%', '50%'],
+            itemStyle: { borderRadius: 2, borderColor: darkMode ? '#0f172a' : '#ffffff', borderWidth: 2.5 },
+            label: { show: false },
+            data: pieData
+          }
+        ]
+      };
+    }
+
+    // Treemap & Sunburst (Tableau Hierarchy)
+    if (config.chartType === 'treemap' || config.chartType === 'sunburst') {
+      let data: unknown[];
+      if (config.seriesField && displayRows[0]?.[config.seriesField] !== undefined) {
+        const grouped = new Map<string, { name: string; value: number }[]>();
+        for (const r of displayRows) {
+          const parent = String(r[config.seriesField] ?? 'Other');
+          if (!grouped.has(parent)) grouped.set(parent, []);
+          grouped.get(parent)!.push({ name: String(r[xField] ?? ''), value: toNum(r[primaryY]) });
+        }
+        data = Array.from(grouped.entries()).map(([name, children]) => ({ name, children }));
+      } else {
+        data = displayRows.map((r) => ({ name: String(r[xField] ?? ''), value: toNum(r[primaryY]) }));
+      }
+      return {
+        color: palette,
+        tooltip: {
+          ...baseTooltip,
+          formatter: (p: { name: string; value: number }) =>
+            `<strong>${p.name}</strong><br/>${formatMetricValue(p.value, config.numberFormat, config.currencySymbol)}`
+        },
+        series: [
+          config.chartType === 'treemap'
+            ? {
+                type: 'treemap',
+                roam: false,
+                breadcrumb: { show: false },
+                itemStyle: { borderColor: darkMode ? '#0f172a' : '#fff', borderWidth: 2, gapWidth: 2 },
+                label: { show: true, formatter: '{b}\n{c}', color: '#fff', fontSize: 11 },
+                data
+              }
+            : {
+                type: 'sunburst',
+                radius: ['15%', '88%'],
+                label: { color: '#fff', fontSize: 10 },
+                data
+              }
+        ]
+      };
+    }
+
+    // Funnel (Power BI Sales Pipeline)
+    if (config.chartType === 'funnel') {
+      return {
+        color: palette,
+        tooltip: { ...baseTooltip, trigger: 'item' },
+        legend: { bottom: 0, textStyle: { color: txt, fontSize: 11 } },
+        series: [
+          {
+            type: 'funnel',
+            left: '10%',
+            right: '10%',
+            top: 12,
+            bottom: 36,
+            sort: 'descending',
+            gap: 3,
+            label: { show: true, position: 'inside', color: '#fff', fontWeight: 600, formatter: '{b}: {c}' },
+            data: displayRows.map((r) => ({ name: String(r[xField] ?? ''), value: toNum(r[primaryY]) }))
+          }
+        ]
+      };
+    }
+
+    // Waterfall Financial Bridge (Iconic Power BI Visual)
+    if (config.chartType === 'waterfall') {
+      let running = 0;
+      const baseData: (number | string)[] = [];
+      const posData: (number | string)[] = [];
+      const negData: (number | string)[] = [];
+      for (const v of primaryVals) {
+        if (v >= 0) {
+          baseData.push(Math.round(running * 100) / 100);
+          posData.push(v);
+          negData.push('-');
+        } else {
+          baseData.push(Math.round((running + v) * 100) / 100);
+          posData.push('-');
+          negData.push(Math.abs(v));
+        }
+        running += v;
+      }
+      // Add Total bar at end!
+      const wfLabels = [...labels, 'Total'];
+      baseData.push(0);
+      posData.push('-');
+      negData.push('-');
+      const totalBar = [...labels.map(() => '-'), Math.round(running * 100) / 100];
+
+      return {
+        tooltip: { ...baseTooltip, trigger: 'axis', axisPointer: { type: 'shadow' } },
+        grid: { left: 62, right: 20, top: 24, bottom: 38 },
+        xAxis: { type: 'category', data: wfLabels, axisLabel: { color: txt, fontSize: 11 } },
+        yAxis: {
+          type: 'value',
+          axisLabel: { color: txt, formatter: (v: number) => formatMetricValue(v, config.numberFormat, config.currencySymbol) },
+          splitLine: { lineStyle: { color: gridLine } }
+        },
+        series: [
+          { type: 'bar', stack: 'wf', itemStyle: { color: 'transparent' }, silent: true, data: baseData },
+          {
+            name: 'Increase',
+            type: 'bar',
+            stack: 'wf',
+            itemStyle: { color: '#10b981', borderRadius: [5, 5, 0, 0] },
+            label: { show: true, position: 'top', color: '#10b981', fontSize: 10, formatter: (p: { value: number }) => formatMetricValue(p.value, config.numberFormat, config.currencySymbol) },
+            data: posData
+          },
+          {
+            name: 'Decrease',
+            type: 'bar',
+            stack: 'wf',
+            itemStyle: { color: '#f43f5e', borderRadius: [5, 5, 0, 0] },
+            label: { show: true, position: 'bottom', color: '#f43f5e', fontSize: 10, formatter: (p: { value: number }) => '-' + formatMetricValue(p.value, config.numberFormat, config.currencySymbol) },
+            data: negData
+          },
+          {
+            name: 'Net Total',
+            type: 'bar',
+            stack: 'wf',
+            itemStyle: { color: palette[0], borderRadius: [5, 5, 0, 0] },
+            label: { show: true, position: 'top', color: txt, fontWeight: 700, fontSize: 10, formatter: (p: { value: number }) => formatMetricValue(p.value, config.numberFormat, config.currencySymbol) },
+            data: totalBar
+          }
+        ]
+      };
+    }
+
+    // Heatmap / Tableau Highlight Table
+    if (config.chartType === 'heatmap') {
+      const yCatField = config.seriesField || columns[1]?.name || xField;
+      const xs = Array.from(new Set(displayRows.map((r) => String(r[xField] ?? ''))));
+      const ys = Array.from(new Set(displayRows.map((r) => String(r[yCatField] ?? ''))));
+      const pts = displayRows.map((r) => [
+        xs.indexOf(String(r[xField] ?? '')),
+        ys.indexOf(String(r[yCatField] ?? '')),
+        toNum(r[primaryY])
+      ]);
+      const maxVal = Math.max(...pts.map((p) => p[2]), 1);
+      return {
+        tooltip: {
+          ...baseTooltip,
+          position: 'top',
+          formatter: (p: { value: number[] }) =>
+            `${xs[p.value[0]]} × ${ys[p.value[1]]}<br/><strong>${formatMetricValue(p.value[2], config.numberFormat, config.currencySymbol)}</strong>`
+        },
+        grid: { left: 105, right: 20, top: 14, bottom: 52 },
+        xAxis: { type: 'category', data: xs, axisLabel: { color: txt, fontSize: 11 } },
+        yAxis: { type: 'category', data: ys, axisLabel: { color: txt, fontSize: 11 } },
+        visualMap: {
+          min: 0,
+          max: maxVal,
+          calculable: true,
+          orient: 'horizontal',
+          left: 'center',
+          bottom: 0,
+          textStyle: { color: txt, fontSize: 10 },
+          inRange: { color: ['#1e3a8a', '#0284c7', '#10b981', '#f59e0b'] }
+        },
+        series: [
+          {
+            type: 'heatmap',
+            data: pts,
+            label: {
+              show: true,
+              color: '#ffffff',
+              fontSize: 10,
+              formatter: (p: { value: number[] }) => formatMetricValue(p.value[2], 'compact', config.currencySymbol)
+            }
+          }
+        ]
+      };
+    }
+
+    // Scatter / Bubble Plot
+    if (config.chartType === 'scatter') {
+      const xNumCol = columns.find((c) => typeof displayRows[0]?.[c.name] === 'number')?.name || xField;
+      const yNumCol = yFields.find((f) => f !== xNumCol) || primaryY;
+      const pts = displayRows.map((r) => [
+        toNum(r[xNumCol]),
+        toNum(r[yNumCol]),
+        config.sizeField ? Number(r[config.sizeField] ?? 10) : 14,
+        String(r[xField] ?? '')
+      ]);
+      return {
+        color: palette,
+        tooltip: {
+          ...baseTooltip,
+          formatter: (p: { value: (number | string)[] }) =>
+            `<strong>${p.value[3]}</strong><br/>${xNumCol}: ${p.value[0]}<br/>${yNumCol}: ${p.value[1]}`
+        },
+        grid: { left: 60, right: 24, top: 24, bottom: 38 },
+        xAxis: { type: 'value', name: xNumCol, axisLabel: { color: txt }, splitLine: { lineStyle: { color: gridLine } } },
+        yAxis: { type: 'value', name: yNumCol, axisLabel: { color: txt }, splitLine: { lineStyle: { color: gridLine } } },
+        series: [
+          {
+            type: 'scatter',
+            symbolSize: (d: number[]) => Math.max(10, Math.min(36, Math.sqrt(Math.abs(d[2] || 14)) * 2.5)),
+            itemStyle: { opacity: 0.85 },
+            data: pts
+          }
+        ]
+      };
+    }
+
+    // Radar Chart
+    if (config.chartType === 'radar') {
+      const maxVal = Math.max(...primaryVals, 1) * 1.1;
+      return {
+        color: palette,
+        tooltip: baseTooltip,
+        radar: {
+          indicator: labels.slice(0, 8).map((l) => ({ name: l, max: maxVal })),
+          axisName: { color: txt, fontSize: 11 }
+        },
+        series: [
+          {
+            type: 'radar',
+            data: yFields.map((yf) => ({
+              name: yf,
+              value: displayRows.slice(0, 8).map((r) => toNum(r[yf])),
+              areaStyle: { opacity: 0.22 }
+            }))
+          }
+        ]
+      };
+    }
+
+    // Sankey Flow Diagram
+    if (config.chartType === 'sankey') {
+      const targetField = config.seriesField || columns[1]?.name || xField;
+      const nodeSet = new Set<string>();
+      const links: { source: string; target: string; value: number }[] = [];
+      for (const r of displayRows) {
+        const s = String(r[xField] ?? 'Source');
+        const t = String(r[targetField] ?? 'Target') + (s === String(r[targetField]) ? ' ' : '');
+        const v = Math.max(0.01, toNum(r[primaryY]));
+        nodeSet.add(s);
+        nodeSet.add(t);
+        links.push({ source: s, target: t, value: v });
+      }
+      return {
+        color: palette,
+        tooltip: { ...baseTooltip, trigger: 'item' },
+        series: [
+          {
+            type: 'sankey',
+            emphasis: { focus: 'adjacency' },
+            label: { color: txt, fontSize: 11 },
+            data: Array.from(nodeSet).map((name) => ({ name })),
+            links
+          }
+        ]
+      };
+    }
+
+    // Boxplot
+    if (config.chartType === 'boxplot') {
+      const sorted = [...primaryVals].sort((a, b) => a - b);
+      const q = (p: number) => sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))] ?? 0;
+      return {
+        color: palette,
+        tooltip: baseTooltip,
+        grid: { left: 60, right: 20, top: 24, bottom: 32 },
+        xAxis: { type: 'category', data: [primaryY], axisLabel: { color: txt } },
+        yAxis: { type: 'value', axisLabel: { color: txt }, splitLine: { lineStyle: { color: gridLine } } },
+        series: [{ type: 'boxplot', data: [[q(0), q(0.25), q(0.5), q(0.75), q(1)]] }]
+      };
+    }
+
+    // ========================================================================
+    // Standard Cartesian Charts: Bar, Horizontal Bar, Stacked, Line, Area, Combo
+    // + Smart Analytics Overlays (Trendline, Forecast, Anomaly Detection, Pareto 80/20, Ref Lines)
+    // ========================================================================
+    const isHorizontal = config.chartType === 'bar_horizontal';
+    const isStacked = config.chartType === 'bar_stacked' || config.chartType === 'bar_stacked_100' || config.chartType === 'area_stacked';
+    const isLineLike = config.chartType === 'line' || config.chartType === 'area' || config.chartType === 'area_stacked';
+    const analytics = config.analytics || {};
+
+    // Long-format data (category, series, value) — e.g. state, party_alliance, seats — is pivoted
+    // into one series per series value, like a Power BI "Legend" field.
+    const seriesCol =
+      config.seriesField && config.seriesField !== xField && columns.some((c) => c.name === config.seriesField) && !isLineLike
+        ? config.seriesField
+        : undefined;
+    if (seriesCol && (config.chartType.startsWith('bar') || config.chartType === 'combo')) {
+      const cats: string[] = [];
+      const names: string[] = [];
+      const cell = new Map<string, number>();
+      for (const r of displayRows) {
+        const c = String(r[xField] ?? 'Unknown');
+        const s = String(r[seriesCol] ?? 'Other');
+        if (!cats.includes(c)) cats.push(c);
+        if (!names.includes(s)) names.push(s);
+        cell.set(`${c}\u0001${s}`, (cell.get(`${c}\u0001${s}`) || 0) + toNum(r[primaryY]));
+      }
+      const stack = config.chartType === 'bar' ? undefined : 'total';
+      const catAxis = {
+        type: 'category',
+        data: cats,
+        inverse: isHorizontal,
+        axisLabel: { color: txt, fontSize: 11, rotate: !isHorizontal && cats.length > 10 ? 28 : 0 }
+      };
+      const valAxis = {
+        type: 'value',
+        axisLabel: { color: txt, fontSize: 11, formatter: (v: number) => formatMetricValue(v, config.numberFormat, config.currencySymbol) },
+        splitLine: { lineStyle: { color: gridLine } }
+      };
+      return {
+        color: palette,
+        tooltip: { ...baseTooltip, trigger: 'axis' },
+        legend: { top: 0, textStyle: { color: txt, fontSize: 11 } },
+        grid: { left: isHorizontal ? 130 : 62, right: isHorizontal && cats.length > 15 ? 34 : 20, top: 38, bottom: (config.showDataZoom || cats.length > 15) && !isHorizontal ? 70 : 36 },
+        // Long category lists (e.g. 36 states) scroll instead of squashing every bar.
+        dataZoom:
+          config.showDataZoom || cats.length > 15
+            ? isHorizontal
+              ? [{ type: 'inside', yAxisIndex: 0, startValue: 0, endValue: 14 }, { type: 'slider', yAxisIndex: 0, width: 14, right: 6, startValue: 0, endValue: 14 }]
+              : [{ type: 'inside', xAxisIndex: 0, startValue: 0, endValue: 14 }, { type: 'slider', xAxisIndex: 0, height: 16, bottom: 6, startValue: 0, endValue: 14 }]
+            : undefined,
+        xAxis: isHorizontal ? valAxis : catAxis,
+        yAxis: isHorizontal ? catAxis : valAxis,
+        series: names.map((n) => ({
+          name: n,
+          type: 'bar',
+          stack,
+          itemStyle: config.categoryColors?.[n] ? { color: config.categoryColors[n] } : undefined,
+          emphasis: { focus: 'series' },
+          data: cats.map((c) => cell.get(`${c}\u0001${n}`) ?? 0)
+        }))
+      };
+    }
+
+    // Extend x-axis labels if Forecasting is enabled
+    const forecastSteps = !isHorizontal && analytics.forecastPeriods ? analytics.forecastPeriods : 0;
+    const extendedLabels = [...labels];
+    if (forecastSteps > 0) {
+      for (let i = 1; i <= forecastSteps; i++) {
+        extendedLabels.push(`Forecast +${i}`);
+      }
+    }
+
+    const series: Record<string, unknown>[] = [];
+    const padNulls = (arr: (number | null)[]) => (forecastSteps > 0 ? [...arr, ...Array(forecastSteps).fill(null)] : arr);
+
+    yFields.forEach((yf, idx) => {
+      const vals = displayRows.map((r) => toNum(r[yf]));
+      const markLineData: Record<string, unknown>[] = [];
+      const markPointData: Record<string, unknown>[] = [];
+
+      if (idx === 0) {
+        if (analytics.showAverageLine) {
+          markLineData.push({ type: 'average', name: 'Avg', lineStyle: { color: '#f59e0b', type: 'dashed' } });
+        }
+        if (analytics.targetLineValue !== undefined) {
+          markLineData.push({
+            yAxis: analytics.targetLineValue,
+            name: analytics.targetLineLabel || 'Target',
+            lineStyle: { color: '#10b981', width: 2, type: 'dotted' }
+          });
+        }
+        if (analytics.detectAnomalies && !isHorizontal) {
+          const anomalies = detectAnomaliesZScore(vals);
+          for (const a of anomalies) {
+            markPointData.push({
+              coord: [a.index, a.value],
+              value: a.z > 0 ? `Spike (+${a.z}σ)` : `Drop (${a.z}σ)`,
+              itemStyle: { color: a.z > 0 ? '#10b981' : '#f43f5e' }
+            });
+          }
+        }
+      }
+
+      series.push({
+        name: yf,
+        type: isLineLike ? 'line' : 'bar',
+        stack: isStacked ? 'stack1' : undefined,
+        smooth: config.smoothLine !== false,
+        areaStyle: config.chartType === 'area' || config.chartType === 'area_stacked' ? { opacity: 0.24 } : undefined,
+        itemStyle: !isLineLike ? { borderRadius: isHorizontal ? [0, 5, 5, 0] : [5, 5, 0, 0] } : undefined,
+        label:
+          (config.showLabels || isHorizontal) && displayRows.length <= 25
+            ? {
+                show: true,
+                position: isHorizontal ? 'right' : 'top',
+                color: subTxt,
+                fontSize: 10.5,
+                formatter: (p: { value: number }) => formatMetricValue(p.value, 'compact', config.currencySymbol)
+              }
+            : undefined,
+        markLine: markLineData.length ? { symbol: 'none', label: { color: txt, fontSize: 10 }, data: markLineData } : undefined,
+        markPoint: markPointData.length ? { symbolSize: 44, label: { color: '#fff', fontSize: 9 }, data: markPointData } : undefined,
+        data:
+          // Per-category colours (e.g. NDA saffron, I.N.D.I.A. blue) on single-measure bars
+          config.categoryColors && yFields.length === 1 && !isLineLike
+            ? [
+                ...displayRows.map((r, i) => {
+                  const c = config.categoryColors![String(r[xField] ?? '')] || (config.colorField ? config.categoryColors![String(r[config.colorField] ?? '')] : undefined);
+                  return c ? { value: vals[i], itemStyle: { color: c } } : vals[i];
+                }),
+                ...Array(forecastSteps).fill(null)
+              ]
+            : padNulls(vals)
+      });
+    });
+
+    // Combo Dual-Axis Secondary Metric
+    let needsRightAxis = false;
+    if (config.chartType === 'combo' && config.secondaryYField) {
+      needsRightAxis = true;
+      series.push({
+        name: config.secondaryYField,
+        type: 'line',
+        yAxisIndex: 1,
+        smooth: true,
+        lineStyle: { width: 3 },
+        symbolSize: 7,
+        data: padNulls(displayRows.map((r) => toNum(r[config.secondaryYField!])))
+      });
+    }
+
+    // 1-Click Linear Trendline + Forecast Projection
+    if (!isHorizontal && (analytics.showTrendline || forecastSteps > 0) && primaryVals.length >= 3) {
+      const reg = linearRegression(primaryVals);
+      if (analytics.showTrendline) {
+        series.push({
+          name: `Trendline (R²=${reg.r2})`,
+          type: 'line',
+          symbol: 'none',
+          lineStyle: { width: 2, type: 'dashed', color: '#f59e0b' },
+          data: padNulls(reg.fitted)
+        });
+      }
+      if (forecastSteps > 0) {
+        const forecastData: (number | null)[] = Array(Math.max(0, primaryVals.length - 1)).fill(null);
+        forecastData.push(primaryVals[primaryVals.length - 1]);
+        for (let i = 0; i < forecastSteps; i++) {
+          const pred = Math.max(0, Math.round((reg.intercept + reg.slope * (primaryVals.length + i)) * 100) / 100);
+          forecastData.push(pred);
+        }
+        series.push({
+          name: `Forecast (+${forecastSteps})`,
+          type: 'line',
+          lineStyle: { width: 3, type: 'dotted', color: '#a855f7' },
+          itemStyle: { color: '#a855f7' },
+          data: forecastData
+        });
+      }
+    }
+
+    // 1-Click Pareto 80/20 Cumulative % Curve
+    if (!isHorizontal && analytics.showPareto && primaryVals.length >= 2) {
+      needsRightAxis = true;
+      const total = primaryVals.reduce((a, b) => a + Math.max(0, b), 0) || 1;
+      let cum = 0;
+      const cumPct = primaryVals.map((v) => {
+        cum += Math.max(0, v);
+        return Math.round((cum / total) * 1000) / 10;
+      });
+      series.push({
+        name: 'Pareto Cum %',
+        type: 'line',
+        yAxisIndex: 1,
+        smooth: true,
+        lineStyle: { width: 2.5, color: '#f97316' },
+        itemStyle: { color: '#f97316' },
+        markLine: { symbol: 'none', lineStyle: { color: '#f97316', type: 'dashed' }, data: [{ yAxis: 80, name: '80% Rule' }] },
+        data: padNulls(cumPct)
+      });
+    }
+
+    const maxLabelLen = Math.max(0, ...extendedLabels.map((l) => l.length));
+    const hasDataZoom = Boolean(config.showDataZoom || extendedLabels.length > 15);
+    const shouldRotateX = !isHorizontal && (extendedLabels.length > 6 || maxLabelLen > 10);
+
+    const categoryAxis = {
+      type: 'category',
+      data: extendedLabels,
+      axisLabel: isHorizontal
+        ? {
+            color: txt,
+            fontSize: 11,
+            interval: 0,
+            width: 260,
+            overflow: 'break' as const,
+            lineHeight: 14
+          }
+        : {
+            color: txt,
+            fontSize: 10.5,
+            interval: extendedLabels.length <= 24 ? 0 : 'auto',
+            rotate: shouldRotateX ? (maxLabelLen > 20 ? 42 : 32) : 0,
+            width: 190,
+            overflow: 'break' as const,
+            lineHeight: 13
+          }
+    };
+    const valueAxis = {
+      type: 'value',
+      axisLabel: {
+        color: txt,
+        fontSize: 11,
+        formatter: (v: number) => formatMetricValue(v, config.numberFormat, config.currencySymbol)
+      },
+      splitLine: { lineStyle: { color: gridLine } }
+    };
+
+    return {
+      color: palette,
+      tooltip: { ...baseTooltip, trigger: 'axis' },
+      legend: config.showLegend !== false ? { top: 0, textStyle: { color: txt, fontSize: 11 } } : undefined,
+      grid: {
+        containLabel: true,
+        left: 16,
+        right: isHorizontal ? (hasDataZoom ? 54 : 44) : needsRightAxis ? 28 : 20,
+        top: 38,
+        bottom: hasDataZoom && !isHorizontal ? 44 : 18
+      },
+      dataZoom:
+        hasDataZoom
+          ? isHorizontal
+            ? [{ type: 'inside', yAxisIndex: 0, startValue: 0, endValue: 14 }, { type: 'slider', yAxisIndex: 0, width: 14, right: 6, startValue: 0, endValue: 14 }]
+            : [{ type: 'inside', xAxisIndex: 0, startValue: 0, endValue: 14 }, { type: 'slider', xAxisIndex: 0, height: 16, bottom: 6, startValue: 0, endValue: 14 }]
+          : undefined,
+      xAxis: isHorizontal ? valueAxis : categoryAxis,
+      yAxis: isHorizontal
+        ? categoryAxis
+        : needsRightAxis
+          ? [
+              valueAxis,
+              {
+                type: 'value',
+                max: analytics.showPareto ? 100 : undefined,
+                axisLabel: {
+                  color: txt,
+                  fontSize: 11,
+                  formatter: (v: number) => (analytics.showPareto ? `${v}%` : formatMetricValue(v, config.numberFormat, config.currencySymbol))
+                },
+                splitLine: { show: false }
+              }
+            ]
+          : valueAxis,
+      series
+    };
+  }, [config, displayRows, columns, darkMode, palette, xField, yFields.join('|'), primaryY]);
+
+  useEffect(() => {
+    if (!chartDivRef.current) return;
+    const chart = echarts.init(chartDivRef.current, undefined, { renderer: 'canvas' });
+    chartInstRef.current = chart;
+    onChartReady?.(chart);
+    chart.on('click', (params: { name?: string; dataIndex?: number; seriesType?: string }) => {
+      if (params.name && xField && !String(params.name).startsWith('Forecast +')) {
+        clickRef.current?.(xField, params.name, rowsRef.current[params.dataIndex ?? 0]);
+      }
+    });
+
+    let frame = 0;
+    const resizeObs = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        if (!chart.isDisposed()) chart.resize();
+      });
+    });
+    resizeObs.observe(chartDivRef.current);
+
+    return () => {
+      cancelAnimationFrame(frame);
+      resizeObs.disconnect();
+      onChartReady?.(null);
+      chart.dispose();
+      chartInstRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [xField]);
+
+  useEffect(() => {
+    const chart = chartInstRef.current;
+    if (!chart || chart.isDisposed()) return;
+    chart.setOption(option as echarts.EChartsOption, true);
+  }, [option]);
+
+  return <div ref={chartDivRef} style={{ width: '100%', height: typeof height === 'number' ? `${height}px` : height }} />;
+};
+
+// ============================================================================
+// Filled map (Power BI "Filled map" / Tableau choropleth) from bundled map packs in /geo
+// ============================================================================
+
+interface GeoPack {
+  id: string;
+  label: string;
+  file: string;
+  regions: string[];
+}
+let geoManifestPromise: Promise<GeoPack[]> | null = null;
+const geoLoaded = new Map<string, Promise<void>>();
+/** Bounding box per region, for zooming to a selected state. */
+const geoBounds = new Map<string, Map<string, [number, number, number, number]>>();
+
+/** "Andaman & Nicobar Islands" and "Andaman and Nicobar Islands" are the same region; plus common aliases worldwide. */
+const REGION_ALIASES: Record<string, string> = {
+  nctofdelhi: 'delhi',
+  nationalcapitalterritoryofdelhi: 'delhi',
+  orissa: 'odisha',
+  uttaranchal: 'uttarakhand',
+  pondicherry: 'puducherry',
+  andamanandnicobar: 'andamanandnicobarislands',
+  dadraandnagarhaveli: 'dadraandnagarhavelianddamananddiu',
+  damananddiu: 'dadraandnagarhavelianddamananddiu',
+  usa: 'unitedstatesofamerica',
+  us: 'unitedstatesofamerica',
+  unitedstates: 'unitedstatesofamerica',
+  uk: 'unitedkingdom',
+  greatbritain: 'unitedkingdom',
+  england: 'unitedkingdom',
+  russia: 'russianfederation',
+  southkorea: 'republicofkorea',
+  uae: 'unitedarabemirates',
+  czechrepublic: 'czechia',
+  turkiye: 'turkey',
+  tanzania: 'unitedrepublicoftanzania',
+  drcongo: 'democraticrepublicofthecongo'
+};
+
+const normRegion = (s: string) => {
+  const base = s
+    .toLowerCase()
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9]+/g, '');
+  return REGION_ALIASES[base] || base;
+};
+
+function loadGeoManifest(): Promise<GeoPack[]> {
+  geoManifestPromise ??= fetch('/geo/manifest.json')
+    .then((r) => (r.ok ? r.json() : { maps: [] }))
+    .then((j: { maps?: GeoPack[] }) => j.maps || [])
+    .catch(() => []);
+  return geoManifestPromise;
+}
+
+function ensureGeoRegistered(pack: GeoPack): Promise<void> {
+  if (!geoLoaded.has(pack.id)) {
+    geoLoaded.set(
+      pack.id,
+      fetch(`/geo/${pack.file}`)
+        .then((r) => r.json())
+        .then((geo: { features: { properties: { name: string }; geometry: { coordinates: number[][][][] } }[] }) => {
+          const boxes = new Map<string, [number, number, number, number]>();
+          for (const f of geo.features) {
+            let [x0, y0, x1, y1] = [Infinity, Infinity, -Infinity, -Infinity];
+            for (const poly of f.geometry.coordinates)
+              for (const ring of poly)
+                for (const [x, y] of ring) {
+                  x0 = Math.min(x0, x);
+                  y0 = Math.min(y0, y);
+                  x1 = Math.max(x1, x);
+                  y1 = Math.max(y1, y);
+                }
+            boxes.set(f.properties.name, [x0, y0, x1, y1]);
+          }
+          geoBounds.set(pack.id, boxes);
+          echarts.registerMap(pack.id, geo as unknown as Parameters<typeof echarts.registerMap>[1]);
+        })
+    );
+  }
+  return geoLoaded.get(pack.id)!;
+}
+
+const MapVisual: React.FC<{
+  config: ChartConfig;
+  rows: Record<string, unknown>[];
+  columns: { name: string; type: string }[];
+  palette: string[];
+  darkMode: boolean;
+  height: number | string;
+  onDataClick?: VisualRendererProps['onDataClick'];
+  focusValues?: string[];
+}> = ({ config, rows, columns, palette, darkMode, height, onDataClick, focusValues }) => {
+  const divRef = useRef<HTMLDivElement | null>(null);
+  const [pack, setPack] = useState<GeoPack | null>(null);
+  const [mapStyle, setMapStyle] = useState<'filled' | 'bubble'>(config.mapStyle || 'filled');
+  const [matchedRegionCol, setMatchedRegionCol] = useState<string>('');
+  const [matchedCount, setMatchedCount] = useState<number>(-1);
+  const [error, setError] = useState('');
+  const clickRef = useRef(onDataClick);
+  clickRef.current = onDataClick;
+
+  useEffect(() => {
+    setMapStyle(config.mapStyle || 'filled');
+  }, [config.mapStyle]);
+
+  // Region column: test explicit xField AND every text column against installed map packs so sub-region queries never silently fail.
+  const textCols = columns.filter((c) => !isNumericCol(c, rows));
+  useEffect(() => {
+    let cancelled = false;
+    loadGeoManifest().then(async (packs) => {
+      const candidateCols = [
+        ...(config.xField && columns.some((c) => c.name === config.xField) ? [config.xField] : []),
+        ...textCols.map((c) => c.name)
+      ].filter((v, i, arr) => arr.indexOf(v) === i);
+
+      let best: { p: GeoPack; col: string; hits: number } | null = null;
+      for (const p of packs) {
+        const names = new Set(p.regions.map(normRegion));
+        for (const col of candidateCols) {
+          const hits = rows.filter((r) => names.has(normRegion(String(r[col] ?? '')))).length;
+          const bonus = p.id === config.geoMap && hits > 0 ? 0.5 : 0;
+          if (!best || hits + bonus > best.hits + (best.p.id === config.geoMap && best.hits > 0 ? 0.5 : 0)) {
+            best = { p, col, hits };
+          }
+        }
+      }
+      const chosen = best?.p || packs.find((p) => p.id === config.geoMap) || packs[0];
+      if (!chosen) {
+        if (!cancelled) setError('No map pack is installed (apps/web/public/geo).');
+        return;
+      }
+      if (!cancelled) {
+        setMatchedRegionCol(best?.col || candidateCols[0] || '');
+        setMatchedCount(best?.hits ?? 0);
+      }
+      if ((best?.hits ?? 0) > 0) {
+        await ensureGeoRegistered(chosen);
+      }
+      if (!cancelled) setPack(chosen);
+    });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [config.geoMap, config.xField, rows.length, columns.length]);
+
+  useEffect(() => {
+    if (!pack || !divRef.current || matchedCount === 0) return;
+    const regionCol = matchedRegionCol || (config.xField && columns.some((c) => c.name === config.xField) ? config.xField : textCols[0]?.name) || '';
+    const numCols = columns.filter((c) => isNumericCol(c, rows) && !isIdName(c.name)).map((c) => c.name);
+    const valueCol = (config.yFields || []).find((f) => numCols.includes(f)) || numCols[0];
+    const catCol =
+      config.colorField && columns.some((c) => c.name === config.colorField)
+        ? config.colorField
+        : textCols.find((c) => c.name !== regionCol && new Set(rows.map((r) => String(r[c.name]))).size <= 8)?.name;
+
+    // Map data values onto the pack's region names
+    const geoByNorm = new Map(pack.regions.map((r) => [normRegion(r), r]));
+    const dataByGeo = new Map<string, Record<string, unknown>>();
+    for (const r of rows) {
+      const g = geoByNorm.get(normRegion(String(r[regionCol] ?? '')));
+      if (g) dataByGeo.set(g, r);
+    }
+    const cats = catCol ? [...new Set(rows.map((r) => String(r[catCol] ?? '')))] : [];
+    const colorOf = (cat: string) => config.categoryColors?.[cat] || palette[cats.indexOf(cat) % palette.length];
+    const txt = darkMode ? '#cbd5e1' : '#475569';
+    const empty = darkMode ? '#1e293b' : '#e2e8f0';
+
+    const data = [...dataByGeo.entries()].map(([name, r]) => ({
+      name,
+      value: valueCol ? toNum(r[valueCol]) : 0,
+      ...(catCol ? { itemStyle: { areaColor: colorOf(String(r[catCol] ?? '')) } } : {})
+    }));
+    const maxVal = Math.max(1, ...data.map((d) => d.value));
+
+    // A slicer value that names a region (e.g. the selected state) is highlighted and zoomed to.
+    const focus = (focusValues || []).map((v) => geoByNorm.get(normRegion(v))).find(Boolean);
+    const box = focus ? geoBounds.get(pack.id)?.get(focus) : undefined;
+    if (focus && !dataByGeo.has(focus)) {
+      data.push({ name: focus, value: 0, itemStyle: { areaColor: config.categoryColors?.[focus] || palette[0] || '#2563EB' } });
+    }
+    for (const d of data) {
+      if (focus && d.name !== focus) (d as { itemStyle?: { areaColor?: string; opacity?: number } }).itemStyle = { ...(d as { itemStyle?: object }).itemStyle, opacity: 0.35 };
+    }
+
+    const chart = echarts.init(divRef.current, undefined, { renderer: 'canvas' });
+    const boundsMap = geoBounds.get(pack.id);
+    const zoomCfg = box
+      ? {
+          center: [(box[0] + box[2]) / 2, (box[1] + box[3]) / 2],
+          zoom: Math.min(24, Math.max(1.2, 22 / Math.max(box[2] - box[0], box[3] - box[1], 0.5)))
+        }
+      : { layoutCenter: ['50%', '50%'], layoutSize: '92%', zoom: 1 };
+
+    const tooltipCfg = {
+      trigger: 'item' as const,
+      backgroundColor: darkMode ? '#0f172a' : '#ffffff',
+      borderColor: darkMode ? '#334155' : '#e2e8f0',
+      textStyle: { color: darkMode ? '#f1f5f9' : '#0f172a', fontSize: 12 },
+      formatter: (p: { name: string }) => {
+        const r = dataByGeo.get(p.name);
+        if (!r) return `<strong>${p.name}</strong><br/>No data`;
+        const lines = Object.entries(r)
+          .filter(([k]) => k !== regionCol)
+          .map(([k, v]) => `${labelOf(k)}: <strong>${fmtCell(k, v, config)}</strong>`);
+        return `<strong>${String(r[regionCol] ?? p.name)}</strong><br/>${lines.join('<br/>')}`;
+      }
+    };
+
+    if (mapStyle === 'bubble') {
+      const bubbleData = [...dataByGeo.entries()]
+        .map(([name, r]) => {
+          const b = boundsMap?.get(name);
+          if (!b) return null;
+          const cx = (b[0] + b[2]) / 2;
+          const cy = (b[1] + b[3]) / 2;
+          const val = valueCol ? toNum(r[valueCol]) : 1;
+          const cColor = catCol ? colorOf(String(r[catCol] ?? '')) : palette[0] || '#509EE3';
+          return {
+            name,
+            value: [cx, cy, val],
+            itemStyle: { color: cColor, shadowBlur: 8, shadowColor: `${cColor}66` }
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+      chart.setOption({
+        tooltip: tooltipCfg,
+        geo: {
+          map: pack.id,
+          roam: true,
+          scaleLimit: { min: 0.8, max: 35 },
+          ...zoomCfg,
+          itemStyle: { areaColor: empty, borderColor: darkMode ? '#0f172a' : '#ffffff', borderWidth: 0.7 },
+          emphasis: { itemStyle: { areaColor: darkMode ? '#334155' : '#cbd5e1' }, label: { show: false } }
+        },
+        series: [
+          {
+            type: 'scatter',
+            coordinateSystem: 'geo',
+            symbolSize: (val: number[]) => {
+              const v = val[2] || 0;
+              return Math.max(9, Math.min(34, 9 + Math.sqrt(Math.max(0, v) / maxVal) * 25));
+            },
+            data: bubbleData
+          }
+        ]
+      } as echarts.EChartsOption);
+    } else {
+      chart.setOption({
+        tooltip: tooltipCfg,
+        visualMap:
+          !catCol && valueCol
+            ? {
+                min: 0,
+                max: maxVal,
+                left: 8,
+                bottom: 8,
+                text: ['High', 'Low'],
+                calculable: true,
+                textStyle: { color: txt, fontSize: 10 },
+                inRange: { color: darkMode ? ['#1e3a8a', '#60a5fa'] : ['#dbeafe', palette[0] || '#1d4ed8'] }
+              }
+            : undefined,
+        series: [
+          {
+            type: 'map',
+            map: pack.id,
+            roam: true,
+            showLegendSymbol: false,
+            scaleLimit: { min: 0.8, max: 35 },
+            ...zoomCfg,
+            label: { show: false },
+            itemStyle: { areaColor: empty, borderColor: darkMode ? '#0f172a' : '#ffffff', borderWidth: 0.6 },
+            emphasis: { label: { show: true, color: darkMode ? '#fff' : '#0f172a', fontSize: 10 }, itemStyle: { areaColor: '#facc15' } },
+            select: { disabled: true },
+            data
+          }
+        ]
+      } as echarts.EChartsOption);
+    }
+    chart.on('click', (params: { name?: string }) => {
+      const r = params.name ? dataByGeo.get(params.name) : undefined;
+      if (r && regionCol) clickRef.current?.(regionCol, String(r[regionCol]), r);
+    });
+    const obs = new ResizeObserver(() => !chart.isDisposed() && chart.resize());
+    obs.observe(divRef.current);
+    return () => {
+      obs.disconnect();
+      chart.dispose();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pack, rows, columns, darkMode, mapStyle, config.colorField, config.categoryColors, config.xField, (focusValues || []).join('|')]);
+
+  const legendCats = useMemo(() => {
+    const catCol = config.colorField && columns.some((c) => c.name === config.colorField) ? config.colorField : undefined;
+    if (!catCol) return [];
+    const cats = [...new Set(rows.map((r) => String(r[catCol] ?? '')))];
+    return cats.map((c, i) => ({ c, color: config.categoryColors?.[c] || palette[i % palette.length] }));
+  }, [rows, columns, config.colorField, config.categoryColors, palette]);
+
+  if (error) return <div className="text-xs text-slate-400 p-4">{error}</div>;
+
+  // Never show an empty grey map when the query returns granular sub-regions (e.g. constituencies/districts/stores) without GeoJSON polygons!
+  if (matchedCount === 0) {
+    const dimCol = (config.xField && columns.some((c) => c.name === config.xField) ? config.xField : textCols[0]?.name) || columns[0]?.name || '';
+    const numCols = columns.filter((c) => isNumericCol(c, rows) && !isIdName(c.name)).map((c) => c.name);
+    const valCol = (config.yFields || []).find((f) => numCols.includes(f)) || numCols[0] || '';
+    const fallbackRows = valCol ? rows : rows.map((r) => ({ ...r, count: 1 }));
+    const fallbackY = valCol || 'count';
+    return (
+      <div className="space-y-2">
+        <div className="text-[11px] px-3 py-1.5 rounded-lg bg-[#EEF6FC] dark:bg-sky-500/10 border border-[#509EE3]/25 text-[#2C6FA8] dark:text-sky-300">
+          Granular <strong>{labelOf(dimCol)}</strong> boundaries are not in the GeoJSON map pack — displaying interactive breakdown by <strong>{labelOf(dimCol)}</strong> ({rows.length} rows).
+        </div>
+        <EChartVisual
+          config={{ ...config, chartType: 'bar_horizontal', xField: dimCol, yFields: [fallbackY] }}
+          displayRows={fallbackRows}
+          columns={valCol ? columns : [...columns, { name: 'count', type: 'INTEGER' }]}
+          darkMode={darkMode}
+          height={Math.max(360, Math.min(580, rows.length * 26 + 80))}
+          palette={palette}
+          xField={dimCol}
+          yFields={[fallbackY]}
+          primaryY={fallbackY}
+          onDataClick={onDataClick}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div className="relative w-full overflow-hidden rounded-lg">
+      {legendCats.length > 0 && (
+        <div className="absolute top-2 left-2 z-10 flex flex-wrap gap-2 text-[11px] bg-white/85 dark:bg-slate-900/85 backdrop-blur-xs px-2.5 py-1 rounded-lg border border-[#E8EDF3] dark:border-slate-800">
+          {legendCats.map(({ c, color }) => (
+            <span key={c} className="inline-flex items-center gap-1.5 text-[#4C5773] dark:text-slate-200 font-medium">
+              <span className="w-2.5 h-2.5 rounded-full" style={{ background: color }} />
+              {c}
+            </span>
+          ))}
+        </div>
+      )}
+      <div className="absolute top-2 right-2 z-10 flex items-center gap-1 bg-white/90 dark:bg-slate-900/90 backdrop-blur-xs p-0.5 rounded-lg border border-[#E8EDF3] dark:border-slate-800 text-[10px] font-bold">
+        <button
+          type="button"
+          onClick={() => setMapStyle('filled')}
+          className={`px-2 py-0.5 rounded-md cursor-pointer transition ${
+            mapStyle === 'filled' ? 'bg-[#509EE3] text-white' : 'text-[#696E7B] dark:text-slate-400'
+          }`}
+        >
+          Filled
+        </button>
+        <button
+          type="button"
+          onClick={() => setMapStyle('bubble')}
+          className={`px-2 py-0.5 rounded-md cursor-pointer transition ${
+            mapStyle === 'bubble' ? 'bg-[#509EE3] text-white' : 'text-[#696E7B] dark:text-slate-400'
+          }`}
+        >
+          Bubble
+        </button>
+      </div>
+      <div ref={divRef} style={{ width: '100%', height: typeof height === 'number' ? `${height}px` : height }} />
+    </div>
+  );
+};
+
+// ============================================================================
+// Power BI / Tableau Interactive Data Grid & Pivot Matrix (TanStack Table)
+// ============================================================================
+
+const DataGridVisual: React.FC<{
+  rows: Record<string, unknown>[];
+  columns: { name: string; type: string }[];
+  config: ChartConfig;
+  darkMode: boolean;
+  onRowClick?: (row: Record<string, unknown>) => void;
+}> = ({ rows, columns, config, onRowClick }) => {
+  const [sorting, setSorting] = useState<SortingState>([]);
+  const [globalFilter, setGlobalFilter] = useState('');
+
+  const colNames = useMemo(
+    () => (columns.length > 0 ? columns.map((c) => c.name) : rows[0] ? Object.keys(rows[0]) : []),
+    [columns, rows]
+  );
+
+  const maxByCol = useMemo(() => {
+    const out: Record<string, number> = {};
+    for (const c of colNames) {
+      out[c] = Math.max(...rows.map((r) => Math.abs(Number(r[c]) || 0)), 1);
+    }
+    return out;
+  }, [colNames, rows]);
+
+  const columnHelper = createColumnHelper<Record<string, unknown>>();
+  const tableCols = useMemo(
+    () =>
+      colNames.map((name) =>
+        columnHelper.accessor((row) => row[name], {
+          id: name,
+          header: () => <span className="capitalize">{name.replace(/_/g, ' ')}</span>,
+          cell: (info) => {
+            const v = info.getValue();
+            if (typeof v === 'number') {
+              // "margin" alone can be an absolute amount (votes, dollars); only explicit % names get a % sign.
+              const isPct = /(pct|percent|share|margin_pct|rate|^of_votes$)/i.test(name);
+              const isCurr = /(rev|sales|profit|cost|price|amount|budget)/i.test(name);
+              const formatted = formatMetricValue(v, isPct ? 'percent' : isCurr ? 'currency' : 'number', config.currencySymbol);
+              const barPct = Math.min(100, Math.round((Math.abs(v) / (maxByCol[name] || 1)) * 100));
+
+              return (
+                <div className="relative py-0.5 px-1.5 rounded overflow-hidden">
+                  {config.inCellDataBars && (
+                    <div
+                      className={`absolute inset-y-0 left-0 rounded-sm pointer-events-none ${
+                        v < 0 ? 'bg-rose-500/20' : 'bg-blue-500/20'
+                      }`}
+                      style={{ width: `${barPct}%` }}
+                    />
+                  )}
+                  <span
+                    className={`relative font-medium tabular-nums ${
+                      config.conditionalFormatting && isPct
+                        ? v >= 30
+                          ? 'text-emerald-400 font-bold'
+                          : v < 15
+                            ? 'text-rose-400 font-bold'
+                            : 'text-amber-400'
+                        : ''
+                    }`}
+                  >
+                    {formatted}
+                  </span>
+                </div>
+              );
+            }
+            return <span className="truncate">{String(v ?? '—')}</span>;
+          }
+        })
+      ),
+    [colNames, maxByCol, config]
+  );
+
+  const table = useReactTable({
+    data: rows,
+    columns: tableCols,
+    state: { sorting, globalFilter },
+    onSortingChange: setSorting,
+    onGlobalFilterChange: setGlobalFilter,
+    getCoreRowModel: getCoreRowModel(),
+    getSortedRowModel: getSortedRowModel(),
+    getFilteredRowModel: getFilteredRowModel()
+  });
+
+  const [pageSize, setPageSize] = useState<number>(25);
+  const [pageIndex, setPageIndex] = useState<number>(0);
+
+  const filteredRows = table.getRowModel().rows;
+  const totalRows = filteredRows.length;
+  const effectivePageSize = pageSize <= 0 ? Math.max(1, totalRows) : pageSize;
+  const totalPages = Math.max(1, Math.ceil(totalRows / effectivePageSize));
+  const safePageIndex = Math.min(pageIndex, totalPages - 1);
+  const startIdx = safePageIndex * effectivePageSize;
+  const endIdx = Math.min(totalRows, startIdx + effectivePageSize);
+  const pageRows = filteredRows.slice(startIdx, endIdx);
+
+  useEffect(() => {
+    setPageIndex(0);
+  }, [rows, globalFilter, pageSize]);
+
+  const exportExcel = () => {
+    const exportRows = filteredRows.map((r) => r.original);
+    const ws = XLSX.utils.json_to_sheet(exportRows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Data');
+    XLSX.writeFile(wb, `${(config.title || 'export').replace(/[^a-zA-Z0-9_-]/g, '_')}.xlsx`);
+  };
+
+  return (
+    <div className="flex flex-col h-full">
+      <div className="flex items-center justify-between gap-2 mb-2">
+        <div className="relative flex-1 max-w-xs">
+          <Search className="w-3.5 h-3.5 absolute left-2.5 top-2.5 text-slate-400" />
+          <input
+            value={globalFilter}
+            onChange={(e) => setGlobalFilter(e.target.value)}
+            placeholder="Filter rows..."
+            className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 focus:outline-none focus:border-blue-500"
+          />
+        </div>
+        <button
+          onClick={exportExcel}
+          className="inline-flex items-center gap-1.5 text-xs px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:border-blue-500 text-slate-600 dark:text-slate-300"
+        >
+          <Download className="w-3.5 h-3.5" /> Excel
+        </button>
+      </div>
+      <div className="overflow-auto flex-1 max-h-[560px] rounded-xl border border-[#E8EDF3] dark:border-slate-800 bg-white dark:bg-slate-900">
+        <table className="w-full text-xs text-left border-collapse">
+          <thead className="bg-[#F9FBFC] dark:bg-slate-800/90 sticky top-0 z-10">
+            {table.getHeaderGroups().map((hg) => (
+              <tr key={hg.id}>
+                <th className="px-3 py-2.5 w-12 font-semibold text-[#696E7B] dark:text-slate-400 border-b border-[#E8EDF3] dark:border-slate-700 whitespace-nowrap">
+                  #
+                </th>
+                {hg.headers.map((header) => (
+                  <th
+                    key={header.id}
+                    onClick={header.column.getToggleSortingHandler()}
+                    className="px-3 py-2.5 font-semibold text-[#509EE3] dark:text-sky-400 border-b border-[#E8EDF3] dark:border-slate-700 cursor-pointer select-none whitespace-nowrap"
+                  >
+                    <span className="inline-flex items-center gap-1">
+                      {flexRender(header.column.columnDef.header, header.getContext())}
+                      <ArrowUpDown className="w-3 h-3 opacity-40" />
+                    </span>
+                  </th>
+                ))}
+              </tr>
+            ))}
+          </thead>
+          <tbody className="divide-y divide-[#F0F3F6] dark:divide-slate-800/70">
+            {pageRows.map((row, rowIdx) => (
+              <tr
+                key={row.id}
+                onClick={() => onRowClick?.(row.original)}
+                className="hover:bg-[#EEF6FC]/70 dark:hover:bg-blue-500/10 cursor-pointer transition-colors"
+              >
+                <td className="px-3 py-2 whitespace-nowrap">
+                  <span className="inline-flex items-center justify-center min-w-[24px] h-5 px-1.5 rounded-md bg-[#EEF6FC] dark:bg-sky-500/15 text-[#509EE3] dark:text-sky-400 font-bold text-[11px] tabular-nums">
+                    {startIdx + rowIdx + 1}
+                  </span>
+                </td>
+                {row.getVisibleCells().map((cell) => (
+                  <td key={cell.id} className="px-3 py-2 whitespace-nowrap text-[#22242B] dark:text-slate-200">
+                    {flexRender(cell.column.columnDef.cell, cell.getContext())}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#696E7B] dark:text-slate-400">
+        <div className="inline-flex items-center gap-2">
+          <span>
+            Showing <strong>{totalRows === 0 ? 0 : startIdx + 1}–{endIdx}</strong> of <strong>{totalRows.toLocaleString()}</strong> rows
+          </span>
+          <label className="inline-flex items-center gap-1">
+            <span>Rows:</span>
+            <select
+              value={pageSize}
+              onChange={(e) => setPageSize(Number(e.target.value))}
+              className="px-1.5 py-0.5 rounded-md bg-white dark:bg-slate-900 border border-[#D8E0EA] dark:border-slate-700 text-[#22242B] dark:text-slate-200 font-semibold cursor-pointer"
+            >
+              <option value={25}>25</option>
+              <option value={50}>50</option>
+              <option value={100}>100</option>
+              <option value={0}>All ({totalRows})</option>
+            </select>
+          </label>
+        </div>
+
+        <div className="inline-flex items-center gap-1">
+          {totalPages > 1 && (
+            <>
+              <button
+                type="button"
+                disabled={safePageIndex === 0}
+                onClick={() => setPageIndex(0)}
+                className="p-1 rounded-md border border-[#E2E8F0] dark:border-slate-700 disabled:opacity-35 hover:border-[#509EE3] cursor-pointer"
+                title="First page"
+              >
+                <ChevronsLeft className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={safePageIndex === 0}
+                onClick={() => setPageIndex((p) => Math.max(0, p - 1))}
+                className="p-1 rounded-md border border-[#E2E8F0] dark:border-slate-700 disabled:opacity-35 hover:border-[#509EE3] cursor-pointer"
+                title="Previous page"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+              </button>
+              <span className="px-2 font-semibold tabular-nums">
+                Page {safePageIndex + 1} / {totalPages}
+              </span>
+              <button
+                type="button"
+                disabled={safePageIndex >= totalPages - 1}
+                onClick={() => setPageIndex((p) => Math.min(totalPages - 1, p + 1))}
+                className="p-1 rounded-md border border-[#E2E8F0] dark:border-slate-700 disabled:opacity-35 hover:border-[#509EE3] cursor-pointer"
+                title="Next page"
+              >
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={safePageIndex >= totalPages - 1}
+                onClick={() => setPageIndex(totalPages - 1)}
+                className="p-1 rounded-md border border-[#E2E8F0] dark:border-slate-700 disabled:opacity-35 hover:border-[#509EE3] cursor-pointer"
+                title="Last page"
+              >
+                <ChevronsRight className="w-3.5 h-3.5" />
+              </button>
+            </>
+          )}
+          {config.inCellDataBars && (
+            <span className="ml-2 inline-flex items-center gap-1 text-blue-400">
+              <Sparkles className="w-3 h-3" /> Data Bars
+            </span>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

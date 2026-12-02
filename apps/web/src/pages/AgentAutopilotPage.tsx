@@ -1,0 +1,571 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Bot,
+  Sparkles,
+  CheckCircle2,
+  AlertTriangle,
+  ArrowRight,
+  GitBranch,
+  Code2,
+  LayoutDashboard,
+  ShieldCheck,
+  Play,
+  Info,
+  Trash2,
+  RotateCcw
+} from 'lucide-react';
+import type { AgentSession, Dashboard, ChartType } from '@wondertech/shared';
+import { apiFetch } from '../api';
+import { VisualRenderer } from '../visuals/VisualRenderer';
+
+interface AgentAutopilotPageProps {
+  workspaceId: string;
+  darkMode: boolean;
+  initialBrief?: string;
+  onOpenDashboard: (dashboardId: string) => void;
+}
+
+const SAMPLE_BRIEFS = [
+  'Analyze overall revenue, order volume, top product categories, regional/state breakdown, monthly trend with anomalies, and recommend 3 executive actions.',
+  'Evaluate customer & seller performance, payment/price distribution, and build an executive financial & operational dashboard.'
+];
+
+export const AgentAutopilotPage: React.FC<AgentAutopilotPageProps> = ({
+  workspaceId,
+  darkMode,
+  initialBrief,
+  onOpenDashboard
+}) => {
+  const [brief, setBrief] = useState(initialBrief || SAMPLE_BRIEFS[0]);
+  const [dashboardName, setDashboardName] = useState('Executive Client Intelligence Report');
+  const [session, setSession] = useState<AgentSession | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  // Auto-restore the latest saved Autopilot session for this workspace so refreshing NEVER loses progress!
+  useEffect(() => {
+    if (initialBrief) return;
+    let cancelled = false;
+    apiFetch<AgentSession[]>(`/api/v1/workspaces/${workspaceId}/agent/sessions`)
+      .then((list) => {
+        if (cancelled) return;
+        const latest = list[0] || null;
+        setSession(latest);
+        if (latest?.clientBrief) setBrief(latest.clientBrief);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaceId, initialBrief]);
+
+  const clearCurrentSession = async () => {
+    if (!session) return;
+    if (!confirm('Clear this AI Autopilot session and start fresh? (Any dashboards you already built remain saved in Dashboards & Deliver.)')) return;
+    try {
+      await apiFetch(`/api/v1/workspaces/${workspaceId}/agent/sessions/${session.id}`, { method: 'DELETE' });
+    } catch {
+      // ignore
+    }
+    setSession(null);
+  };
+
+  // A brief sent from WonderBot must replace whatever is in the box, and name the dashboard after it.
+  useEffect(() => {
+    if (!initialBrief) return;
+    setBrief(initialBrief);
+    setSession(null);
+    const firstSentence = initialBrief.split(/[\r\n.]/)[0].replace(/\s+(dashboard|report)\b.*$/i, '').trim();
+    if (firstSentence.length >= 6 && firstSentence.length <= 80) {
+      setDashboardName(`${firstSentence.replace(/^the\s+/i, '')} Dashboard`);
+    }
+  }, [initialBrief]);
+
+  const startPipeline = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      const s = await apiFetch<AgentSession>(`/api/v1/workspaces/${workspaceId}/agent/start`, {
+        method: 'POST',
+        body: JSON.stringify({ clientBrief: brief })
+      });
+      setSession(s);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to start autopilot');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const approveStage1 = async () => {
+    if (!session) return;
+    setBusy(true);
+    setError('');
+    try {
+      const approvedIds = session.cleaningPlan.filter((c) => c.approved).map((c) => c.id);
+      const next = await apiFetch<AgentSession>(`/api/v1/agent/${session.id}/stage1-approve`, {
+        method: 'POST',
+        body: JSON.stringify({ approvedIds })
+      });
+      setSession(next);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Stage 1 failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const approveStage2 = async () => {
+    if (!session) return;
+    setBusy(true);
+    setError('');
+    try {
+      const next = await apiFetch<AgentSession>(`/api/v1/agent/${session.id}/stage2-approve`, {
+        method: 'POST',
+        body: JSON.stringify({
+          relationships: session.proposedRelationships,
+          measures: session.proposedMeasures
+        })
+      });
+      setSession(next);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Stage 2 planning failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const buildFinalDashboard = async () => {
+    if (!session) return;
+    setBusy(true);
+    setError('');
+    try {
+      const res = await apiFetch<{ session: AgentSession; dashboard: Dashboard }>(
+        `/api/v1/agent/${session.id}/stage3-build`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ items: session.analysisItems, dashboardName })
+        }
+      );
+      setSession(res.session);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Dashboard assembly failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const stages = [
+    { num: 1, label: 'Data Audit & Cleaning' },
+    { num: 2, label: 'Relationships & Metrics' },
+    { num: 3, label: 'Verified DuckDB SQL' },
+    { num: 4, label: 'Dashboard & Insights' }
+  ];
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-lg font-extrabold tracking-tight flex items-center gap-2 text-[#22242B] dark:text-white">
+            <Bot className="w-5 h-5 text-[#509EE3]" /> 5-Stage Agentic Data Analyst (Human-in-the-Loop)
+          </h1>
+          <p className="text-xs text-[#696E7B] dark:text-slate-400">
+            Paste your client&apos;s project brief. WonderBot audits data quality, verifies Star-Schema joins, writes &amp; validates DuckDB SQL on real business measures, and builds a multi-page dashboard under your supervision.
+          </p>
+        </div>
+        {session && (
+          <button
+            type="button"
+            onClick={clearCurrentSession}
+            className="px-3 py-1.5 rounded-xl border border-rose-200 dark:border-rose-500/30 bg-rose-50/70 dark:bg-rose-500/10 text-rose-600 dark:text-rose-400 text-xs font-bold inline-flex items-center gap-1.5 hover:bg-rose-100 dark:hover:bg-rose-500/20 cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" /> Clear Session / Start Fresh
+          </button>
+        )}
+      </div>
+
+      {/* Stepper */}
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
+        {stages.map((st) => {
+          const active = session ? session.stage >= st.num : st.num === 1;
+          const done = session ? session.stage > st.num : false;
+          return (
+            <div
+              key={st.num}
+              className={`px-3.5 py-2.5 rounded-xl border text-xs font-bold flex items-center gap-2 ${
+                done
+                  ? 'bg-emerald-50 dark:bg-emerald-500/15 border-emerald-300 dark:border-emerald-500/40 text-emerald-700 dark:text-emerald-300'
+                  : active
+                    ? 'bg-[#EEF6FC] dark:bg-sky-500/15 border-[#509EE3] text-[#2C6FA8] dark:text-sky-300'
+                    : 'bg-white dark:bg-slate-900/50 border-[#E8EDF3] dark:border-slate-800 text-slate-400'
+              }`}
+            >
+              <span className="w-5 h-5 rounded-full bg-[#509EE3]/15 flex items-center justify-center text-[11px]">
+                {done ? '✓' : st.num}
+              </span>
+              {st.label}
+            </div>
+          );
+        })}
+      </div>
+
+      {error && (
+        <div className="px-4 py-3 rounded-xl bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 text-xs text-rose-700 dark:text-rose-300">
+          {error}
+        </div>
+      )}
+
+      {session?.notes && session.notes.length > 0 && (
+        <div className="px-4 py-3 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 text-xs text-amber-800 dark:text-amber-200 space-y-1">
+          {session.notes.map((n, i) => (
+            <div key={i} className="flex items-center gap-2">
+              <Info className="w-4 h-4 shrink-0" /> {n}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {!session && (
+        <div className="rounded-2xl border border-[#E8EDF3] dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4 shadow-2xs">
+          <div>
+            <label className="text-xs font-bold uppercase tracking-wider text-[#509EE3]">
+              Client Project Requirements / Brief
+            </label>
+            <textarea
+              rows={4}
+              value={brief}
+              onChange={(e) => setBrief(e.target.value)}
+              className="mt-2 w-full p-3.5 rounded-xl bg-[#F9FBFC] dark:bg-slate-950 border border-[#D8E0EA] dark:border-slate-700 text-sm text-[#22242B] dark:text-white focus:outline-none focus:border-[#509EE3]"
+            />
+            <div className="mt-2 flex flex-wrap gap-2">
+              {SAMPLE_BRIEFS.map((sb, i) => (
+                <button
+                  key={i}
+                  onClick={() => setBrief(sb)}
+                  className="text-[11px] px-3 py-1 rounded-full border border-[#E2E8F0] dark:border-slate-700 bg-[#F9FBFC] dark:bg-slate-800 hover:border-[#509EE3] text-[#4C5773] dark:text-slate-300 cursor-pointer"
+                >
+                  Sample Brief #{i + 1}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="flex items-center justify-between pt-2">
+            <span className="text-xs text-[#696E7B] dark:text-slate-400">
+              Uses your configured AI provider (Groq / NVIDIA NIM / OpenRouter) or the Built-In Smart Semantic Analyst.
+            </span>
+            <button
+              onClick={startPipeline}
+              disabled={busy}
+              className="px-5 py-2.5 rounded-xl bg-[#509EE3] hover:bg-[#3d8bd0] text-white text-xs font-bold inline-flex items-center gap-2 shadow-2xs cursor-pointer disabled:opacity-50"
+            >
+              <Play className="w-4 h-4" /> {busy ? 'Auditing Tables in DuckDB...' : 'Start Supervised AI Analysis'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {session && session.stage === 1 && (
+        <div className="rounded-2xl border border-[#E8EDF3] dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4 shadow-2xs">
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className="text-base font-extrabold text-[#22242B] dark:text-white">Checkpoint 1 — Data Audit &amp; Cleaning Plan</h2>
+              <p className="text-xs text-[#696E7B] dark:text-slate-400">Engine: {session.providerUsed}</p>
+            </div>
+            <button
+              onClick={approveStage1}
+              disabled={busy}
+              className="px-4 py-2 rounded-xl bg-[#509EE3] hover:bg-[#3d8bd0] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              {busy ? 'Applying...' : 'Approve & Continue'} <ArrowRight className="w-4 h-4" />
+            </button>
+          </div>
+
+          {session.cleaningPlan.length === 0 ? (
+            <div className="p-4 rounded-xl bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4" /> DuckDB audit passed! All tables are clean and ready for relationship verification.
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {session.cleaningPlan.map((rule, idx) => (
+                <label
+                  key={rule.id}
+                  className="p-3 rounded-xl bg-[#F9FBFC] dark:bg-slate-950 border border-[#E8EDF3] dark:border-slate-800 flex items-start gap-3 cursor-pointer"
+                >
+                  <input
+                    type="checkbox"
+                    checked={rule.approved}
+                    onChange={(e) => {
+                      const next = [...session.cleaningPlan];
+                      next[idx] = { ...rule, approved: e.target.checked };
+                      setSession({ ...session, cleaningPlan: next });
+                    }}
+                    className="mt-1 accent-[#509EE3]"
+                  />
+                  <div className="flex-1 min-w-0">
+                    <div className="text-xs font-bold text-[#22242B] dark:text-white">{rule.tableName}: {rule.issue}</div>
+                    <div className="text-[11px] text-[#696E7B] dark:text-slate-400">{rule.actionDescription}</div>
+                    <code className="block mt-1 text-[10px] text-[#509EE3] font-mono truncate">{rule.sql}</code>
+                  </div>
+                </label>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {session && session.stage === 2 && (
+        <div className="rounded-2xl border border-[#E8EDF3] dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4 shadow-2xs">
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className="text-base font-extrabold flex items-center gap-2 text-[#22242B] dark:text-white">
+                <GitBranch className="w-4 h-4 text-[#509EE3]" /> Checkpoint 2 — Verified Star-Schema Joins &amp; Canonical Metrics
+              </h2>
+              <p className="text-xs text-[#696E7B] dark:text-slate-400">
+                Only uniqueness-verified joins (zero row fan-out) are enabled.
+              </p>
+            </div>
+            <button
+              onClick={approveStage2}
+              disabled={busy}
+              className="px-4 py-2 rounded-xl bg-[#509EE3] hover:bg-[#3d8bd0] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              {busy ? 'Generating & Verifying SQL...' : 'Approve Model & Generate SQL Plan'} <ArrowRight className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="grid md:grid-cols-2 gap-4">
+            <div className="space-y-2">
+              <div className="text-xs font-bold uppercase text-[#696E7B]">
+                Table Relationships ({session.proposedRelationships.length})
+              </div>
+              {session.proposedRelationships.map((r, idx) => (
+                <label
+                  key={r.id}
+                  className="p-3 rounded-xl bg-[#F9FBFC] dark:bg-slate-950 border border-[#E8EDF3] dark:border-slate-800 flex items-center justify-between text-xs cursor-pointer"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <input
+                      type="checkbox"
+                      checked={r.active && r.valid !== false}
+                      disabled={r.valid === false}
+                      onChange={(e) => {
+                        const next = [...session.proposedRelationships];
+                        next[idx] = { ...r, active: e.target.checked };
+                        setSession({ ...session, proposedRelationships: next });
+                      }}
+                      className="accent-[#509EE3]"
+                    />
+                    <span className="font-mono font-bold text-[#509EE3] truncate">{r.fromTable}.{r.fromColumn}</span>
+                    <span className="text-slate-400">→</span>
+                    <span className="font-mono font-bold text-[#88BF4D] truncate">{r.toTable}.{r.toColumn}</span>
+                  </div>
+                  {r.overlapPercent !== undefined && (
+                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 shrink-0 ml-2">
+                      {r.overlapPercent}% match
+                    </span>
+                  )}
+                </label>
+              ))}
+            </div>
+
+            <div className="space-y-2">
+              <div className="text-xs font-bold uppercase text-[#696E7B]">
+                Canonical Business Measures ({session.proposedMeasures.length})
+              </div>
+              {session.proposedMeasures.map((m) => (
+                <div key={m.id} className="p-3 rounded-xl bg-[#F9FBFC] dark:bg-slate-950 border border-[#E8EDF3] dark:border-slate-800 text-xs">
+                  <div className="font-bold text-[#22242B] dark:text-emerald-400">{m.name}</div>
+                  <div className="font-mono text-[11px] text-[#696E7B] dark:text-slate-400 mt-0.5 truncate">{m.expression}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {session && session.stage === 3 && (
+        <div className="rounded-2xl border border-[#E8EDF3] dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4 shadow-2xs">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-extrabold flex items-center gap-2 text-[#22242B] dark:text-white">
+                <ShieldCheck className="w-5 h-5 text-[#88BF4D]" /> Checkpoint 3 — Review &amp; Supervise Verified SQL ({session.analysisItems.length} Visuals)
+              </h2>
+              <p className="text-xs text-[#696E7B] dark:text-slate-400">
+                Every query has been executed &amp; validated in DuckDB. Inspect or edit any SQL before assembling the dashboard.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                value={dashboardName}
+                onChange={(e) => setDashboardName(e.target.value)}
+                placeholder="Dashboard Name"
+                className="px-3 py-2 rounded-xl bg-[#F9FBFC] dark:bg-slate-950 border border-[#D8E0EA] dark:border-slate-700 text-xs w-60 text-[#22242B] dark:text-white"
+              />
+              <button
+                onClick={buildFinalDashboard}
+                disabled={busy}
+                className="px-4 py-2 rounded-xl bg-[#88BF4D] hover:bg-[#76ad3c] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Sparkles className="w-4 h-4" /> {busy ? 'Building Dashboard...' : 'Approve & Build Dashboard'}
+              </button>
+            </div>
+          </div>
+
+          <div className="grid lg:grid-cols-2 gap-4 items-start">
+            {session.analysisItems.map((item, idx) => {
+              const isWide =
+                item.chartType === 'map' ||
+                item.chartType === 'table' ||
+                item.chartType === 'pivot' ||
+                item.chartType === 'heatmap' ||
+                item.chartType === 'combo' ||
+                item.chartType === 'multi_kpi' ||
+                item.chartType === 'cards' ||
+                (item.chartType === 'bar_horizontal' && (item.previewRows?.length || 0) > 8);
+              return (
+              <div
+                key={item.id}
+                className={`${isWide ? 'lg:col-span-2' : ''} rounded-xl border p-4 space-y-3 overflow-hidden ${
+                  item.approved
+                    ? 'border-[#E2E8F0] dark:border-slate-700 bg-[#F9FBFC] dark:bg-slate-950/60'
+                    : 'border-slate-200 dark:border-slate-800 opacity-50'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={item.approved}
+                      onChange={(e) => {
+                        const next = [...session.analysisItems];
+                        next[idx] = { ...item, approved: e.target.checked };
+                        setSession({ ...session, analysisItems: next });
+                      }}
+                      className="accent-[#509EE3]"
+                    />
+                    <span className="text-sm font-bold text-[#22242B] dark:text-white">{item.title}</span>
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      value={item.chartType}
+                      onChange={(e) => {
+                        const next = [...session.analysisItems];
+                        const ct = e.target.value as ChartType;
+                        next[idx] = { ...item, chartType: ct, chartConfig: { ...item.chartConfig, chartType: ct } };
+                        setSession({ ...session, analysisItems: next });
+                      }}
+                      className="text-[11px] px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-[#D8E0EA] dark:border-slate-700 text-[#22242B] dark:text-white"
+                    >
+                      {(['kpi', 'multi_kpi', 'cards', 'map', 'gauge', 'bar', 'bar_horizontal', 'bar_stacked', 'line', 'area', 'combo', 'waterfall', 'donut', 'pie', 'treemap', 'funnel', 'heatmap', 'scatter', 'table', 'pivot'] as ChartType[]).map(
+                        (ct) => (
+                          <option key={ct} value={ct}>{ct}</option>
+                        )
+                      )}
+                    </select>
+                    <span
+                      className={`text-[10px] px-2 py-0.5 rounded-full font-bold inline-flex items-center gap-1 ${
+                        item.verified
+                          ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-400'
+                          : 'bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-400'
+                      }`}
+                    >
+                      {item.verified ? <CheckCircle2 className="w-3 h-3" /> : <AlertTriangle className="w-3 h-3" />}
+                      {item.verified ? 'Verified' : 'Error'}
+                    </span>
+                    <button
+                      type="button"
+                      title="Remove this visual"
+                      onClick={() => {
+                        const next = session.analysisItems.filter((x) => x.id !== item.id);
+                        setSession({ ...session, analysisItems: next });
+                      }}
+                      className="p-1 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-500/15 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="text-[11px] text-[#696E7B] dark:text-slate-400">{item.verificationNote}</div>
+
+                <details className="text-xs">
+                  <summary className="cursor-pointer text-[#509EE3] inline-flex items-center gap-1 font-semibold">
+                    <Code2 className="w-3.5 h-3.5" /> Inspect / Edit DuckDB SQL
+                  </summary>
+                  <textarea
+                    rows={3}
+                    value={item.sql}
+                    onChange={(e) => {
+                      const next = [...session.analysisItems];
+                      next[idx] = { ...item, sql: e.target.value };
+                      setSession({ ...session, analysisItems: next });
+                    }}
+                    className="mt-2 w-full p-2 rounded-lg bg-white dark:bg-slate-900 border border-[#D8E0EA] dark:border-slate-700 font-mono text-[11px] text-[#22242B] dark:text-sky-300"
+                  />
+                </details>
+
+                {item.previewRows && item.columns && item.verified && (
+                  <div className="bg-white dark:bg-slate-900 rounded-xl p-3 border border-[#E8EDF3] dark:border-slate-800 overflow-hidden">
+                    <VisualRenderer
+                      config={item.chartConfig}
+                      rows={item.previewRows}
+                      columns={item.columns}
+                      darkMode={darkMode}
+                      height="auto"
+                    />
+                  </div>
+                )}
+              </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {session && session.stage === 5 && (
+        <div className="rounded-2xl border border-[#88BF4D]/50 bg-white dark:bg-slate-900 p-6 space-y-4 shadow-2xs">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-extrabold text-[#22242B] dark:text-emerald-300 flex items-center gap-2">
+                <CheckCircle2 className="w-5 h-5 text-[#88BF4D]" /> Executive Dashboard Assembled &amp; Interpreted!
+              </h2>
+              <p className="text-xs text-[#696E7B] dark:text-slate-400">
+                All visuals, slicers, What-If sliders, and grounded insights are ready for client delivery.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => setSession(null)}
+                className="px-3.5 py-2 rounded-xl border border-[#D8E0EA] dark:border-slate-700 text-xs font-semibold cursor-pointer"
+              >
+                New Brief
+              </button>
+              {session.createdDashboardId && (
+                <button
+                  onClick={() => onOpenDashboard(session.createdDashboardId!)}
+                  className="px-5 py-2 rounded-xl bg-[#509EE3] hover:bg-[#3d8bd0] text-white text-xs font-bold inline-flex items-center gap-2 cursor-pointer shadow-2xs"
+                >
+                  <LayoutDashboard className="w-4 h-4" /> Open Dashboard &amp; Deliver to Client
+                </button>
+              )}
+            </div>
+          </div>
+
+          {session.executiveSummary && (
+            <div className="p-4 rounded-xl bg-[#F9FBFC] dark:bg-slate-950 border border-[#E8EDF3] dark:border-slate-800 space-y-2">
+              <div className="text-xs font-bold uppercase text-[#509EE3]">Grounded Executive Summary</div>
+              <p className="text-sm text-[#22242B] dark:text-slate-200">{session.executiveSummary}</p>
+              {session.recommendations && (
+                <ul className="pt-2 space-y-1 text-xs text-[#4C5773] dark:text-slate-300">
+                  {session.recommendations.map((r, i) => (
+                    <li key={i}>• {r}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};

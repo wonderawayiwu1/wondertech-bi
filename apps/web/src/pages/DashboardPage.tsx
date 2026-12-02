@@ -1,0 +1,1110 @@
+import React, { useEffect, useState } from 'react';
+import {
+  LayoutDashboard,
+  Plus,
+  Send,
+  FileCode2,
+  FileSpreadsheet,
+  Printer,
+  Share2,
+  Package,
+  Sliders,
+  Maximize2,
+  Trash2,
+  Copy,
+  Check,
+  Lock,
+  Sparkles,
+  FilterX,
+  Bot,
+  BarChart3,
+  X,
+  Home,
+  Table2,
+  ChevronRight,
+  RotateCcw
+} from 'lucide-react';
+import type { Dashboard, SavedQuestion, QueryResult, ShareLink, AISummaryResponse } from '@wondertech/shared';
+import { apiFetch, apiDownloadBlob } from '../api';
+import { VisualRenderer } from '../visuals/VisualRenderer';
+
+interface DashboardPageProps {
+  workspaceId: string;
+  darkMode: boolean;
+  initialDashboardId?: string;
+  onNavigate?: (tab: 'explore' | 'autopilot' | 'data') => void;
+}
+
+export const DashboardPage: React.FC<DashboardPageProps> = ({
+  workspaceId,
+  darkMode,
+  initialDashboardId,
+  onNavigate
+}) => {
+  const [dashboards, setDashboards] = useState<Dashboard[]>([]);
+  const [activeDashId, setActiveDashId] = useState<string>(
+    () => initialDashboardId || localStorage.getItem(`wtbi_dash_${workspaceId}`) || ''
+  );
+  const [dashboard, setDashboard] = useState<Dashboard | null>(null);
+  const [questions, setQuestions] = useState<SavedQuestion[]>([]);
+  const [slicerValues, setSlicerValues] = useState<Record<string, string[]>>({});
+  const [activePageIdx, setActivePageIdx] = useState(0);
+
+  // Slicer selections are per page (like Power BI); drill-through writes into the target page's filters.
+  const [filtersByPage, setFiltersByPage] = useState<Record<string, Record<string, string>>>({});
+  const currentPage = dashboard?.pages[activePageIdx] || dashboard?.pages[0];
+  const pageKey = currentPage?.id || '';
+  const selectedFilters = filtersByPage[pageKey] || {};
+  const setSelectedFilters = (
+    next: Record<string, string> | ((prev: Record<string, string>) => Record<string, string>)
+  ) =>
+    setFiltersByPage((prev) => ({
+      ...prev,
+      [pageKey]: typeof next === 'function' ? next(prev[pageKey] || {}) : next
+    }));
+  const [crossFilter, setCrossFilter] = useState<{ col: string; val: string } | null>(null);
+  const [drillNote, setDrillNote] = useState('');
+  const [whatIfPct, setWhatIfPct] = useState(0);
+  const [cardResults, setCardResults] = useState<Record<string, QueryResult>>({});
+  const [loadingCards, setLoadingCards] = useState(false);
+
+  // One-click AI Summary
+  const [summaryOpen, setSummaryOpen] = useState(false);
+  const [summaryBusy, setSummaryBusy] = useState(false);
+  const [aiSummary, setAiSummary] = useState<AISummaryResponse | null>(null);
+
+  // Modals
+  const [deliverOpen, setDeliverOpen] = useState(false);
+  const [htmlPassword, setHtmlPassword] = useState('');
+  const [htmlClientName, setHtmlClientName] = useState('');
+  const [sharePassword, setSharePassword] = useState('');
+  const [shareExpiry, setShareExpiry] = useState(30);
+  const [createdShare, setCreatedShare] = useState<ShareLink | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [deliverMsg, setDeliverMsg] = useState('');
+
+  const [focusCard, setFocusCard] = useState<{ title: string; question: SavedQuestion; result: QueryResult } | null>(null);
+  const [addCardOpen, setAddCardOpen] = useState(false);
+
+  const loadList = async () => {
+    const list = await apiFetch<Dashboard[]>(`/api/v1/workspaces/${workspaceId}/dashboards`);
+    setDashboards(list);
+    const savedId = localStorage.getItem(`wtbi_dash_${workspaceId}`) || '';
+    if (initialDashboardId && list.some((d) => d.id === initialDashboardId)) {
+      setActiveDashId(initialDashboardId);
+    } else if (activeDashId && list.some((d) => d.id === activeDashId)) {
+      // keep current
+    } else if (savedId && list.some((d) => d.id === savedId)) {
+      setActiveDashId(savedId);
+    } else if (list.length > 0) {
+      setActiveDashId(list[0].id);
+    } else {
+      setDashboard(null);
+      setActiveDashId('');
+    }
+  };
+
+  useEffect(() => {
+    if (activeDashId) {
+      localStorage.setItem(`wtbi_dash_${workspaceId}`, activeDashId);
+    }
+  }, [workspaceId, activeDashId]);
+
+  useEffect(() => {
+    loadList().catch(() => {});
+  }, [workspaceId, initialDashboardId]);
+
+  useEffect(() => {
+    if (!activeDashId) return;
+    apiFetch<{ dashboard: Dashboard; questions: SavedQuestion[]; slicerValues: Record<string, string[]> }>(
+      `/api/v1/workspaces/${workspaceId}/dashboards/${activeDashId}`
+    )
+      .then((res) => {
+        setDashboard(res.dashboard);
+        setQuestions(res.questions);
+        setSlicerValues(res.slicerValues);
+        setActivePageIdx(0);
+        setFiltersByPage({});
+        setCrossFilter(null);
+        setDrillNote('');
+        setWhatIfPct(0);
+        setAiSummary(null);
+      })
+      .catch(() => {});
+  }, [workspaceId, activeDashId]);
+
+  useEffect(() => {
+    if (!dashboard) return;
+    const page = dashboard.pages[activePageIdx] || dashboard.pages[0];
+    if (!page) return;
+
+    const filterPayload: { column: string; values: string[]; table?: string }[] = [];
+    const pageFilters = filtersByPage[page.id] || {};
+    for (const [col, val] of Object.entries(pageFilters)) {
+      // Keys are "table.column" (slicers / drill-through) or a bare column name.
+      const dot = col.indexOf('.');
+      const table = dot > 0 ? col.slice(0, dot) : undefined;
+      const column = dot > 0 ? col.slice(dot + 1) : col;
+      if (val && val !== 'ALL') filterPayload.push({ column, values: [val], table });
+    }
+    // Single-entity pages ("select a state") wait until their default selection is applied.
+    if (page.slicers.some((sl) => sl.defaultFirst && !pageFilters[`${sl.table}.${sl.column}`] && (slicerValues[sl.column] || []).length > 0)) {
+      return;
+    }
+    if (crossFilter) {
+      filterPayload.push({ column: crossFilter.col, values: [crossFilter.val] });
+    }
+
+    setLoadingCards(true);
+    Promise.all(
+      page.cards.map(async (card) => {
+        if (card.kind !== 'question' || !card.questionId) return null;
+        const q = questions.find((x) => x.id === card.questionId);
+        if (!q) return null;
+        try {
+          const res = await apiFetch<QueryResult>(`/api/v1/workspaces/${workspaceId}/query/sql`, {
+            method: 'POST',
+            body: JSON.stringify({ sql: q.sql, filters: filterPayload })
+          });
+          return [card.id, res] as const;
+        } catch {
+          return null;
+        }
+      })
+    ).then((entries) => {
+      const next: Record<string, QueryResult> = {};
+      for (const e of entries) {
+        if (e) next[e[0]] = e[1];
+      }
+      setCardResults(next);
+      setLoadingCards(false);
+    });
+  }, [dashboard, activePageIdx, questions, filtersByPage, crossFilter, workspaceId, slicerValues]);
+
+  // Apply "select the first value" defaults (e.g. the first state on a Political Landscape page).
+  useEffect(() => {
+    if (!currentPage) return;
+    const missing = currentPage.slicers.filter(
+      (sl) => sl.defaultFirst && !(filtersByPage[currentPage.id] || {})[`${sl.table}.${sl.column}`] && (slicerValues[sl.column] || []).length > 0
+    );
+    if (missing.length === 0) return;
+    setFiltersByPage((prev) => {
+      const cur = { ...(prev[currentPage.id] || {}) };
+      for (const sl of missing) cur[`${sl.table}.${sl.column}`] = slicerValues[sl.column][0];
+      return { ...prev, [currentPage.id]: cur };
+    });
+  }, [currentPage, slicerValues, filtersByPage]);
+
+  const landingIdx = dashboard ? dashboard.pages.findIndex((p) => p.kind === 'landing') : -1;
+  const detailsIdx = dashboard ? dashboard.pages.findIndex((p) => p.kind === 'details') : -1;
+
+  const goToPage = (idx: number) => {
+    setActivePageIdx(idx);
+    setCrossFilter(null);
+    setDrillNote('');
+  };
+
+  /** Power BI drill-through: open the details page filtered to the clicked value (+ this page's filters). */
+  const drillThrough = (filter: { column: string; value: string; table?: string } | null) => {
+    if (!dashboard || detailsIdx < 0 || !currentPage) return;
+    const target = dashboard.pages[detailsIdx];
+    const carried: Record<string, string> = {};
+    for (const [k, v] of Object.entries(filtersByPage[currentPage.id] || {})) if (v && v !== 'ALL') carried[k] = v;
+    if (filter) carried[filter.table ? `${filter.table}.${filter.column}` : filter.column] = filter.value;
+    setFiltersByPage((prev) => ({ ...prev, [target.id]: carried }));
+    setActivePageIdx(detailsIdx);
+    setCrossFilter(null);
+    setDrillNote(
+      `Drilled through from "${currentPage.name}": ${Object.entries(carried)
+        .map(([k, v]) => `${k.split('.').pop()!.replace(/_/g, ' ')} = ${v}`)
+        .join(', ') || 'all data'}`
+    );
+  };
+
+  const deleteCurrentDashboard = async () => {
+    if (!dashboard) return;
+    if (!confirm(`Delete dashboard "${dashboard.name}" permanently?`)) return;
+    await apiFetch(`/api/v1/workspaces/${workspaceId}/dashboards/${dashboard.id}`, { method: 'DELETE' });
+    localStorage.removeItem(`wtbi_dash_${workspaceId}`);
+    setActiveDashId('');
+    setDashboard(null);
+    await loadList();
+  };
+
+  const createDashboard = async () => {
+    const name = prompt('Dashboard title:', 'Executive Report');
+    if (!name) return;
+    const created = await apiFetch<Dashboard>(`/api/v1/workspaces/${workspaceId}/dashboards`, {
+      method: 'POST',
+      body: JSON.stringify({ name })
+    });
+    await loadList();
+    setActiveDashId(created.id);
+  };
+
+  const addPage = async () => {
+    if (!dashboard) return;
+    const name = prompt('New Report Tab Name:', `Tab ${dashboard.pages.length + 1}`);
+    if (!name) return;
+    const nextPages = [...dashboard.pages, { id: `page_${Date.now()}`, name, slicers: [], whatIfParams: [], cards: [] }];
+    const updated = await apiFetch<Dashboard>(`/api/v1/workspaces/${workspaceId}/dashboards/${dashboard.id}`, {
+      method: 'PUT',
+      body: JSON.stringify({ pages: nextPages })
+    });
+    setDashboard(updated);
+    setActivePageIdx(nextPages.length - 1);
+  };
+
+  const addQuestionCard = async (questionId: string) => {
+    if (!dashboard) return;
+    const q = questions.find((x) => x.id === questionId);
+    const isKpi = q?.chartConfig.chartType === 'kpi' || q?.chartConfig.chartType === 'gauge';
+    const nextPages = [...dashboard.pages];
+    const p = { ...nextPages[activePageIdx] };
+    p.cards = [...p.cards, { id: `card_${Date.now()}`, kind: 'question', questionId, x: 0, y: 99, w: isKpi ? 3 : 6, h: isKpi ? 3 : 6 }];
+    nextPages[activePageIdx] = p;
+    const updated = await apiFetch<Dashboard>(`/api/v1/workspaces/${workspaceId}/dashboards/${dashboard.id}`, {
+      method: 'PUT',
+      body: JSON.stringify({ pages: nextPages })
+    });
+    setDashboard(updated);
+    setAddCardOpen(false);
+  };
+
+  const removeCard = async (cardId: string) => {
+    if (!dashboard) return;
+    const nextPages = [...dashboard.pages];
+    nextPages[activePageIdx] = {
+      ...nextPages[activePageIdx],
+      cards: nextPages[activePageIdx].cards.filter((c) => c.id !== cardId)
+    };
+    const updated = await apiFetch<Dashboard>(`/api/v1/workspaces/${workspaceId}/dashboards/${dashboard.id}`, {
+      method: 'PUT',
+      body: JSON.stringify({ pages: nextPages })
+    });
+    setDashboard(updated);
+  };
+
+  const cycleCardWidth = async (cardId: string) => {
+    if (!dashboard) return;
+    const widths = [3, 4, 6, 8, 12];
+    const nextPages = [...dashboard.pages];
+    nextPages[activePageIdx] = {
+      ...nextPages[activePageIdx],
+      cards: nextPages[activePageIdx].cards.map((c) => {
+        if (c.id !== cardId) return c;
+        const idx = widths.indexOf(c.w);
+        return { ...c, w: widths[(idx + 1) % widths.length] };
+      })
+    };
+    const updated = await apiFetch<Dashboard>(`/api/v1/workspaces/${workspaceId}/dashboards/${dashboard.id}`, {
+      method: 'PUT',
+      body: JSON.stringify({ pages: nextPages })
+    });
+    setDashboard(updated);
+  };
+
+  const triggerDashboardAISummary = async () => {
+    if (!dashboard) return;
+    setSummaryOpen(true);
+    setSummaryBusy(true);
+    try {
+      const digestRows = Object.entries(cardResults).flatMap(([cid, r]) => {
+        const card = activePage?.cards.find((c) => c.id === cid);
+        const q = questions.find((x) => x.id === card?.questionId);
+        return r.rows.slice(0, 5).map((row) => ({ visual: q?.name || cid, ...row }));
+      });
+      const cols = digestRows[0] ? Object.keys(digestRows[0]).map((name) => ({ name, type: typeof (digestRows[0] as Record<string, unknown>)[name] === 'number' ? 'DOUBLE' : 'VARCHAR' })) : [];
+      const sum = await apiFetch<AISummaryResponse>('/api/v1/ai/summarize', {
+        method: 'POST',
+        body: JSON.stringify({ workspaceId, title: dashboard.name, rows: digestRows, columns: cols })
+      });
+      setAiSummary(sum);
+    } catch {
+      setAiSummary({ headline: dashboard.name, bullets: [dashboard.executiveSummary || 'Add visuals to summarize key takeaways.'], providerUsed: 'WonderBot' });
+    } finally {
+      setSummaryBusy(false);
+    }
+  };
+
+  const exportOfflineHtml = async () => {
+    if (!dashboard) return;
+    setDeliverMsg('Packaging 100% offline interactive HTML dashboard...');
+    try {
+      await apiDownloadBlob(
+        `/api/v1/workspaces/${workspaceId}/dashboards/${dashboard.id}/export/html`,
+        `${dashboard.name.replace(/\s+/g, '_')}_Interactive.html`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ password: htmlPassword || undefined, clientName: htmlClientName || undefined })
+        }
+      );
+      setDeliverMsg('Downloaded 100% Offline Interactive .html report!');
+    } catch (err) {
+      setDeliverMsg(`Export error: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const exportExcel = async () => {
+    if (!dashboard) return;
+    await apiDownloadBlob(
+      `/api/v1/workspaces/${workspaceId}/dashboards/${dashboard.id}/export/xlsx`,
+      `${dashboard.name.replace(/\s+/g, '_')}_DataPack.xlsx`
+    );
+    setDeliverMsg('Downloaded multi-sheet Excel (.xlsx) deliverable!');
+  };
+
+  const exportProjectArchive = async () => {
+    await apiDownloadBlob(`/api/v1/workspaces/${workspaceId}/export/project`, `WonderTech_Project.wtbi.json`);
+    setDeliverMsg('Exported portable .wtbi.json Client Project Archive!');
+  };
+
+  const createLiveShareLink = async () => {
+    if (!dashboard) return;
+    const link = await apiFetch<ShareLink>(`/api/v1/workspaces/${workspaceId}/dashboards/${dashboard.id}/share`, {
+      method: 'POST',
+      body: JSON.stringify({
+        title: dashboard.name,
+        password: sharePassword || undefined,
+        expiresInDays: shareExpiry
+      })
+    });
+    setCreatedShare(link);
+  };
+
+  const activePage = dashboard?.pages[activePageIdx] || dashboard?.pages[0];
+  const hasActiveFilters =
+    Object.values(selectedFilters).some((v) => v && v !== 'ALL') || crossFilter !== null || whatIfPct !== 0;
+
+  return (
+    <div className="space-y-4 relative">
+      {/* Top Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3 no-print">
+        <div className="flex items-center gap-2.5 flex-wrap">
+          <LayoutDashboard className="w-5 h-5 text-[#509EE3]" />
+          {dashboards.length > 0 ? (
+            <select
+              value={activeDashId}
+              onChange={(e) => setActiveDashId(e.target.value)}
+              className="text-base font-extrabold text-[#22242B] dark:text-white bg-transparent border-b border-[#D8E0EA] dark:border-slate-700 pb-0.5 focus:outline-none focus:border-[#509EE3] cursor-pointer"
+            >
+              {dashboards.map((d) => (
+                <option key={d.id} value={d.id} className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white">
+                  {d.name}
+                </option>
+              ))}
+            </select>
+          ) : (
+            <span className="text-base font-extrabold">Dashboards</span>
+          )}
+          <button
+            onClick={createDashboard}
+            className="px-2.5 py-1 rounded-lg border border-[#D8E0EA] dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-[#509EE3] text-xs font-semibold cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5 inline mr-0.5" /> New
+          </button>
+          {dashboard && (
+            <button
+              onClick={deleteCurrentDashboard}
+              title="Delete this dashboard"
+              className="px-2.5 py-1 rounded-lg border border-rose-200 dark:border-rose-500/30 bg-white dark:bg-slate-900 hover:bg-rose-50 dark:hover:bg-rose-500/15 text-rose-500 text-xs font-semibold cursor-pointer inline-flex items-center gap-1"
+            >
+              <Trash2 className="w-3.5 h-3.5" /> Delete
+            </button>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2">
+          {dashboard && (
+            <button
+              onClick={triggerDashboardAISummary}
+              className="px-3 py-1.5 rounded-lg border border-[#D8E0EA] dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-[#509EE3] text-xs font-semibold text-[#509EE3] inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Bot className="w-3.5 h-3.5" /> AI Summary
+            </button>
+          )}
+          <button
+            onClick={() => setAddCardOpen(true)}
+            disabled={!dashboard}
+            className="px-3 py-1.5 rounded-lg border border-[#D8E0EA] dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-[#509EE3] text-xs font-semibold cursor-pointer disabled:opacity-40"
+          >
+            <Plus className="w-3.5 h-3.5 inline mr-1" /> Add Visual
+          </button>
+          <button
+            onClick={() => {
+              setDeliverMsg('');
+              setCreatedShare(null);
+              setDeliverOpen(true);
+            }}
+            disabled={!dashboard}
+            className="px-4 py-1.5 rounded-lg bg-[#509EE3] hover:bg-[#3d8bd0] text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-2xs cursor-pointer disabled:opacity-40"
+          >
+            <Send className="w-3.5 h-3.5" /> Deliver to Client (4 Modes)
+          </button>
+        </div>
+      </div>
+
+      {/* Floating One-Click AI Summary Popover */}
+      {summaryOpen && (
+        <div className="rounded-2xl border border-[#509EE3]/30 bg-white dark:bg-slate-900 shadow-lg p-4 space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-extrabold text-[#509EE3] inline-flex items-center gap-1.5">
+              <Bot className="w-4 h-4" /> One-Click AI Dashboard Summary
+            </span>
+            <button onClick={() => setSummaryOpen(false)} className="text-slate-400 cursor-pointer">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+          {summaryBusy ? (
+            <div className="text-xs text-slate-400 animate-pulse">Synthesizing takeaways across dashboard cards...</div>
+          ) : (
+            aiSummary && (
+              <ul className="space-y-1.5 text-xs text-[#3B3F4C] dark:text-slate-200 pl-4">
+                {aiSummary.bullets.map((b, i) => (
+                  <li key={i} className="list-disc">{b}</li>
+                ))}
+              </ul>
+            )
+          )}
+        </div>
+      )}
+
+      {!dashboard ? (
+        <div className="rounded-2xl border border-[#E8EDF3] dark:border-slate-800 bg-white dark:bg-slate-900 p-12 text-center space-y-4">
+          <LayoutDashboard className="w-10 h-10 text-[#509EE3] mx-auto opacity-80" />
+          <div>
+            <h3 className="text-base font-bold text-[#22242B] dark:text-white">No dashboards in this workspace yet</h3>
+            <p className="text-xs text-[#696E7B] dark:text-slate-400 mt-1 max-w-md mx-auto">
+              Generate an entire verified dashboard automatically with AI Autopilot, or explore your tables first.
+            </p>
+          </div>
+          <div className="flex justify-center gap-2.5">
+            <button
+              onClick={() => onNavigate?.('autopilot')}
+              className="px-4 py-2 rounded-xl bg-[#509EE3] hover:bg-[#3d8bd0] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Sparkles className="w-3.5 h-3.5" /> Auto-Build with AI Autopilot
+            </button>
+            <button
+              onClick={createDashboard}
+              className="px-4 py-2 rounded-xl border border-[#D8E0EA] dark:border-slate-700 text-xs font-semibold cursor-pointer"
+            >
+              Create Blank Dashboard
+            </button>
+          </div>
+        </div>
+      ) : (
+        <>
+          {/* Multi-Page Report Tabs */}
+          <div className="flex items-center gap-1.5 border-b border-[#E8EDF3] dark:border-slate-800 pb-2 overflow-x-auto no-print">
+            {dashboard.pages.map((p, idx) => (
+              <button
+                key={p.id}
+                onClick={() => goToPage(idx)}
+                className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap ${
+                  idx === activePageIdx
+                    ? 'bg-[#509EE3] text-white shadow-2xs'
+                    : 'text-[#696E7B] dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-slate-800'
+                }`}
+              >
+                {p.name}
+              </button>
+            ))}
+            <button
+              onClick={addPage}
+              className="px-2.5 py-1.5 rounded-lg text-xs text-[#696E7B] hover:text-[#509EE3] cursor-pointer"
+            >
+              + Tab
+            </button>
+          </div>
+
+          {/* Report page banner with Home navigation (Power BI page header + home button) */}
+          {activePage && dashboard.pages.length > 1 && (
+            <div className="rounded-2xl bg-gradient-to-r from-[#0B1F6B] to-[#1E3A8A] px-5 py-4 flex items-center justify-between gap-4 shadow-md print-card" style={{ color: '#fff' }}>
+              <div className="min-w-0">
+                <div className="text-lg md:text-2xl font-extrabold tracking-tight uppercase leading-tight" style={{ color: '#fff' }}>
+                  {dashboard.name}
+                </div>
+                <div className="text-sm md:text-lg font-extrabold uppercase tracking-wide" style={{ color: '#FDE68A' }}>
+                  {activePage.name}
+                </div>
+                {activePage.description && (
+                  <div className="text-[11px] md:text-xs mt-0.5 opacity-90 line-clamp-2" style={{ color: '#DBEAFE' }}>{activePage.description}</div>
+                )}
+              </div>
+              <div className="flex items-center gap-2.5 shrink-0 no-print flex-wrap justify-end">
+                {activePage.slicers.slice(0, 2).map((sl) => {
+                  const opts = slicerValues[sl.column] || [];
+                  const key = `${sl.table}.${sl.column}`;
+                  const cur = selectedFilters[key] || selectedFilters[sl.column] || (sl.defaultFirst && opts[0] ? opts[0] : 'ALL');
+                  return (
+                    <div key={sl.id} className="flex flex-col bg-[#1E3A8A]/90 border border-[#FDE68A]/60 rounded-xl px-3 py-1.5 min-w-[165px]">
+                      <span className="text-[10px] font-bold uppercase tracking-wider" style={{ color: '#DBEAFE' }}>
+                        {sl.label}
+                      </span>
+                      <select
+                        value={cur}
+                        onChange={(e) => setSelectedFilters((prev) => ({ ...prev, [key]: e.target.value }))}
+                        className="bg-transparent text-xs md:text-sm font-extrabold focus:outline-none cursor-pointer mt-0.5"
+                        style={{ color: '#FDE68A' }}
+                      >
+                        {!sl.defaultFirst && (
+                          <option value="ALL" className="bg-[#0B1F6B] text-white">
+                            All {sl.label} ({opts.length})
+                          </option>
+                        )}
+                        {opts.map((o) => (
+                          <option key={o} value={o} className="bg-[#0B1F6B] text-white">
+                            {o}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  );
+                })}
+                {landingIdx >= 0 && activePageIdx !== landingIdx && (
+                  <button
+                    onClick={() => goToPage(landingIdx)}
+                    title="Home"
+                    className="w-11 h-11 rounded-full flex items-center justify-center shadow-md hover:scale-105 transition cursor-pointer"
+                    style={{ background: '#F59E0B', color: '#fff' }}
+                  >
+                    <Home className="w-5 h-5" />
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Landing page: Power BI executive navigation hub */}
+          {activePage?.kind === 'landing' && (
+            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              {dashboard.pages.map((p, idx) => {
+                if (p.kind === 'landing') return null;
+                const accents = ['#2563EB', '#16A34A', '#F97316', '#0EA5E9', '#7C3AED', '#E11D48'];
+                const accent = accents[idx % accents.length];
+                return (
+                  <button
+                    key={p.id}
+                    onClick={() => goToPage(idx)}
+                    className="group text-left rounded-2xl border border-[#E8EDF3] dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden shadow-2xs hover:shadow-xl hover:-translate-y-1 transition cursor-pointer flex flex-col"
+                    style={{ borderTop: `4px solid ${accent}` }}
+                  >
+                    <div className="p-5 flex-1 flex flex-col">
+                      <div className="flex items-center justify-between mb-3">
+                        <div
+                          className="w-10 h-10 rounded-xl flex items-center justify-center"
+                          style={{ background: `${accent}18`, color: accent }}
+                        >
+                          {p.kind === 'details' ? <Table2 className="w-5 h-5" /> : <BarChart3 className="w-5 h-5" />}
+                        </div>
+                        <span className="text-[10.5px] font-bold px-2.5 py-0.5 rounded-full bg-[#F5F7FA] dark:bg-slate-800 text-[#696E7B] dark:text-slate-300">
+                          {p.cards.length} visual{p.cards.length === 1 ? '' : 's'}
+                        </span>
+                      </div>
+                      <div className="text-sm font-extrabold text-[#22242B] dark:text-white group-hover:text-[#509EE3]">
+                        {p.name}
+                      </div>
+                      <div className="text-[11.5px] text-[#696E7B] dark:text-slate-400 mt-1 line-clamp-3 flex-1">
+                        {p.description || `Explore ${p.cards.length} interactive visuals and drill-through metrics.`}
+                      </div>
+                      <div className="mt-4 pt-3 border-t border-[#F0F3F6] dark:border-slate-800 text-[11.5px] font-bold inline-flex items-center gap-1" style={{ color: accent }}>
+                        Open Dashboard <ChevronRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition" />
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Executive Summary Banner (first page only) */}
+          {dashboard.executiveSummary && (activePageIdx === 0 || activePage?.kind === 'landing') && (
+            <div className="rounded-2xl border border-[#E8EDF3] dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-2xs print-card">
+              <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#509EE3] flex items-center gap-1.5 mb-1">
+                <Sparkles className="w-3.5 h-3.5" /> Executive Summary • {dashboard.clientSubtitle || dashboard.name}
+              </div>
+              <p className="text-xs md:text-sm text-[#3B3F4C] dark:text-slate-200 leading-relaxed">{dashboard.executiveSummary}</p>
+              {dashboard.recommendations && dashboard.recommendations.length > 0 && (
+                <div className="mt-3 grid md:grid-cols-3 gap-2.5">
+                  {dashboard.recommendations.map((rec, i) => (
+                    <div
+                      key={i}
+                      className="text-[11.5px] px-3.5 py-2.5 rounded-xl bg-[#F9FBFC] dark:bg-slate-950 border border-[#E8EDF3] dark:border-slate-800"
+                    >
+                      <span className="font-bold text-[#509EE3] mr-1">#{i + 1}</span> {rec}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Slicers & What-If Sliders */}
+          {drillNote && activePage?.kind === 'details' && (
+            <div className="rounded-xl px-4 py-2 bg-[#EEF6FC] dark:bg-sky-500/10 border border-[#509EE3]/30 text-xs text-[#2C6FA8] dark:text-sky-300 flex items-center justify-between gap-3 no-print">
+              <span>{drillNote}</span>
+            </div>
+          )}
+
+          {activePage && activePage.kind !== 'landing' && (activePage.slicers.length > 0 || activePage.whatIfParams.length > 0 || hasActiveFilters || activePage.kind === 'details') && (
+            <div className="rounded-2xl border border-[#E8EDF3] dark:border-slate-800 bg-white dark:bg-slate-900 px-4 py-3 flex flex-wrap items-center gap-5 shadow-2xs no-print">
+              {activePage.kind === 'details' && (
+                <button
+                  onClick={() => {
+                    setSelectedFilters({});
+                    setCrossFilter(null);
+                    setDrillNote('');
+                  }}
+                  className="px-3 py-1 rounded-lg bg-[#509EE3] hover:bg-[#3d8bd0] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" /> Show All Data
+                </button>
+              )}
+              {crossFilter && detailsIdx >= 0 && activePageIdx !== detailsIdx && (
+                <button
+                  onClick={() => drillThrough({ column: crossFilter.col, value: crossFilter.val })}
+                  className="px-3 py-1 rounded-lg border border-[#509EE3] text-[#509EE3] text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer hover:bg-[#EEF6FC]"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" /> Drill through: {dashboard.pages[detailsIdx].name} ({crossFilter.val})
+                </button>
+              )}
+              {activePage.slicers.map((sl) => {
+                const opts = slicerValues[sl.column] || [];
+                const key = `${sl.table}.${sl.column}`;
+                const cur = selectedFilters[key] || selectedFilters[sl.column] || 'ALL';
+                return (
+                  <div key={sl.id} className="flex items-center gap-2 flex-wrap">
+                    <span className="text-[11px] font-bold uppercase text-[#696E7B]">{sl.label}:</span>
+                    {sl.type === 'pills' && opts.length <= 6 ? (
+                      <div className="flex items-center gap-1 flex-wrap">
+                        {['ALL', ...opts].map((o) => (
+                          <button
+                            key={o}
+                            onClick={() => setSelectedFilters((prev) => ({ ...prev, [key]: o }))}
+                            className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border cursor-pointer transition ${
+                              cur === o
+                                ? 'bg-[#509EE3] text-white border-[#509EE3]'
+                                : 'bg-[#F9FBFC] dark:bg-slate-950 border-[#D8E0EA] dark:border-slate-700 text-[#4C5773] dark:text-slate-300'
+                            }`}
+                          >
+                            {o === 'ALL' ? 'All' : o}
+                          </button>
+                        ))}
+                      </div>
+                    ) : (
+                      <select
+                        value={cur}
+                        onChange={(e) => setSelectedFilters((prev) => ({ ...prev, [key]: e.target.value }))}
+                        className="px-2.5 py-1 rounded-lg text-xs bg-[#F9FBFC] dark:bg-slate-950 border border-[#D8E0EA] dark:border-slate-700"
+                      >
+                        {!sl.defaultFirst && <option value="ALL">All {sl.label}</option>}
+                        {opts.map((o) => (
+                          <option key={o} value={o}>{o}</option>
+                        ))}
+                      </select>
+                    )}
+                  </div>
+                );
+              })}
+
+              {activePage.whatIfParams.map((wi) => (
+                <div key={wi.id} className="flex items-center gap-2 pl-3 border-l border-[#E8EDF3] dark:border-slate-700">
+                  <Sliders className="w-3.5 h-3.5 text-[#509EE3]" />
+                  <span className="text-[11px] font-bold uppercase text-[#696E7B]">{wi.label}:</span>
+                  <input
+                    type="range"
+                    min={wi.min}
+                    max={wi.max}
+                    step={wi.step}
+                    value={whatIfPct}
+                    onChange={(e) => setWhatIfPct(Number(e.target.value))}
+                    className="w-24 accent-[#509EE3]"
+                  />
+                  <span className="text-xs font-extrabold text-[#509EE3] w-10">
+                    {whatIfPct > 0 ? `+${whatIfPct}` : whatIfPct}%
+                  </span>
+                </div>
+              ))}
+
+              {hasActiveFilters && (
+                <button
+                  onClick={() => {
+                    setSelectedFilters({});
+                    setCrossFilter(null);
+                    setWhatIfPct(0);
+                  }}
+                  className="ml-auto px-3 py-1 rounded-lg bg-amber-50 dark:bg-amber-500/15 border border-amber-300 dark:border-amber-500/40 text-amber-700 dark:text-amber-300 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <FilterX className="w-3.5 h-3.5" />
+                  {crossFilter ? `Clear (${crossFilter.col}=${crossFilter.val})` : 'Reset'}
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Empty Tab State */}
+          {activePage?.kind === 'landing' ? null : (activePage?.cards || []).length === 0 ? (
+            <div className="rounded-2xl border border-dashed border-[#D8E0EA] dark:border-slate-800 bg-white dark:bg-slate-900/50 p-12 text-center space-y-3">
+              <BarChart3 className="w-9 h-9 text-[#509EE3] mx-auto opacity-75" />
+              <h3 className="text-sm font-bold text-[#22242B] dark:text-white">This dashboard tab has no visuals yet</h3>
+              <p className="text-xs text-[#696E7B] dark:text-slate-400 max-w-md mx-auto">
+                Click <strong>+ Add Visual</strong> to pick a saved exploration, open <strong>Explore</strong> to build charts with WonderBot, or run <strong>AI Autopilot</strong> to populate an entire multi-page report automatically.
+              </p>
+              <div className="flex justify-center gap-2 pt-1">
+                <button
+                  onClick={() => onNavigate?.('autopilot')}
+                  className="px-4 py-2 rounded-xl bg-[#509EE3] hover:bg-[#3d8bd0] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5" /> Run 5-Stage AI Autopilot
+                </button>
+                <button
+                  onClick={() => onNavigate?.('explore')}
+                  className="px-4 py-2 rounded-xl border border-[#D8E0EA] dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold cursor-pointer"
+                >
+                  Open Explore Studio
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-12 gap-4 items-start">
+              {(activePage?.cards || []).map((card) => {
+                const q = card.questionId ? questions.find((x) => x.id === card.questionId) : undefined;
+                const res = cardResults[card.id];
+                const colSpanClass =
+                  card.w <= 3
+                    ? 'col-span-12 sm:col-span-6 lg:col-span-3'
+                    : card.w <= 4
+                      ? 'col-span-12 md:col-span-4'
+                      : card.w <= 6
+                        ? 'col-span-12 lg:col-span-6'
+                        : card.w <= 8
+                          ? 'col-span-12 lg:col-span-8'
+                          : 'col-span-12';
+
+                const isCompact = q?.chartConfig.chartType === 'kpi' || q?.chartConfig.chartType === 'gauge';
+
+                return (
+                  <div
+                    key={card.id}
+                    className={`${colSpanClass} rounded-2xl border border-[#E8EDF3] dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-col shadow-2xs hover:border-[#509EE3]/50 transition print-card`}
+                  >
+                    <div className="flex items-start justify-between gap-2 mb-2">
+                      <div className="min-w-0">
+                        <h3 className="text-sm font-bold text-[#22242B] dark:text-white truncate">
+                          {card.title || q?.chartConfig.title || q?.name || 'Visual'}
+                        </h3>
+                        {(q?.chartConfig.subtitle || q?.description) && (
+                          <p className="text-[11px] text-[#7C8391] dark:text-slate-400 truncate">
+                            {q?.chartConfig.subtitle || q?.description}
+                          </p>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0 no-print">
+                        <button
+                          onClick={() => cycleCardWidth(card.id)}
+                          title="Resize width"
+                          className="px-1.5 py-0.5 rounded border border-[#E2E8F0] dark:border-slate-700 text-[10px] text-[#696E7B] hover:text-[#509EE3] cursor-pointer"
+                        >
+                          {card.w}/12
+                        </button>
+                        {q && res && q.chartConfig.chartType !== 'kpi' && (
+                          <button
+                            onClick={() => setFocusCard({ title: q.name, question: q, result: res })}
+                            title="Expand"
+                            className="p-1 rounded border border-[#E2E8F0] dark:border-slate-700 text-[#696E7B] hover:text-[#509EE3] cursor-pointer"
+                          >
+                            <Maximize2 className="w-3 h-3" />
+                          </button>
+                        )}
+                        <button
+                          onClick={() => removeCard(card.id)}
+                          title="Remove"
+                          className="p-1 rounded border border-[#E2E8F0] dark:border-slate-700 text-[#696E7B] hover:text-rose-500 cursor-pointer"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex-1 overflow-hidden">
+                      {q && res ? (
+                        <VisualRenderer
+                          config={{ ...q.chartConfig, ...(card.overrideChartConfig || {}) }}
+                          rows={res.rows}
+                          columns={res.columns}
+                          darkMode={darkMode}
+                          height="auto"
+                          whatIfPercent={whatIfPct}
+                          focusValues={Object.values(selectedFilters).filter((v) => v && v !== 'ALL')}
+                          onDataClick={(field, value) => {
+                            setCrossFilter((prev) =>
+                              prev && prev.col === field && prev.val === value ? null : { col: field, val: value }
+                            );
+                          }}
+                        />
+                      ) : (
+                        <div className="h-36 flex items-center justify-center text-xs text-slate-400">
+                          {loadingCards ? 'Querying DuckDB...' : 'No data'}
+                        </div>
+                      )}
+                    </div>
+
+                    {card.drillFilter && detailsIdx >= 0 && activePageIdx !== detailsIdx && (
+                      <button
+                        onClick={() => drillThrough(card.drillFilter!)}
+                        className="mt-2 self-start text-[11px] font-bold text-[#509EE3] hover:underline inline-flex items-center gap-1 cursor-pointer no-print"
+                      >
+                        <Table2 className="w-3.5 h-3.5" /> View details ({card.drillFilter.value})
+                      </button>
+                    )}
+
+                    {/* The saved insight describes the unfiltered data, so hide it while filters are applied */}
+                    {q?.aiInsight && !hasActiveFilters && (
+                      <div className="mt-2 pt-2 border-t border-dashed border-[#E8EDF3] dark:border-slate-800 text-[11px] text-[#696E7B] dark:text-slate-400">
+                        <span className="text-[#509EE3] font-semibold">Insight:</span> {q.aiInsight}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </>
+      )}
+
+      {/* DELIVER TO CLIENT MODAL — Adaptive Light & Dark */}
+      {deliverOpen && dashboard && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+          <div className="w-full max-w-3xl rounded-2xl bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-700 shadow-2xl p-6 space-y-5 my-8">
+            <div className="flex items-center justify-between">
+              <div>
+                <h2 className="text-lg font-extrabold flex items-center gap-2 text-[#22242B] dark:text-white">
+                  <Send className="w-5 h-5 text-[#509EE3]" /> Deliver Finished Analysis to Client
+                </h2>
+                <p className="text-xs text-[#696E7B] dark:text-slate-400">
+                  All 4 freelance client delivery formats — works offline from your Windows laptop or hosted online.
+                </p>
+              </div>
+              <button onClick={() => setDeliverOpen(false)} className="text-slate-400 hover:text-slate-700 cursor-pointer">✕</button>
+            </div>
+
+            {deliverMsg && (
+              <div className="px-3.5 py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300">
+                {deliverMsg}
+              </div>
+            )}
+
+            <div className="grid md:grid-cols-2 gap-4">
+              <div className="rounded-xl border border-[#509EE3]/40 bg-[#EEF6FC]/50 dark:bg-sky-500/5 p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-bold flex items-center gap-2 text-[#2C6FA8] dark:text-sky-300">
+                    <FileCode2 className="w-4 h-4" /> 1. Offline Interactive HTML
+                  </h3>
+                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-[#509EE3] text-white font-bold">100% OFFLINE</span>
+                </div>
+                <p className="text-xs text-[#4C5773] dark:text-slate-400">
+                  Single `.html` file with bundled ECharts, live slicers, cross-filtering, What-If sliders &amp; tabs. Client double-clicks in any browser!
+                </p>
+                <div className="space-y-2 text-xs">
+                  <input
+                    value={htmlClientName}
+                    onChange={(e) => setHtmlClientName(e.target.value)}
+                    placeholder="Client Name for Header (optional)"
+                    className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-slate-950 border border-[#D8E0EA] dark:border-slate-700"
+                  />
+                  <div className="relative">
+                    <Lock className="w-3.5 h-3.5 absolute left-2.5 top-2 text-slate-400" />
+                    <input
+                      type="password"
+                      value={htmlPassword}
+                      onChange={(e) => setHtmlPassword(e.target.value)}
+                      placeholder="Optional AES-256 Password Lock"
+                      className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-white dark:bg-slate-950 border border-[#D8E0EA] dark:border-slate-700"
+                    />
+                  </div>
+                </div>
+                <button
+                  onClick={exportOfflineHtml}
+                  className="w-full py-2 rounded-xl bg-[#509EE3] hover:bg-[#3d8bd0] text-white text-xs font-bold cursor-pointer"
+                >
+                  Download Interactive .html Report
+                </button>
+              </div>
+
+              <div className="rounded-xl border border-[#E8EDF3] dark:border-slate-700 bg-[#F9FBFC] dark:bg-slate-950/60 p-4 space-y-3">
+                <h3 className="text-sm font-bold flex items-center gap-2 text-[#22242B] dark:text-emerald-300">
+                  <FileSpreadsheet className="w-4 h-4 text-[#88BF4D]" /> 2. Branded PDF &amp; Excel Pack
+                </h3>
+                <p className="text-xs text-[#696E7B] dark:text-slate-400">
+                  Print-ready Executive PDF or multi-sheet `.xlsx` workbook with summary &amp; cleaned data per chart.
+                </p>
+                <div className="flex flex-col gap-2 pt-2">
+                  <button
+                    onClick={() => {
+                      setDeliverOpen(false);
+                      setTimeout(() => window.print(), 250);
+                    }}
+                    className="w-full py-2 rounded-xl border border-[#D8E0EA] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Printer className="w-3.5 h-3.5" /> Print / Save Executive PDF
+                  </button>
+                  <button
+                    onClick={exportExcel}
+                    className="w-full py-2 rounded-xl bg-[#88BF4D] hover:bg-[#76ad3c] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5" /> Download Multi-Sheet Excel (.xlsx)
+                  </button>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-[#E8EDF3] dark:border-slate-700 bg-[#F9FBFC] dark:bg-slate-950/60 p-4 space-y-3">
+                <h3 className="text-sm font-bold flex items-center gap-2 text-[#22242B] dark:text-purple-300">
+                  <Package className="w-4 h-4 text-purple-500" /> 3. Portable Archive (.wtbi.json)
+                </h3>
+                <p className="text-xs text-[#696E7B] dark:text-slate-400">
+                  Saves tables, relationships, metrics, queries, and dashboards into one portable archive file.
+                </p>
+                <button
+                  onClick={exportProjectArchive}
+                  className="w-full py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold cursor-pointer"
+                >
+                  Export Client Project Bundle
+                </button>
+              </div>
+
+              <div className="rounded-xl border border-[#E8EDF3] dark:border-slate-700 bg-[#F9FBFC] dark:bg-slate-950/60 p-4 space-y-3">
+                <h3 className="text-sm font-bold flex items-center gap-2 text-[#22242B] dark:text-sky-300">
+                  <Share2 className="w-4 h-4 text-[#509EE3]" /> 4. Live Portal Link &amp; Embed
+                </h3>
+                <p className="text-xs text-[#696E7B] dark:text-slate-400">
+                  Generate a private white-labeled URL &amp; `&lt;iframe&gt;` embed snippet.
+                </p>
+                <div className="grid grid-cols-2 gap-2 text-xs">
+                  <input
+                    type="password"
+                    value={sharePassword}
+                    onChange={(e) => setSharePassword(e.target.value)}
+                    placeholder="Optional Password"
+                    className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-[#D8E0EA] dark:border-slate-700"
+                  />
+                  <input
+                    type="number"
+                    value={shareExpiry}
+                    onChange={(e) => setShareExpiry(Number(e.target.value))}
+                    placeholder="Expiry (days)"
+                    className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-[#D8E0EA] dark:border-slate-700"
+                  />
+                </div>
+                <button
+                  onClick={createLiveShareLink}
+                  className="w-full py-2 rounded-xl bg-[#509EE3] hover:bg-[#3d8bd0] text-white text-xs font-bold cursor-pointer"
+                >
+                  Generate Live Share Link
+                </button>
+                {createdShare && (
+                  <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-[#509EE3]/40 space-y-1.5 text-[11px]">
+                    <div className="flex items-center justify-between gap-2">
+                      <code className="text-[#509EE3] truncate">{`${window.location.origin}/share/${createdShare.token}`}</code>
+                      <button
+                        onClick={() => {
+                          navigator.clipboard.writeText(`${window.location.origin}/share/${createdShare.token}`);
+                          setCopied(true);
+                          setTimeout(() => setCopied(false), 1800);
+                        }}
+                        className="px-2 py-0.5 rounded bg-[#509EE3] text-white shrink-0 cursor-pointer"
+                      >
+                        {copied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Focus Mode Modal */}
+      {focusCard && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-6">
+          <div className="w-full max-w-5xl h-[82vh] rounded-2xl bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-700 shadow-2xl p-6 flex flex-col">
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="text-base font-bold text-[#22242B] dark:text-white">{focusCard.title}</h3>
+              <button onClick={() => setFocusCard(null)} className="px-3 py-1 rounded-lg border border-[#D8E0EA] dark:border-slate-700 text-xs cursor-pointer">
+                Close
+              </button>
+            </div>
+            <div className="flex-1">
+              <VisualRenderer
+                config={focusCard.question.chartConfig}
+                rows={focusCard.result.rows}
+                columns={focusCard.result.columns}
+                darkMode={darkMode}
+                height="100%"
+                whatIfPercent={whatIfPct}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Add Visual Modal — Helpful Empty State (Fixes Screenshot 1!) */}
+      {addCardOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-lg rounded-2xl bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-700 shadow-2xl p-5 space-y-3">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-[#22242B] dark:text-white">Add Saved Visual to Dashboard</h3>
+              <button onClick={() => setAddCardOpen(false)} className="text-slate-400 hover:text-slate-700 cursor-pointer">✕</button>
+            </div>
+            {questions.length === 0 ? (
+              <div className="py-8 text-center space-y-3">
+                <p className="text-xs text-[#696E7B] dark:text-slate-400">
+                  No saved visuals in this workspace yet. Build a chart in Explore Studio or run AI Autopilot to generate a complete set!
+                </p>
+                <div className="flex justify-center gap-2">
+                  <button
+                    onClick={() => {
+                      setAddCardOpen(false);
+                      onNavigate?.('explore');
+                    }}
+                    className="px-3.5 py-2 rounded-xl bg-[#509EE3] text-white text-xs font-bold cursor-pointer"
+                  >
+                    Open Explore Studio
+                  </button>
+                  <button
+                    onClick={() => {
+                      setAddCardOpen(false);
+                      onNavigate?.('autopilot');
+                    }}
+                    className="px-3.5 py-2 rounded-xl border border-[#D8E0EA] dark:border-slate-700 text-xs font-semibold cursor-pointer"
+                  >
+                    Run AI Autopilot
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="max-h-72 overflow-auto space-y-1.5">
+                {questions.map((q) => (
+                  <button
+                    key={q.id}
+                    onClick={() => addQuestionCard(q.id)}
+                    className="w-full text-left p-3 rounded-xl bg-[#F9FBFC] dark:bg-slate-950 border border-[#E8EDF3] dark:border-slate-800 hover:border-[#509EE3] flex items-center justify-between cursor-pointer"
+                  >
+                    <div>
+                      <div className="text-xs font-bold text-[#22242B] dark:text-white">{q.name}</div>
+                      <div className="text-[11px] text-[#696E7B] dark:text-slate-400">
+                        {q.chartConfig.chartType.toUpperCase()} • {q.collectionName}
+                      </div>
+                    </div>
+                    <Plus className="w-4 h-4 text-[#509EE3]" />
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

@@ -1,0 +1,711 @@
+// ============================================================================
+// WonderTech BI — Shared Domain Types (API, Web & Future Mobile)
+// ============================================================================
+
+export type UserRole = 'admin' | 'editor' | 'viewer';
+
+export interface User {
+  id: string;
+  email: string;
+  name: string;
+  role: UserRole;
+  createdAt: string;
+}
+
+export interface BrandingSettings {
+  appName: string;
+  tagline: string;
+  logoText: string;
+  logoUrl?: string;
+  primaryColor: string;
+  accentColor: string;
+  defaultTheme: 'dark' | 'light';
+  freelancerName: string;
+  freelancerWebsite?: string;
+  footerText: string;
+}
+
+export type AIProviderId =
+  | 'deterministic'
+  | 'groq'
+  | 'nvidia'
+  | 'openrouter'
+  | 'gemini'
+  | 'openai'
+  | 'ollama'
+  | 'custom';
+
+export interface AISettings {
+  provider: AIProviderId;
+  baseUrl: string;
+  model: string;
+  apiKey?: string;
+  hasApiKey?: boolean;
+  temperature: number;
+  /** Provider tried automatically when the primary fails (rate limit, quota, outage). 'none' disables it. */
+  fallbackProvider?: AIProviderId | 'none';
+  /** Saved key / model per provider, so switching primary <-> fallback never loses a key. Keys are never sent to the browser. */
+  profiles?: Partial<Record<AIProviderId, AIProviderProfile>>;
+}
+
+export interface AIProviderProfile {
+  baseUrl?: string;
+  model?: string;
+  apiKey?: string;
+  hasApiKey?: boolean;
+}
+
+export interface AIProviderPreset {
+  id: AIProviderId;
+  label: string;
+  baseUrl: string;
+  defaultModel: string;
+  suggestedModels: string[];
+  requiresKey: boolean;
+  freeTierNote: string;
+}
+
+export const AI_PROVIDER_PRESETS: AIProviderPreset[] = [
+  {
+    id: 'deterministic',
+    label: 'Built-In Smart Auto-Analyst (Offline / No Key)',
+    baseUrl: '',
+    defaultModel: 'wondertech-local-heuristics',
+    suggestedModels: ['wondertech-local-heuristics'],
+    requiresKey: false,
+    freeTierNote: '100% offline DuckDB + TypeScript intelligence — zero API cost.'
+  },
+  {
+    id: 'groq',
+    label: 'Groq (Ultra-Fast Free Tier)',
+    baseUrl: 'https://api.groq.com/openai/v1',
+    defaultModel: 'openai/gpt-oss-120b',
+    suggestedModels: [
+      'openai/gpt-oss-120b',
+      'openai/gpt-oss-20b',
+      'qwen/qwen3.8-27b'
+    ],
+    requiresKey: true,
+    freeTierNote: 'Free API key at console.groq.com — fastest inference for SQL & insights.'
+  },
+  {
+    id: 'nvidia',
+    label: 'NVIDIA NIM (Free Developer Credits)',
+    baseUrl: 'https://integrate.api.nvidia.com/v1',
+    defaultModel: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+    suggestedModels: [
+      'nvidia/nemotron-3.5-super-vl-120b-a12b',
+      'nvidia/nemotron-3-super-120b-a12b',
+      'nvidia/nemotron-3-ultra-550b-a55b',
+      'meta/llama-3.3-70b-instruct',
+      'qwen/qwen2.5-coder-32b-instruct',
+      'deepseek-ai/deepseek-r1'
+    ],
+    requiresKey: true,
+    freeTierNote: 'Free API key at build.nvidia.com — great for coding & SQL reasoning.'
+  },
+  {
+    id: 'openrouter',
+    label: 'OpenRouter (Free & Paid Models)',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    defaultModel: 'meta-llama/llama-3.3-70b-instruct:free',
+    suggestedModels: [
+      'meta-llama/llama-3.3-70b-instruct:free',
+      'qwen/qwen-2.5-coder-32b-instruct:free',
+      'deepseek/deepseek-r1:free',
+      'google/gemini-2.0-flash-exp:free'
+    ],
+    requiresKey: true,
+    freeTierNote: 'Use any :free model on openrouter.ai with your API key.'
+  },
+  {
+    id: 'gemini',
+    label: 'Google Gemini (OpenAI Compatible)',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    defaultModel: 'gemini-2.5-flash',
+    suggestedModels: ['gemini-2.5-flash', 'gemini-2.5-pro', 'gemini-2.0-flash'],
+    requiresKey: true,
+    freeTierNote: 'Free tier via Google AI Studio (aistudio.google.com).'
+  },
+  {
+    id: 'ollama',
+    label: 'Local Ollama (100% Private on Laptop)',
+    baseUrl: 'http://localhost:11434/v1',
+    defaultModel: 'qwen2.5-coder:7b',
+    suggestedModels: ['qwen2.5-coder:7b', 'llama3.2', 'deepseek-r1:8b'],
+    requiresKey: false,
+    freeTierNote: 'Runs completely locally on your Windows machine.'
+  },
+  {
+    id: 'openai',
+    label: 'OpenAI',
+    baseUrl: 'https://api.openai.com/v1',
+    defaultModel: 'gpt-4o-mini',
+    suggestedModels: ['gpt-4o-mini', 'gpt-4o', 'o3-mini'],
+    requiresKey: true,
+    freeTierNote: 'Standard OpenAI API.'
+  },
+  {
+    id: 'custom',
+    label: 'Custom OpenAI-Compatible Endpoint',
+    baseUrl: 'http://localhost:8000/v1',
+    defaultModel: 'custom-model',
+    suggestedModels: [],
+    requiresKey: false,
+    freeTierNote: 'Point to any LM Studio, vLLM, Together, or self-hosted OpenAI-compatible API.'
+  }
+];
+
+export type WebSearchProviderId = 'tavily' | 'brave' | 'exa' | 'you';
+
+export interface WebSearchSettings {
+  enabled: boolean;
+  primaryProvider: WebSearchProviderId;
+  keys: Partial<Record<WebSearchProviderId, string>>;
+  configured?: Partial<Record<WebSearchProviderId, boolean>>;
+}
+
+export interface WebSearchResultItem {
+  title: string;
+  url: string;
+  snippet: string;
+  publishedDate?: string;
+}
+
+export interface WebSearchResponse {
+  query: string;
+  providerUsed: WebSearchProviderId;
+  answer?: string;
+  results: WebSearchResultItem[];
+  latencyMs: number;
+}
+
+// ============================================================================
+// Client Workspaces & Data Sources
+// ============================================================================
+
+export interface Workspace {
+  id: string;
+  name: string;
+  clientName: string;
+  description: string;
+  industry?: string;
+  brandColor?: string;
+  createdAt: string;
+  updatedAt: string;
+  tableCount?: number;
+  dashboardCount?: number;
+  questionCount?: number;
+}
+
+export type ExternalDbType = 'postgres' | 'mysql' | 'sqlite';
+
+export interface ExternalConnection {
+  id: string;
+  workspaceId: string;
+  name: string;
+  type: ExternalDbType;
+  host?: string;
+  port?: number;
+  database: string;
+  username?: string;
+  password?: string;
+  ssl?: boolean;
+  createdAt: string;
+}
+
+export interface ColumnProfile {
+  name: string;
+  type: string;
+  semanticType: 'numeric' | 'date' | 'categorical' | 'id' | 'boolean' | 'text';
+  nullCount: number;
+  nullPercent: number;
+  distinctCount: number;
+  min?: string | number | null;
+  max?: string | number | null;
+  mean?: number | null;
+  sampleValues: unknown[];
+  hasDirtyCurrency?: boolean;
+  hasDirtyWhitespace?: boolean;
+  /** True when the column is a real additive business measure (revenue, price, qty) — never lat/lng/zip/id codes. */
+  isMeasure?: boolean;
+}
+
+export interface TableSchema {
+  name: string;
+  rowCount: number;
+  columns: ColumnProfile[];
+  sourceLabel?: string;
+}
+
+export type RelationshipCardinality = 'many-to-one' | 'one-to-many' | 'one-to-one' | 'many-to-many';
+export type JoinType = 'LEFT' | 'INNER' | 'FULL';
+
+export interface TableRelationship {
+  id: string;
+  workspaceId: string;
+  fromTable: string;
+  fromColumn: string;
+  toTable: string;
+  toColumn: string;
+  cardinality: RelationshipCardinality;
+  joinType: JoinType;
+  overlapPercent?: number;
+  isAutoDetected?: boolean;
+  active: boolean;
+  /** Set by validation: false when the target key is not unique (join would duplicate / inflate totals). */
+  valid?: boolean;
+  warning?: string;
+}
+
+export interface CalculatedMeasure {
+  id: string;
+  workspaceId: string;
+  name: string;
+  tableName: string;
+  expression: string; // DuckDB SQL aggregation expression e.g. SUM(revenue - cost) / NULLIF(SUM(revenue), 0)
+  format: NumberFormatType;
+  description?: string;
+  verified?: boolean;
+  createdAt: string;
+}
+
+export interface GlossaryTerm {
+  id: string;
+  workspaceId: string;
+  term: string;
+  synonyms: string[];
+  definition: string;
+  formulaHint?: string;
+  createdAt: string;
+}
+
+export interface TableNodePosition {
+  tableName: string;
+  x: number;
+  y: number;
+}
+
+// ============================================================================
+// Visual Query Builder AST (MBQL-inspired, Multi-Table Relationship Aware)
+// ============================================================================
+
+export type AggregationFn = 'SUM' | 'AVG' | 'COUNT' | 'COUNT_DISTINCT' | 'MIN' | 'MAX';
+export type FilterOperator = '=' | '!=' | '>' | '>=' | '<' | '<=' | 'CONTAINS' | 'IN' | 'IS_NULL' | 'NOT_NULL';
+export type DateBucket = 'none' | 'day' | 'week' | 'month' | 'quarter' | 'year';
+export type TimeIntelligenceMode =
+  | 'none'
+  | 'yoy_pct'
+  | 'mom_pct'
+  | 'running_total'
+  | 'rolling_7'
+  | 'rolling_30'
+  | 'pct_of_total'
+  | 'rank';
+
+export interface QueryDimension {
+  table: string;
+  column: string;
+  alias?: string;
+  dateBucket?: DateBucket;
+}
+
+export interface QueryMetric {
+  id: string;
+  table: string;
+  column: string;
+  aggregation: AggregationFn;
+  alias: string;
+  customExpression?: string;
+  timeIntelligence?: TimeIntelligenceMode;
+}
+
+export interface QueryFilter {
+  id: string;
+  table: string;
+  column: string;
+  operator: FilterOperator;
+  value?: string | number | string[];
+}
+
+export interface QueryOrder {
+  field: string;
+  direction: 'ASC' | 'DESC';
+}
+
+export interface VisualQueryAST {
+  baseTable: string;
+  dimensions: QueryDimension[];
+  metrics: QueryMetric[];
+  filters: QueryFilter[];
+  orderBy: QueryOrder[];
+  limit?: number;
+  topN?: {
+    enabled: boolean;
+    n: number;
+    groupOthers: boolean;
+    orderByMetric?: string;
+  };
+}
+
+export interface QueryResult {
+  sql: string;
+  columns: { name: string; type: string }[];
+  rows: Record<string, unknown>[];
+  rowCount: number;
+  totalSourceRows?: number;
+  executionMs: number;
+  warnings?: string[];
+}
+
+// ============================================================================
+// Power BI & Tableau Grade Visual Configurations
+// ============================================================================
+
+export type ChartType =
+  | 'kpi'
+  | 'gauge'
+  | 'bullet'
+  | 'bar'
+  | 'bar_horizontal'
+  | 'bar_stacked'
+  | 'bar_stacked_100'
+  | 'line'
+  | 'area'
+  | 'area_stacked'
+  | 'combo'
+  | 'waterfall'
+  | 'donut'
+  | 'pie'
+  | 'treemap'
+  | 'sunburst'
+  | 'funnel'
+  | 'scatter'
+  | 'heatmap'
+  | 'boxplot'
+  | 'radar'
+  | 'sankey'
+  | 'table'
+  | 'pivot'
+  /** Row of KPI tiles from one result row (e.g. Total Votes | EVM Votes | Postal Votes | Candidates). */
+  | 'multi_kpi'
+  /** One card per row: compact strip (party + seats) or large record cards (winner / runner-up). */
+  | 'cards'
+  /** Filled (choropleth) map: one region per row, coloured by value or category (e.g. majority alliance). */
+  | 'map';
+
+export type ColorPaletteId =
+  | 'metabase'
+  | 'powerbi'
+  | 'tableau'
+  | 'emerald'
+  | 'midnight'
+  | 'sunset'
+  | 'corporate';
+
+export type NumberFormatType = 'number' | 'currency' | 'percent' | 'compact' | 'integer';
+
+export interface AnalyticsOverlayConfig {
+  showTrendline?: boolean;
+  forecastPeriods?: number; // 0, 3, 6, 12
+  detectAnomalies?: boolean;
+  showPareto?: boolean;
+  showAverageLine?: boolean;
+  showMedianLine?: boolean;
+  targetLineValue?: number;
+  targetLineLabel?: string;
+}
+
+export interface ChartConfig {
+  chartType: ChartType;
+  title?: string;
+  subtitle?: string;
+  xField?: string;
+  yFields: string[];
+  secondaryYField?: string; // For Combo dual-axis or Bubble size
+  seriesField?: string; // Legend / color grouping / Pivot columns
+  sizeField?: string; // Scatter bubble size
+  targetField?: string; // Bullet/Gauge target value
+  targetValue?: number;
+  palette: ColorPaletteId;
+  numberFormat: NumberFormatType;
+  /** Per-field number formats (e.g. revenue=currency, orders=integer, margin_pct=percent). */
+  fieldFormats?: Record<string, NumberFormatType>;
+  currencySymbol?: string;
+  showLabels?: boolean;
+  showLegend?: boolean;
+  showDataZoom?: boolean;
+  smoothLine?: boolean;
+  conditionalFormatting?: boolean;
+  inCellDataBars?: boolean;
+  kpiComparisonText?: string;
+  kpiDeltaPercent?: number;
+  kpiSparkline?: boolean;
+  drillHierarchy?: string[]; // e.g., ['region', 'state', 'city']
+  /** Map visual: id of the map pack in /geo/manifest.json (e.g. 'india_states', 'world_countries'). */
+  geoMap?: string;
+  /** Map visual style: 'filled' choropleth (default) or 'bubble' proportional circles over regions. */
+  mapStyle?: 'filled' | 'bubble';
+  /** Cards visual: 'strip' (small tiles, many rows) or 'record' (large detail cards, few rows). */
+  cardStyle?: 'strip' | 'record';
+  /** Column whose value picks each card/tile accent colour (e.g. party_alliance). */
+  colorField?: string;
+  /** Fixed colours per category value, e.g. { NDA: '#F97316', 'I.N.D.I.A.': '#2563EB' }. */
+  categoryColors?: Record<string, string>;
+  analytics?: AnalyticsOverlayConfig;
+}
+
+export interface SavedQuestion {
+  id: string;
+  workspaceId: string;
+  collectionName: string;
+  name: string;
+  description?: string;
+  mode: 'visual' | 'sql';
+  visualQuery?: VisualQueryAST;
+  sql: string;
+  chartConfig: ChartConfig;
+  aiInsight?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+// ============================================================================
+// Multi-Page Interactive Dashboards, Slicers & What-If Sliders
+// ============================================================================
+
+export interface QueryFilterInput {
+  table?: string;
+  column: string;
+  values: string[];
+}
+
+export interface DashboardSlicer {
+  id: string;
+  label: string;
+  table: string;
+  column: string;
+  type: 'dropdown' | 'pills' | 'date_range' | 'search';
+  defaultValue?: string | string[];
+  /** Pre-select the first available value (single-entity pages such as "select a state"). */
+  defaultFirst?: boolean;
+}
+
+export interface WhatIfParameter {
+  id: string;
+  label: string;
+  variableName: string;
+  min: number;
+  max: number;
+  step: number;
+  defaultValue: number;
+  unit: '%' | '$' | 'x' | '';
+  affectsField?: string; // Client-side live multiplier preview
+}
+
+export interface DashboardCard {
+  id: string;
+  kind: 'question' | 'text' | 'kpi_inline' | 'ai_summary';
+  questionId?: string;
+  title?: string;
+  markdown?: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  overrideChartConfig?: Partial<ChartConfig>;
+  /** "View details" action (Power BI bookmark / drill-through): open the details page filtered to this value. */
+  drillFilter?: { column: string; value: string; table?: string };
+}
+
+export interface DashboardPage {
+  id: string;
+  name: string;
+  icon?: string;
+  /** landing = navigation hub, details = drill-through grid target, report = normal page. */
+  kind?: 'landing' | 'report' | 'details';
+  description?: string;
+  slicers: DashboardSlicer[];
+  whatIfParams: WhatIfParameter[];
+  cards: DashboardCard[];
+}
+
+export interface Dashboard {
+  id: string;
+  workspaceId: string;
+  collectionName: string;
+  name: string;
+  description?: string;
+  clientSubtitle?: string;
+  palette: ColorPaletteId;
+  pages: DashboardPage[];
+  executiveSummary?: string;
+  recommendations?: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ShareLink {
+  id: string;
+  token: string;
+  workspaceId: string;
+  dashboardId: string;
+  title: string;
+  hasPassword: boolean;
+  expiresAt?: string;
+  allowExport: boolean;
+  createdAt: string;
+}
+
+// ============================================================================
+// 5-Stage Agentic Senior Analyst (Human-in-the-Loop) & Ask Anything AI
+// ============================================================================
+
+export interface CleaningSuggestion {
+  id: string;
+  tableName: string;
+  columnName?: string;
+  issue: string;
+  severity: 'high' | 'medium' | 'low';
+  actionDescription: string;
+  sql: string;
+  approved: boolean;
+  applied?: boolean;
+}
+
+export interface AgentPlanItem {
+  id: string;
+  title: string;
+  businessQuestion: string;
+  sql: string;
+  chartType: ChartType;
+  chartConfig: ChartConfig;
+  pageName: string;
+  /** Optional "View details" drill-through filter for KPI / card items. */
+  drillFilter?: { column: string; value: string; table?: string };
+  verified: boolean;
+  verificationNote?: string;
+  rowCount?: number;
+  previewRows?: Record<string, unknown>[];
+  columns?: { name: string; type: string }[];
+  insight?: string;
+  approved: boolean;
+}
+
+export interface AgentSession {
+  id: string;
+  workspaceId: string;
+  clientBrief: string;
+  stage: 1 | 2 | 3 | 4 | 5;
+  cleaningPlan: CleaningSuggestion[];
+  proposedRelationships: TableRelationship[];
+  proposedMeasures: CalculatedMeasure[];
+  analysisItems: AgentPlanItem[];
+  /** Page layout planned from the brief (order, kind, page-level slicers). */
+  pagePlan?: {
+    name: string;
+    kind?: 'landing' | 'report' | 'details';
+    description?: string;
+    slicers?: { table: string; column: string; label?: string; defaultFirst?: boolean }[];
+  }[];
+  executiveSummary?: string;
+  recommendations?: string[];
+  createdDashboardId?: string;
+  providerUsed: string;
+  /** Warnings surfaced to the analyst (e.g. AI provider failed, fell back to offline planner). */
+  notes?: string[];
+  createdAt: string;
+}
+
+export interface AskAIRequest {
+  workspaceId: string;
+  question: string;
+  activeTable?: string;
+  currentSql?: string;
+  currentChartConfig?: ChartConfig;
+  history?: { role: 'user' | 'assistant'; content: string; sql?: string; chartType?: ChartType }[];
+}
+
+export interface AskAIResponse {
+  answer: string;
+  thinkingSteps?: string[];
+  sql: string;
+  repaired?: boolean;
+  chartOnlyChange?: boolean;
+  matchedExistingQuestion?: { id: string; name: string; type: 'question' | 'dashboard' };
+  result: QueryResult;
+  chartConfig: ChartConfig;
+  followUpSuggestions: string[];
+  providerUsed: string;
+}
+
+export interface SqlDebugResponse {
+  explanation: string;
+  fixedSql: string;
+  removedSnippet?: string;
+  addedSnippet?: string;
+  providerUsed: string;
+}
+
+export interface AISummaryResponse {
+  headline: string;
+  bullets: string[];
+  providerUsed: string;
+}
+
+export interface SemanticSearchHit {
+  id: string;
+  kind: 'dashboard' | 'question' | 'table' | 'measure' | 'glossary';
+  title: string;
+  subtitle: string;
+  score: number;
+  sql?: string;
+  chartConfig?: ChartConfig;
+}
+
+export type AIAuditSource = 'chat' | 'sql_gen' | 'sql_fix' | 'summary' | 'autopilot' | 'mcp';
+
+export interface AIAuditLogEntry {
+  id: string;
+  workspaceId: string;
+  userEmail: string;
+  source: AIAuditSource;
+  prompt: string;
+  sql?: string;
+  provider: string;
+  tokensEstimate: number;
+  latencyMs: number;
+  status: 'ok' | 'repaired' | 'error';
+  createdAt: string;
+}
+
+export interface AIGovernanceSettings {
+  scopedAccess: boolean;
+  curatedOnlyMode: boolean;
+  dailyTokenLimit: number;
+  enableMcpServer: boolean;
+  auditLoggingEnabled: boolean;
+}
+
+export interface AgentApiKey {
+  id: string;
+  name: string;
+  keyPrefix: string;
+  workspaceId: string;
+  scopes: ('read_schema' | 'run_sql' | 'manage_content')[];
+  createdAt: string;
+}
+
+// ============================================================================
+// Color Palettes Shared Between Web App & Offline Exported HTML
+// ============================================================================
+
+export const COLOR_PALETTES: Record<ColorPaletteId, string[]> = {
+  metabase: ['#88BF4D', '#509EE3', '#F9CF48', '#A989C5', '#EF8C8C', '#7172AD', '#58B6C0', '#F2A86F', '#98D9D9', '#64748B'],
+  powerbi: ['#118DFF', '#12239E', '#E66C37', '#6B007B', '#E044A7', '#744EC2', '#D9B300', '#D64550', '#197278', '#1AAB40'],
+  tableau: ['#4E79A7', '#F28E2B', '#E15759', '#76B7B2', '#59A14F', '#EDC948', '#B07AA1', '#FF9DA7', '#9C755F', '#BAB0AC'],
+  emerald: ['#10B981', '#0EA5E9', '#6366F1', '#F59E0B', '#EC4899', '#14B8A6', '#8B5CF6', '#F43F5E', '#84CC16', '#06B6D4'],
+  midnight: ['#38BDF8', '#818CF8', '#34D399', '#FB923C', '#F472B6', '#A78BFA', '#FBBF24', '#2DD4BF', '#FB7185', '#60A5FA'],
+  sunset: ['#F97316', '#EC4899', '#8B5CF6', '#EAB308', '#EF4444', '#06B6D4', '#10B981', '#6366F1', '#F43F5E', '#14B8A6'],
+  corporate: ['#1E3A8A', '#2563EB', '#0284C7', '#0D9488', '#475569', '#D97706', '#DC2626', '#7C3AED', '#059669', '#64748B']
+};

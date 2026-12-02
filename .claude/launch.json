@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "wondertech-api",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": ["run", "start", "-w", "@wondertech/api"],
+      "port": 4000
+    }
+  ]
+}

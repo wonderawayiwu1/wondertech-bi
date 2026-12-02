@@ -1,0 +1,2619 @@
+import type {
+  AISettings,
+  AgentSession,
+  AgentPlanItem,
+  AskAIRequest,
+  AskAIResponse,
+  ChartConfig,
+  ChartType,
+  TableSchema,
+  TableRelationship,
+  CalculatedMeasure,
+  Dashboard,
+  DashboardCard,
+  DashboardPage,
+  SavedQuestion,
+  GlossaryTerm,
+  SqlDebugResponse,
+  AISummaryResponse,
+  SemanticSearchHit,
+  AIAuditSource
+} from '@wondertech/shared';
+import {
+  getAllTableSchemas,
+  generateCleaningSuggestions,
+  autoDetectRelationships,
+  runRawSql,
+  executeStatement,
+  quoteIdent,
+  validateRelationships,
+  isUsableRelationship,
+  pickFactTable,
+  measureAggregation,
+  isMoneyColumn
+} from './duckdb.js';
+import { store, newId } from './store.js';
+import { normalizeAISettings, providerConfig } from './aiProviders.js';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+/** Map packs shipped with the web app (apps/web/public/geo/manifest.json, copied to web/dist/geo). */
+function loadMapPacks(): { id: string; label: string; regions: string[] }[] {
+  const here = path.dirname(fileURLToPath(import.meta.url));
+  for (const dir of ['../../web/dist/geo', '../../web/public/geo']) {
+    try {
+      const m = JSON.parse(fs.readFileSync(path.resolve(here, dir, 'manifest.json'), 'utf8'));
+      return Array.isArray(m.maps) ? m.maps : [];
+    } catch {
+      // try the next location
+    }
+  }
+  return [];
+}
+
+function mapPackPrompt(): string {
+  const packs = loadMapPacks();
+  if (packs.length === 0) {
+    return '- Maps are not available: for a map by region use bar_horizontal by region, or bar_stacked with the group as series.';
+  }
+  const featuredIds = new Set([
+    'world_countries',
+    'india_states',
+    'united_states_of_america_states',
+    'united_kingdom_states',
+    'brazil_states',
+    'canada_states',
+    'germany_states',
+    'australia_states',
+    'france_states',
+    'nigeria_states',
+    'south_africa_states',
+    'china_states'
+  ]);
+  const featured = packs.filter((p) => featuredIds.has(p.id));
+  const summary = featured.map((p) => `"${p.id}" (${p.label})`).join(', ');
+  return `- map: filled choropleth map OR bubble map ("mapStyle": "bubble"), one row per region. First column = region name (keep the real column name, e.g. state or country), then the values to show in the tooltip. Set "geoMap" to the pack id and, to colour regions/bubbles by a category (e.g. majority alliance), set "colorField" to that column and "categoryColors". ${packs.length} offline map packs are installed including: ${summary}, plus "<country_name_slug>_states" for every other country worldwide. Use chartType "map" whenever the brief asks for a map (and set "mapStyle": "bubble" when it asks for a bubble map).`;
+}
+
+/**
+ * Measures whose expression references tables that are no longer in the workspace (e.g. after the
+ * dataset was replaced) mislead the AI and break queries, so only "live" measures are used.
+ */
+export function liveMeasuresFor(workspaceId: string, schemas: TableSchema[]): CalculatedMeasure[] {
+  const tables = new Set(schemas.map((s) => s.name.toLowerCase()));
+  return store.data.measures.filter((m) => {
+    if (m.workspaceId !== workspaceId) return false;
+    const refs = [...m.expression.matchAll(/"([^"]+)"\s*\./g)].map((x) => x[1].toLowerCase());
+    return refs.every((t) => tables.has(t));
+  });
+}
+
+function buildSchemaPrompt(
+  schemas: TableSchema[],
+  rels: TableRelationship[],
+  measures: CalculatedMeasure[],
+  glossary: GlossaryTerm[] = []
+): string {
+  const lines: string[] = ['### DuckDB Workspace Schema'];
+  for (const t of schemas) {
+    lines.push(`\nTable "${t.name}" (${t.rowCount.toLocaleString()} rows):`);
+    for (const c of t.columns) {
+      const samples = c.sampleValues.slice(0, 3).map((s) => JSON.stringify(s)).join(', ');
+      lines.push(
+        `  - "${c.name}" (${c.type}, semantic=${c.semanticType}, ${c.isMeasure ? `MEASURE: aggregate with ${measureAggregation(c.name)}` : c.semanticType === 'numeric' || c.semanticType === 'id' ? 'ATTRIBUTE: never SUM/AVG (code, id or coordinate)' : 'attribute'}, distinct=${c.distinctCount}, nulls=${c.nullPercent}%, samples=[${samples}])`
+      );
+    }
+  }
+  lines.push(
+    '\n### Rules\n- Only aggregate columns marked MEASURE. Never sum ids, zip/postal codes, latitude/longitude, years or sequence numbers.\n- Only join using the verified relationships below (they are many-to-one, so totals stay correct).\n- Never join two fact tables on a shared non-unique key (that duplicates rows and inflates totals).'
+  );
+  if (rels.length > 0) {
+    lines.push('\n### Verified Table Relationships (Join Keys)');
+    for (const r of rels.filter(isUsableRelationship)) {
+      lines.push(`  - "${r.fromTable}"."${r.fromColumn}" -> "${r.toTable}"."${r.toColumn}" (${r.cardinality}, ${r.joinType} JOIN)`);
+    }
+  }
+  if (measures.length > 0) {
+    lines.push('\n### Defined Business Measures');
+    for (const m of measures) {
+      lines.push(`  - ${m.name}: ${m.expression}`);
+    }
+  }
+  if (glossary.length > 0) {
+    lines.push('\n### Business Glossary Definitions (Use these exact definitions & synonyms)');
+    for (const g of glossary) {
+      lines.push(
+        `  - ${g.term}${g.synonyms.length ? ` (also called: ${g.synonyms.join(', ')})` : ''}: ${g.definition}${g.formulaHint ? ` [Formula: ${g.formulaHint}]` : ''}`
+      );
+    }
+  }
+  return lines.join('\n');
+}
+
+export function recordAIAudit(entry: {
+  workspaceId: string;
+  userEmail?: string;
+  source: AIAuditSource;
+  prompt: string;
+  sql?: string;
+  provider: string;
+  latencyMs: number;
+  status?: 'ok' | 'repaired' | 'error';
+}): void {
+  if (!store.data.aiGovernance?.auditLoggingEnabled) return;
+  const tokensEstimate = Math.max(80, Math.round((entry.prompt.length + (entry.sql?.length || 0)) * 0.85) + 180);
+  store.data.aiAuditLogs.unshift({
+    id: newId('audit'),
+    workspaceId: entry.workspaceId,
+    userEmail: entry.userEmail || 'admin@wondertech.bi',
+    source: entry.source,
+    prompt: entry.prompt.slice(0, 300),
+    sql: entry.sql,
+    provider: entry.provider,
+    tokensEstimate,
+    latencyMs: Math.round(entry.latencyMs),
+    status: entry.status || 'ok',
+    createdAt: new Date().toISOString()
+  });
+  if (store.data.aiAuditLogs.length > 500) {
+    store.data.aiAuditLogs.length = 500;
+  }
+  store.save();
+}
+
+/** True when the primary provider OR its fallback (e.g. Groq -> NVIDIA) is configured with a key. */
+function isLLMActive(cfg: AISettings): boolean {
+  const norm = normalizeAISettings(cfg);
+  if (norm.provider !== 'deterministic' && providerConfig(norm, norm.provider)) return true;
+  const fb = norm.fallbackProvider;
+  return !!fb && fb !== 'none' && !!providerConfig(norm, fb);
+}
+
+const PREFERRED_MODELS = [
+  /gpt-oss-120b/i,
+  /nemotron-3(\.5)?-super(-vl)?-120b/i,
+  /nemotron.*(super|ultra)/i,
+  /llama-?4.*maverick/i,
+  /llama-3\.3-70b/i,
+  /qwen.*(3[2-9]|[4-9]\d|\d{3})b/i,
+  /deepseek/i,
+  /kimi|moonshot/i,
+  /qwen/i,
+  /gpt-oss-20b/i,
+  /llama/i
+];
+
+async function findReplacementModel(cfg: AISettings, headers: Record<string, string>): Promise<string | null> {
+  try {
+    const resp = await fetch(`${cfg.baseUrl.replace(/\/+$/, '')}/models`, { headers, signal: AbortSignal.timeout(15000) });
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as { data?: { id: string; active?: boolean }[] };
+    const ids = (data.data || [])
+      .filter((m) => m.active !== false)
+      .map((m) => m.id)
+      .filter((id) => !/(whisper|tts|orpheus|guard|safeguard|embed|vision-only|allam)/i.test(id));
+    for (const pref of PREFERRED_MODELS) {
+      const hit = ids.find((id) => pref.test(id));
+      if (hit) return hit;
+    }
+    return ids[0] || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Calls the primary AI provider; if it fails (rate limit / daily quota, outage, bad key, network),
+ * the same request goes to the fallback provider — Groq -> NVIDIA by default, or NVIDIA -> Groq
+ * when NVIDIA is selected as primary in Settings.
+ */
+/** Which provider actually answered the most recent AI call (primary, or fallback after a failure). */
+let lastAnsweredBy = '';
+
+/** "groq (openai/gpt-oss-120b)", or "nvidia (...) — fallback" when the fallback answered. */
+export function providerLabel(cfg: AISettings): string {
+  return lastAnsweredBy || `${cfg.provider} (${cfg.model})`;
+}
+
+async function callOpenAICompatible(
+  cfg: AISettings,
+  messages: { role: 'system' | 'user' | 'assistant'; content: string }[],
+  expectJson = false
+): Promise<string> {
+  const norm = normalizeAISettings(cfg);
+  const primary = norm.provider !== 'deterministic' ? providerConfig(norm, norm.provider) : null;
+  const fbId = norm.fallbackProvider && norm.fallbackProvider !== 'none' && norm.fallbackProvider !== norm.provider ? norm.fallbackProvider : null;
+  const fallback = fbId ? providerConfig(norm, fbId) : null;
+  if (!primary && !fallback) throw new Error('No AI provider is configured with an API key (Settings -> AI Providers).');
+  if (!primary) {
+    const out = await callProviderOnce(fallback!, messages, expectJson);
+    lastAnsweredBy = `${fallback!.provider} (${fallback!.model}) — fallback`;
+    return out;
+  }
+  try {
+    const out = await callProviderOnce(primary, messages, expectJson);
+    lastAnsweredBy = `${primary.provider} (${primary.model})`;
+    return out;
+  } catch (err) {
+    if (!fallback) throw err;
+    console.warn(`AI primary ${primary.provider} failed (${err instanceof Error ? err.message.slice(0, 160) : err}); using fallback ${fallback.provider}.`);
+    try {
+      const out = await callProviderOnce(fallback, messages, expectJson);
+      lastAnsweredBy = `${fallback.provider} (${fallback.model}) — fallback, ${primary.provider} unavailable`;
+      return out;
+    } catch (fbErr) {
+      throw new Error(
+        `${err instanceof Error ? err.message : String(err)} | fallback ${fallback.provider} also failed: ${fbErr instanceof Error ? fbErr.message : String(fbErr)}`
+      );
+    }
+  }
+}
+
+async function callProviderOnce(
+  cfg: AISettings,
+  messages: { role: 'system' | 'user' | 'assistant'; content: string }[],
+  expectJson = false
+): Promise<string> {
+  const base = cfg.baseUrl.replace(/\/+$/, '');
+  const url = `${base}/chat/completions`;
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json'
+  };
+  if (cfg.apiKey) {
+    headers['Authorization'] = `Bearer ${cfg.apiKey}`;
+  }
+  if (cfg.provider === 'openrouter') {
+    headers['HTTP-Referer'] = 'https://wondertech.bi';
+    headers['X-Title'] = 'WonderTech BI';
+  }
+
+  const isNemotron = cfg.provider === 'nvidia' && /nemotron/i.test(cfg.model);
+  const body: Record<string, unknown> = {
+    model: cfg.model,
+    messages,
+    temperature: cfg.temperature ?? 0.1,
+    max_tokens: 4096
+  };
+  if (isNemotron) {
+    // Prevent Nemotron 120B reasoning tokens from exhausting max_tokens and leaving message.content empty!
+    body.chat_template_kwargs = { enable_thinking: false };
+  }
+  if (expectJson && cfg.provider !== 'nvidia') {
+    body.response_format = { type: 'json_object' };
+  }
+
+  // One retry on transient network failures ("fetch failed", timeouts) before giving up.
+  const send = async () => {
+    try {
+      return await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal: AbortSignal.timeout(90000) });
+    } catch {
+      await new Promise((r) => setTimeout(r, 3000));
+      return fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal: AbortSignal.timeout(90000) });
+    }
+  };
+  let resp = await send();
+
+  // Free tiers (e.g. Groq 8k tokens/min) return 429 with a short "try again in Xs": wait and retry.
+  for (let attempt = 0; resp.status === 429 && attempt < 3; attempt++) {
+    const errText = await resp.text().catch(() => '');
+    const hinted = Number(resp.headers.get('retry-after')) || Number(errText.match(/try again in ([\d.]+)s/i)?.[1]) || 4;
+    if (hinted > 65) {
+      throw new Error(`AI Provider (${cfg.provider}) rate limit reached; retry in ${Math.ceil(hinted)}s.`);
+    }
+    await new Promise((r) => setTimeout(r, Math.ceil((hinted + 0.5) * 1000)));
+    resp = await send();
+  }
+
+  if (!resp.ok) {
+    let errText = await resp.text().catch(() => resp.statusText);
+    // Providers retire models regularly (e.g. Groq's llama-3.3-70b-versatile). When the configured
+    // model is gone, pick the best available chat model, persist it, and retry once.
+    if ((resp.status === 404 || resp.status === 400) && /model/i.test(errText) && /(not exist|not found|decommission|no access|do not have access)/i.test(errText)) {
+      const replacement = await findReplacementModel(cfg, headers);
+      if (replacement && replacement !== cfg.model) {
+        console.warn(`AI model "${cfg.model}" is unavailable on ${cfg.provider}; switching to "${replacement}".`);
+        // Persist on that provider's saved profile (and on the top-level settings if it is the primary)
+        const live = store.data.aiSettings;
+        live.profiles = { ...(live.profiles || {}), [cfg.provider]: { ...(live.profiles?.[cfg.provider] || {}), model: replacement } };
+        if (live.provider === cfg.provider) live.model = replacement;
+        store.save();
+        cfg = { ...cfg, model: replacement };
+        body.model = replacement;
+        resp = await send();
+        if (!resp.ok) errText = await resp.text().catch(() => resp.statusText);
+      }
+    }
+    if (!resp.ok) throw new Error(`AI Provider (${cfg.provider}) returned ${resp.status}: ${errText.slice(0, 300)}`);
+  }
+
+  const data = (await resp.json()) as {
+    choices?: { message?: { content?: string | null; reasoning_content?: string | null } }[];
+  };
+  const msg = data.choices?.[0]?.message;
+  const content = (msg?.content && msg.content.trim()) || (msg?.reasoning_content && msg.reasoning_content.trim());
+  if (!content) throw new Error('AI provider returned an empty completion (try increasing max_tokens or switching models).');
+  return content;
+}
+
+function extractJsonBlock<T>(raw: string): T {
+  const stripped = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  const fenced = stripped.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidate = fenced ? fenced[1].trim() : stripped;
+
+  const tryParse = (text: string): { ok: true; value: T } | { ok: false } => {
+    try {
+      return { ok: true, value: JSON.parse(text) as T };
+    } catch {
+      // Repair common LLM JSON quirks: trailing commas before } or ]
+      const cleaned = text.replace(/,\s*([}\]])/g, '$1');
+      try {
+        return { ok: true, value: JSON.parse(cleaned) as T };
+      } catch {
+        return { ok: false };
+      }
+    }
+  };
+
+  // Fast path: whole candidate is valid JSON
+  const direct = tryParse(candidate);
+  if (direct.ok) return direct.value;
+
+  // Walk character-by-character to extract balanced top-level {...} blocks (ignores trailing prose or second objects!)
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  let start = -1;
+  const blocks: string[] = [];
+
+  for (let i = 0; i < candidate.length; i++) {
+    const ch = candidate[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === '{') {
+      if (depth === 0) start = i;
+      depth++;
+    } else if (ch === '}') {
+      if (depth > 0) {
+        depth--;
+        if (depth === 0 && start !== -1) {
+          blocks.push(candidate.slice(start, i + 1));
+          start = -1;
+        }
+      }
+    }
+  }
+
+  for (const blk of blocks) {
+    const parsed = tryParse(blk);
+    if (parsed.ok) return parsed.value;
+  }
+
+  // Fallback: slice from first { to last }
+  const first = candidate.indexOf('{');
+  const last = candidate.lastIndexOf('}');
+  if (first !== -1 && last > first) {
+    const sliced = tryParse(candidate.slice(first, last + 1));
+    if (sliced.ok) return sliced.value;
+  }
+
+  return JSON.parse(candidate) as T;
+}
+
+function inferBestChartConfig(
+  title: string,
+  columns: { name: string; type: string }[],
+  rows: Record<string, unknown>[],
+  preferredType?: ChartType
+): ChartConfig {
+  const numericCols = columns
+    .filter((c) => /(INT|DOUBLE|FLOAT|DECIMAL|NUMERIC|BIGINT)/i.test(c.type) || (rows[0] && typeof rows[0][c.name] === 'number'))
+    .map((c) => c.name);
+  const dimCols = columns.filter((c) => !numericCols.includes(c.name)).map((c) => c.name);
+
+  let chartType: ChartType = preferredType || 'bar';
+  if (!preferredType) {
+    if (rows.length === 1 && numericCols.length >= 1 && dimCols.length === 0) {
+      chartType = 'kpi';
+    } else if (dimCols.length === 1 && /(date|month|year|week|quarter|time)/i.test(dimCols[0])) {
+      chartType = numericCols.length >= 2 ? 'combo' : 'area';
+    } else if (dimCols.length === 2 && numericCols.length >= 1) {
+      chartType = rows.length <= 40 ? 'heatmap' : 'treemap';
+    } else if (dimCols.length === 1 && rows.length <= 6 && numericCols.length === 1) {
+      chartType = 'donut';
+    } else if (dimCols.length === 0 && numericCols.length >= 2) {
+      chartType = 'scatter';
+    } else if (columns.length >= 5) {
+      chartType = 'table';
+    } else {
+      chartType = 'bar';
+    }
+  }
+
+  // A count next to its % share (e.g. seats_won + seat_share_pct) would squash the % bars: plot the % on a secondary axis.
+  const pctCols = numericCols.filter((c) => /(pct|percent|share|rate|ratio)/i.test(c));
+  if ((chartType === 'bar' || chartType === 'bar_horizontal') && numericCols.length >= 2 && pctCols.length === 1 && dimCols.length === 1) {
+    const base = numericCols.find((c) => c !== pctCols[0])!;
+    return {
+      chartType: 'combo',
+      title,
+      xField: dimCols[0],
+      yFields: [base],
+      secondaryYField: pctCols[0],
+      palette: 'metabase',
+      numberFormat: 'number',
+      currencySymbol: '$',
+      showLegend: true,
+      showLabels: rows.length <= 12,
+      smoothLine: false
+    };
+  }
+
+  const isCurrency = numericCols.some((c) => /(rev|sales|profit|cost|price|amount|margin_val|budget|target|spend|income)/i.test(c));
+  // "margin" alone is often an absolute amount (e.g. a victory margin in votes), so only *_pct style names are %.
+  const isPercent = numericCols.length === 1 && /(pct|percent|rate|ratio|share)/i.test(numericCols[0]);
+
+  return {
+    chartType,
+    title,
+    xField: dimCols[0] || columns[0]?.name,
+    yFields: numericCols.length > 0 ? numericCols.slice(0, 2) : [columns[columns.length - 1]?.name].filter(Boolean),
+    secondaryYField: chartType === 'combo' && numericCols.length >= 2 ? numericCols[1] : undefined,
+    seriesField: dimCols.length >= 2 ? dimCols[1] : undefined,
+    palette: 'metabase',
+    numberFormat: isPercent ? 'percent' : isCurrency ? 'currency' : 'number',
+    currencySymbol: '$',
+    showLegend: true,
+    showLabels: rows.length <= 12,
+    smoothLine: true,
+    conditionalFormatting: chartType === 'table' || chartType === 'pivot',
+    inCellDataBars: chartType === 'table' || chartType === 'pivot',
+    analytics:
+      chartType === 'area' || chartType === 'line' || chartType === 'combo'
+        ? { showTrendline: true, detectAnomalies: true, forecastPeriods: 3 }
+        : undefined
+  };
+}
+
+/** Plain-language answer built only from the verified rows (used offline and when the LLM narrative fails). */
+function describeResult(
+  title: string,
+  result: { rows: Record<string, unknown>[]; columns: { name: string; type: string }[]; rowCount: number; executionMs: number },
+  chartConfig: ChartConfig
+): string {
+  const fmt = (k: string, v: unknown) =>
+    typeof v === 'number' ? `${v.toLocaleString()}${/(pct|percent|share)/i.test(k) ? '%' : ''}` : String(v ?? '—');
+  if (result.rows.length === 0) {
+    return 'The query returned 0 matching rows. Try adjusting your filter or inspect the query in the Editor.';
+  }
+  if (result.rows.length === 1) {
+    const pairs = Object.entries(result.rows[0])
+      .map(([k, v]) => `**${prettyName(k)}**: ${fmt(k, v)}`)
+      .join(', ');
+    return `Here is your verified result: ${pairs}.`;
+  }
+  const dimKey = chartConfig.xField || result.columns[0].name;
+  const metKey = chartConfig.yFields[0] || result.columns[result.columns.length - 1].name;
+  const numKeys = result.columns.map((c) => c.name).filter((k) => k !== dimKey && typeof result.rows[0][k] === 'number');
+  if (result.rows.length <= 6) {
+    const parts = result.rows.map(
+      (r) => `**${String(r[dimKey])}**: ${numKeys.map((k) => `${fmt(k, r[k])} ${prettyName(k).toLowerCase()}`).join(', ')}`
+    );
+    return `Here's **${title}** — ${parts.join('; ')}.`;
+  }
+  const first = result.rows[0];
+  const last = result.rows[result.rows.length - 1];
+  const total = result.rows.reduce((acc, r) => acc + (Number(r[metKey]) || 0), 0);
+  const topVal = Number(first[metKey]) || 0;
+  const topShare = total > 0 ? Math.round((topVal / total) * 1000) / 10 : 0;
+  const labelsList = result.rows.slice(0, 4).map((r) => String(r[dimKey])).join(', ');
+  return `Here's your **${title}** across ${result.rowCount} groups (${labelsList}${result.rowCount > 4 ? '...' : ''}). **${first[dimKey]}** leads with **${topVal.toLocaleString()}** (${topShare}% of total ${Math.round(total).toLocaleString()}), while **${last[dimKey]}** is at **${Number(last[metKey] ?? 0).toLocaleString()}**.`;
+}
+
+function summarizeResultForPrompt(rows: Record<string, unknown>[], columns: { name: string; type: string }[]): string {
+  const preview = rows.slice(0, 25);
+  return JSON.stringify(
+    {
+      rowCount: rows.length,
+      columns: columns.map((c) => c.name),
+      sampleRows: preview
+    },
+    null,
+    2
+  );
+}
+
+// ============================================================================
+// Built-In Deterministic Smart Auto-Analyst (Zero API Key / 100% Offline)
+// ============================================================================
+
+interface DimRef {
+  table: string;
+  col: string;
+  joinSql: string;
+  distinct: number;
+}
+
+interface MeasureRef {
+  name: string;
+  agg: 'SUM' | 'AVG';
+  money: boolean;
+}
+
+/** Merge several JOIN clauses (each may contain multiple lines) without duplicating a join. */
+function mergeJoins(...joinSqls: string[]): string {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const js of joinSqls) {
+    for (const line of js.split('\n').map((l) => l.trim()).filter(Boolean)) {
+      if (!seen.has(line)) {
+        seen.add(line);
+        out.push(line);
+      }
+    }
+  }
+  return out.join('\n');
+}
+
+const DIM_NAME_PRIORITY = /(category|region|state|country|city|segment|channel|type|status|department|brand|product_name|customer_name|seller|store|method|tier|class)/i;
+const DATE_NAME_PRIORITY = /(order|purchase|transaction|invoice|sale|created|date)/i;
+
+function findFactAndDims(schemas: TableSchema[], rels: TableRelationship[]) {
+  const fact = pickFactTable(schemas);
+  if (!fact) return null;
+  const usable = rels.filter(isUsableRelationship);
+  const qtFact = quoteIdent(fact.name);
+
+  // Real business measures only (never lat/lng/zip/ids/sequence numbers)
+  const measures: MeasureRef[] = fact.columns
+    .filter((c) => c.isMeasure)
+    .map((c) => ({ name: c.name, agg: measureAggregation(c.name), money: isMoneyColumn(c.name) }))
+    .sort((a, b) => Number(b.money) - Number(a.money) || Number(a.agg === 'AVG') - Number(b.agg === 'AVG'));
+  const numCols = measures;
+
+  const catCols = fact.columns.filter((c) => c.semanticType === 'categorical' && c.distinctCount >= 2 && c.distinctCount <= 100);
+
+  // Walk many-to-one relationships up to 2 hops (fact -> orders -> customers) — never towards the many side
+  const reachable: { table: string; joinSql: string }[] = [];
+  const visited = new Set<string>([fact.name]);
+  let frontier: { table: string; alias: string; joinSql: string }[] = [{ table: fact.name, alias: qtFact, joinSql: '' }];
+  for (let hop = 0; hop < 2; hop++) {
+    const next: typeof frontier = [];
+    for (const node of frontier) {
+      for (const r of usable) {
+        let dimTable: string | null = null;
+        let on = '';
+        if (r.fromTable === node.table && !visited.has(r.toTable)) {
+          dimTable = r.toTable;
+          on = `${node.alias}.${quoteIdent(r.fromColumn)} = ${quoteIdent(r.toTable)}.${quoteIdent(r.toColumn)}`;
+        } else if (r.toTable === node.table && r.cardinality === 'one-to-one' && !visited.has(r.fromTable)) {
+          dimTable = r.fromTable;
+          on = `${node.alias}.${quoteIdent(r.toColumn)} = ${quoteIdent(r.fromTable)}.${quoteIdent(r.fromColumn)}`;
+        }
+        if (!dimTable) continue;
+        visited.add(dimTable);
+        const joinSql = mergeJoins(node.joinSql, `LEFT JOIN ${quoteIdent(dimTable)} ON ${on}`);
+        reachable.push({ table: dimTable, joinSql });
+        next.push({ table: dimTable, alias: quoteIdent(dimTable), joinSql });
+      }
+    }
+    frontier = next;
+  }
+
+  const joinedDims: DimRef[] = [];
+  for (const rt of reachable) {
+    const dimTbl = schemas.find((s) => s.name === rt.table);
+    if (!dimTbl) continue;
+    for (const c of dimTbl.columns) {
+      if (c.semanticType === 'categorical' && c.distinctCount >= 2 && c.distinctCount <= 100) {
+        joinedDims.push({ table: dimTbl.name, col: c.name, joinSql: rt.joinSql, distinct: c.distinctCount });
+      }
+    }
+  }
+  const rankDim = (a: DimRef, b: DimRef) =>
+    Number(DIM_NAME_PRIORITY.test(b.col)) - Number(DIM_NAME_PRIORITY.test(a.col)) || a.distinct - b.distinct;
+  joinedDims.sort(rankDim);
+
+  // Best date: on the fact table or a joined table, preferring order/purchase/transaction dates
+  const dateCandidates: { table: string; col: string; joinSql: string }[] = [
+    ...fact.columns.filter((c) => c.semanticType === 'date').map((c) => ({ table: fact.name, col: c.name, joinSql: '' })),
+    ...reachable.flatMap((rt) =>
+      (schemas.find((s) => s.name === rt.table)?.columns || [])
+        .filter((c) => c.semanticType === 'date')
+        .map((c) => ({ table: rt.table, col: c.name, joinSql: rt.joinSql }))
+    )
+  ];
+  dateCandidates.sort(
+    (a, b) =>
+      Number(DATE_NAME_PRIORITY.test(b.col) && !/(limit|deliver|estimat|approv|ship|answer)/i.test(b.col)) -
+        Number(DATE_NAME_PRIORITY.test(a.col) && !/(limit|deliver|estimat|approv|ship|answer)/i.test(a.col)) ||
+      Number(a.table !== fact.name) - Number(b.table !== fact.name)
+  );
+  const dateCols = dateCandidates;
+
+  return { fact, numCols, dateCols, catCols, joinedDims };
+}
+
+const fmtFor = (m: MeasureRef | undefined): ChartConfig['numberFormat'] => (m?.money ? 'currency' : m?.agg === 'AVG' ? 'number' : 'compact');
+const prettyName = (n: string) => n.replace(/_/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase());
+
+function buildDeterministicAnalysisPlan(
+  schemas: TableSchema[],
+  rels: TableRelationship[]
+): Omit<AgentPlanItem, 'verified' | 'rowCount' | 'previewRows' | 'columns' | 'insight'>[] {
+  const info = findFactAndDims(schemas, rels);
+  if (!info) return [];
+  const { fact, numCols, dateCols, catCols, joinedDims } = info;
+  const qt = quoteIdent(fact.name);
+  const items: Omit<AgentPlanItem, 'verified' | 'rowCount' | 'previewRows' | 'columns' | 'insight'>[] = [];
+
+  const primaryMetric = numCols.find((c) => c.agg === 'SUM') || numCols[0];
+  const secondaryMetric =
+    numCols.find((c) => c.name !== primaryMetric?.name && /(profit|margin)/i.test(c.name)) ||
+    numCols.find((c) => c.name !== primaryMetric?.name && c.agg === 'SUM') ||
+    numCols.find((c) => c.name !== primaryMetric?.name);
+  const primaryDate = dateCols[0];
+  const aggExpr = (m: MeasureRef) => `ROUND(${m.agg}(CAST(${qt}.${quoteIdent(m.name)} AS DOUBLE)), 2)`;
+  const aggLabel = (m: MeasureRef) => (m.agg === 'AVG' ? 'Average' : 'Total');
+
+  // 1. Executive KPI Cards
+  for (const [idx, m] of [primaryMetric, secondaryMetric].entries()) {
+    if (!m) continue;
+    const alias = `${m.agg === 'AVG' ? 'avg' : 'total'}_${m.name}`;
+    const title = `${aggLabel(m)} ${prettyName(m.name)}`;
+    items.push({
+      id: newId('plan'),
+      title,
+      businessQuestion: `What is the ${aggLabel(m).toLowerCase()} ${m.name.replace(/_/g, ' ')}?`,
+      sql: `SELECT ${aggExpr(m)} AS ${quoteIdent(alias)} FROM ${qt}`,
+      chartType: 'kpi',
+      chartConfig: {
+        chartType: 'kpi',
+        title,
+        yFields: [alias],
+        palette: idx === 0 ? 'powerbi' : 'emerald',
+        numberFormat: fmtFor(m),
+        currencySymbol: '$'
+      },
+      pageName: 'Executive Overview',
+      approved: true
+    });
+  }
+
+  items.push({
+    id: newId('plan'),
+    title: `${prettyName(fact.name)} Records`,
+    businessQuestion: `How many records exist in ${fact.name}?`,
+    sql: `SELECT COUNT(*) AS record_count FROM ${qt}`,
+    chartType: 'kpi',
+    chartConfig: {
+      chartType: 'kpi',
+      title: 'Total Records',
+      yFields: ['record_count'],
+      palette: 'tableau',
+      numberFormat: 'integer'
+    },
+    pageName: 'Executive Overview',
+    approved: true
+  });
+
+  // 2. Time-series trend with Forecast + Anomaly Detection
+  if (primaryDate && primaryMetric) {
+    const qd = `${quoteIdent(primaryDate.table)}.${quoteIdent(primaryDate.col)}`;
+    const m2 = secondaryMetric ? `, ${aggExpr(secondaryMetric)} AS ${quoteIdent(secondaryMetric.name)}` : '';
+    items.push({
+      id: newId('plan'),
+      title: `Monthly ${prettyName(primaryMetric.name)} Trend`,
+      businessQuestion: `How has ${primaryMetric.name} trended month by month?`,
+      sql: `SELECT strftime(TRY_CAST(${qd} AS DATE), '%Y-%m') AS month, ${aggExpr(primaryMetric)} AS ${quoteIdent(primaryMetric.name)}${m2} FROM ${qt} ${primaryDate.joinSql} WHERE TRY_CAST(${qd} AS DATE) IS NOT NULL GROUP BY 1 ORDER BY 1`,
+      chartType: secondaryMetric ? 'combo' : 'area',
+      chartConfig: {
+        chartType: secondaryMetric ? 'combo' : 'area',
+        title: `Monthly ${prettyName(primaryMetric.name)} Trend`,
+        xField: 'month',
+        yFields: [primaryMetric.name],
+        secondaryYField: secondaryMetric?.name,
+        palette: 'powerbi',
+        numberFormat: fmtFor(primaryMetric),
+        fieldFormats: secondaryMetric ? { [secondaryMetric.name]: fmtFor(secondaryMetric) } : undefined,
+        currencySymbol: '$',
+        showLegend: true,
+        showDataZoom: true,
+        smoothLine: true,
+        analytics: { showTrendline: true, forecastPeriods: 3, detectAnomalies: true, showAverageLine: true }
+      },
+      pageName: 'Executive Overview',
+      approved: true
+    });
+  }
+
+  // 3. Dimensional breakdowns (prefer joined dimension tables + local categories)
+  const localDims: DimRef[] = catCols
+    .map((c) => ({ table: fact.name, col: c.name, joinSql: '', distinct: c.distinctCount }))
+    .sort((a, b) => Number(DIM_NAME_PRIORITY.test(b.col)) - Number(DIM_NAME_PRIORITY.test(a.col)) || a.distinct - b.distinct);
+  const dimsToAnalyze: DimRef[] = [];
+  for (const d of [...joinedDims.slice(0, 3), ...localDims.slice(0, 2), ...joinedDims.slice(3)]) {
+    if (dimsToAnalyze.length >= 4) break;
+    if (dimsToAnalyze.some((x) => x.col === d.col)) continue;
+    dimsToAnalyze.push(d);
+  }
+
+  const chartSequence: ChartType[] = ['bar_horizontal', 'donut', 'bar', 'treemap'];
+  dimsToAnalyze.forEach((dim, idx) => {
+    if (!primaryMetric) return;
+    const cType = dim.distinct > 8 && chartSequence[idx % chartSequence.length] === 'donut' ? 'treemap' : chartSequence[idx % chartSequence.length];
+    const qDim = `${quoteIdent(dim.table)}.${quoteIdent(dim.col)}`;
+    const title = `${prettyName(primaryMetric.name)} by ${prettyName(dim.col)}`;
+    items.push({
+      id: newId('plan'),
+      title,
+      businessQuestion: `How does ${primaryMetric.name} break down across ${dim.col}?`,
+      sql: `SELECT COALESCE(CAST(${qDim} AS VARCHAR), 'Unknown') AS ${quoteIdent(dim.col)}, ${aggExpr(primaryMetric)} AS ${quoteIdent(primaryMetric.name)} FROM ${qt} ${dim.joinSql} GROUP BY 1 ORDER BY 2 DESC LIMIT 15`,
+      chartType: cType,
+      chartConfig: {
+        chartType: cType,
+        title,
+        xField: dim.col,
+        yFields: [primaryMetric.name],
+        palette: idx % 2 === 0 ? 'powerbi' : 'tableau',
+        numberFormat: fmtFor(primaryMetric),
+        currencySymbol: '$',
+        showLegend: true,
+        showLabels: true
+      },
+      pageName: idx < 2 ? 'Executive Overview' : 'Deep-Dive Breakdown',
+      approved: true
+    });
+  });
+
+  // 4. Two-way Heatmap if we have at least 2 low-cardinality dimensions
+  const heatDims = dimsToAnalyze.filter((d) => d.distinct <= 30);
+  if (heatDims.length >= 2 && primaryMetric) {
+    const [d1, d2] = heatDims;
+    const q1 = `${quoteIdent(d1.table)}.${quoteIdent(d1.col)}`;
+    const q2 = `${quoteIdent(d2.table)}.${quoteIdent(d2.col)}`;
+    items.push({
+      id: newId('plan'),
+      title: `${prettyName(d1.col)} × ${prettyName(d2.col)} Heatmap`,
+      businessQuestion: `Where are the hotspots across ${d1.col} and ${d2.col}?`,
+      sql: `SELECT COALESCE(CAST(${q1} AS VARCHAR), 'Unknown') AS ${quoteIdent(d1.col)}, COALESCE(CAST(${q2} AS VARCHAR), 'Unknown') AS ${quoteIdent(d2.col)}, ${aggExpr(primaryMetric)} AS ${quoteIdent(primaryMetric.name)} FROM ${qt} ${mergeJoins(d1.joinSql, d2.joinSql)} GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 80`,
+      chartType: 'heatmap',
+      chartConfig: {
+        chartType: 'heatmap',
+        title: `${prettyName(d1.col)} × ${prettyName(d2.col)} Heatmap`,
+        xField: d1.col,
+        seriesField: d2.col,
+        yFields: [primaryMetric.name],
+        palette: 'tableau',
+        numberFormat: fmtFor(primaryMetric),
+        currencySymbol: '$'
+      },
+      pageName: 'Deep-Dive Breakdown',
+      approved: true
+    });
+  }
+
+  return items;
+}
+
+/** Propose canonical business measures from real column names (works for Olist-style data too). */
+function proposeBusinessMeasures(workspaceId: string, schemas: TableSchema[], existing: CalculatedMeasure[]): CalculatedMeasure[] {
+  const fact = pickFactTable(schemas);
+  if (!fact) return [];
+  const out: CalculatedMeasure[] = [];
+  const has = (re: RegExp) => existing.some((m) => re.test(m.name)) || out.some((m) => re.test(m.name));
+  const col = (re: RegExp) => fact.columns.find((c) => c.isMeasure && re.test(c.name));
+  const ref = (c: string) => `${quoteIdent(fact.name)}.${quoteIdent(c)}`;
+  const add = (name: string, expression: string, format: CalculatedMeasure['format'], description: string) =>
+    out.push({ id: newId('m'), workspaceId, name, tableName: fact.name, expression, format, description, createdAt: new Date().toISOString() });
+
+  const rev = col(/^(revenue|sales|total_sales|net_sales|amount|gmv|payment_value|price|total|total_amount)$/i) || col(/(revenue|sales|payment_value|amount|price)/i);
+  const profit = col(/(profit|margin)/i);
+  const cost = col(/(cost|cogs)/i);
+  const freight = col(/(freight|shipping)/i);
+  const qty = col(/(qty|quantity|units)/i);
+  const score = col(/(review_score|rating|score)/i);
+  const orderKey = fact.columns.find((c) => /^(order_id|invoice_id|transaction_id|order_no|order_number)$/i.test(c.name));
+
+  if (rev && !has(/(gmv|total sales|revenue)/i)) add('Total Sales', `ROUND(SUM(${ref(rev.name)}), 2)`, 'currency', `Sum of ${rev.name}`);
+  if (rev && profit && !has(/margin/i))
+    add('Gross Margin %', `ROUND(100.0 * SUM(${ref(profit.name)}) / NULLIF(SUM(${ref(rev.name)}), 0), 2)`, 'percent', 'Profit as a share of sales');
+  else if (rev && cost && !has(/margin/i))
+    add('Gross Margin %', `ROUND(100.0 * (SUM(${ref(rev.name)}) - SUM(${ref(cost.name)})) / NULLIF(SUM(${ref(rev.name)}), 0), 2)`, 'percent', '(Sales - Cost) / Sales');
+  if (rev && orderKey && !has(/(aov|average order)/i))
+    add('Average Order Value', `ROUND(SUM(${ref(rev.name)}) / NULLIF(COUNT(DISTINCT ${ref(orderKey.name)}), 0), 2)`, 'currency', `Sales per distinct ${orderKey.name}`);
+  if (orderKey && !has(/order count|orders$/i))
+    add('Order Count', `COUNT(DISTINCT ${ref(orderKey.name)})`, 'integer', `Distinct ${orderKey.name}`);
+  if (rev && freight && !has(/freight/i))
+    add('Freight Share %', `ROUND(100.0 * SUM(${ref(freight.name)}) / NULLIF(SUM(${ref(rev.name)}) + SUM(${ref(freight.name)}), 0), 2)`, 'percent', 'Freight as a share of total billed');
+  if (qty && !has(/units|quantity/i)) add('Units Sold', `SUM(${ref(qty.name)})`, 'integer', `Sum of ${qty.name}`);
+  if (score && !has(/score|rating/i)) add('Average Review Score', `ROUND(AVG(${ref(score.name)}), 2)`, 'number', `Average of ${score.name}`);
+  return out;
+}
+
+async function verifyAndExecutePlanItem(
+  workspaceId: string,
+  item: Omit<AgentPlanItem, 'verified'>,
+  schemas: TableSchema[],
+  rels: TableRelationship[],
+  aiCfg: AISettings
+): Promise<AgentPlanItem> {
+  let sql = item.sql;
+  let lastError = '';
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const res = await runRawSql(workspaceId, sql, { maxRows: 500 });
+      const chartConfig = item.chartConfig || inferBestChartConfig(item.title, res.columns, res.rows, item.chartType);
+      const topRow = res.rows[0];
+      const topVal = topRow ? Object.values(topRow).join(' — ') : 'No rows returned';
+
+      // Basic accuracy guardrail: flag empty result sets
+      const note =
+        res.rowCount === 0
+          ? 'Warning: query returned 0 rows — inspect filter conditions'
+          : `Verified in DuckDB (${res.rowCount} rows in ${res.executionMs}ms)`;
+
+      const previewLimit =
+        chartConfig.chartType === 'table' || chartConfig.chartType === 'pivot'
+          ? 500
+          : chartConfig.chartType === 'map'
+            ? 250
+            : chartConfig.chartType === 'cards' || chartConfig.chartType === 'bar_horizontal'
+              ? 120
+              : 50;
+
+      return {
+        ...item,
+        sql,
+        chartConfig,
+        verified: res.rowCount > 0,
+        verificationNote: note,
+        rowCount: res.rowCount,
+        previewRows: res.rows.slice(0, previewLimit),
+        columns: res.columns,
+        insight:
+          item.insight ||
+          (res.rowCount === 1 || res.rowCount <= 6
+            ? describeResult(item.title, res, chartConfig)
+                .replace(/^Here(?:'s| is your verified result:)\s*/i, '')
+                .replace(/\*\*/g, '')
+            : `${res.rowCount.toLocaleString()} rows. First: ${topVal}.`)
+      };
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+      if (!isLLMActive(aiCfg) || attempt === 2) break;
+      // Auto-repair SQL using LLM with exact DuckDB error message
+      try {
+        const repairResp = await callOpenAICompatible(
+          aiCfg,
+          [
+            {
+              role: 'system',
+              content: `You are a DuckDB SQL expert. Fix the failing SQL query using ONLY tables/columns in the schema. Return ONLY JSON: {"sql": "SELECT ..."}.`
+            },
+            {
+              role: 'user',
+              content: `${buildSchemaPrompt(schemas, rels, [])}\n\nFailing SQL:\n${sql}\n\nDuckDB Error:\n${lastError}`
+            }
+          ],
+          true
+        );
+        const parsed = extractJsonBlock<{ sql?: string }>(repairResp);
+        if (parsed.sql) sql = parsed.sql;
+      } catch {
+        break;
+      }
+    }
+  }
+
+  return {
+    ...item,
+    sql,
+    verified: false,
+    verificationNote: `SQL Error: ${lastError}`
+  };
+}
+
+// ============================================================================
+// 5-Stage Agentic Senior Analyst API
+// ============================================================================
+
+export async function startAgentSession(workspaceId: string, clientBrief: string): Promise<AgentSession> {
+  const cleaningPlan = await generateCleaningSuggestions(workspaceId);
+  const detectedRels = await autoDetectRelationships(workspaceId);
+  const existingRels = store.data.relationships.filter((r) => r.workspaceId === workspaceId);
+
+  // Merge detected relationships that don't already exist
+  const proposedRelationships: TableRelationship[] = [...existingRels];
+  for (const d of detectedRels) {
+    const dup = proposedRelationships.some(
+      (e) =>
+        e.fromTable === d.fromTable &&
+        e.fromColumn === d.fromColumn &&
+        e.toTable === d.toTable &&
+        e.toColumn === d.toColumn
+    );
+    if (!dup) proposedRelationships.push(d);
+  }
+
+  const schemas = await getAllTableSchemas(workspaceId);
+  const notes: string[] = [];
+  // Validate every relationship in DuckDB: fan-out joins are proposed as OFF with a warning
+  const validatedRels = (await validateRelationships(workspaceId, proposedRelationships)).map((r) =>
+    r.valid === false ? { ...r, active: false } : r
+  );
+  proposedRelationships.splice(0, proposedRelationships.length, ...validatedRels);
+  const fanOut = validatedRels.filter((r) => r.valid === false).length;
+  if (fanOut > 0) notes.push(`${fanOut} relationship(s) would duplicate rows (many-to-many) and were switched off to keep totals correct.`);
+  const proposedMeasures: CalculatedMeasure[] = [...liveMeasuresFor(workspaceId, schemas)];
+  proposedMeasures.push(...proposeBusinessMeasures(workspaceId, schemas, proposedMeasures));
+  if (schemas.length === 0) notes.push('This workspace has no tables yet. Upload data in Data Hub first.');
+
+  const session: AgentSession = {
+    id: newId('agent'),
+    workspaceId,
+    clientBrief,
+    stage: 1,
+    cleaningPlan,
+    proposedRelationships,
+    proposedMeasures,
+    analysisItems: [],
+    providerUsed: isLLMActive(store.data.aiSettings)
+      ? `${store.data.aiSettings.provider} (${store.data.aiSettings.model})`
+      : 'Built-In Deterministic Smart Auto-Analyst',
+    notes,
+    createdAt: new Date().toISOString()
+  };
+
+  store.data.agentSessions.unshift(session);
+  store.save();
+  return session;
+}
+
+export async function approveStage1Cleaning(
+  sessionId: string,
+  approvedIds: string[]
+): Promise<AgentSession> {
+  const session = store.data.agentSessions.find((s) => s.id === sessionId);
+  if (!session) throw new Error('Agent session not found');
+
+  const notes = session.notes ? [...session.notes] : [];
+  for (const rule of session.cleaningPlan) {
+    rule.approved = approvedIds.includes(rule.id);
+    if (rule.approved && !rule.applied) {
+      try {
+        await executeStatement(session.workspaceId, rule.sql);
+        rule.applied = true;
+      } catch (err) {
+        notes.push(`Cleaning rule failed on ${rule.tableName}${rule.columnName ? `.${rule.columnName}` : ''}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+  }
+  session.notes = notes;
+  session.stage = 2;
+  store.save();
+  return session;
+}
+
+// ============================================================================
+// Brief → report pages. A brief such as "DASHBOARD 1: OVERVIEW … DASHBOARD 6: LANDING PAGE"
+// becomes one page per dashboard; each section is planned in its own (small) LLM call.
+// ============================================================================
+
+interface BriefSection {
+  name: string;
+  body: string;
+  summary: string;
+  kind: 'landing' | 'details' | 'report';
+}
+
+const titleCase = (s: string) =>
+  s
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/(^|[\s(/-])([a-z])/g, (_, a: string, b: string) => a + b.toUpperCase())
+    .replace(/\b(Kpi|Kpis|Nda|Usa|Uk|Ai)\b/g, (w) => w.toUpperCase());
+
+export function splitBriefIntoDashboards(brief: string): BriefSection[] {
+  const clean = brief
+    .split(/\r?\n/)
+    .filter((l) => !/(copyright|youtube\.com|created by)/i.test(l))
+    .join('\n');
+  const re = /(?:^|\n)\s*(?:DASHBOARD|PAGE|REPORT PAGE)\s*\d+\s*[:.\-–]\s*([^\n]+)/gi;
+  const marks = [...clean.matchAll(re)];
+  const firstSentence = (t: string) => (t.replace(/\s+/g, ' ').trim().match(/^.{20,220}?[.!?](\s|$)/)?.[0] || t.replace(/\s+/g, ' ').trim().slice(0, 180)).trim();
+  if (marks.length < 2) {
+    return [{ name: 'Executive Overview', body: clean.trim(), summary: firstSentence(clean), kind: 'report' }];
+  }
+  return marks.map((m, i) => {
+    const start = (m.index ?? 0) + m[0].length;
+    const end = i + 1 < marks.length ? marks[i + 1].index ?? clean.length : clean.length;
+    const body = clean.slice(start, end).trim();
+    const name = titleCase(m[1].replace(/dashboard$/i, ''));
+    const kind: BriefSection['kind'] = /landing|home|navigation/i.test(name) ? 'landing' : /detail|grid/i.test(name) ? 'details' : 'report';
+    return { name, body, summary: firstSentence(body.replace(/^the\s+/i, 'The ')), kind };
+  });
+}
+
+interface PlannedSection {
+  description?: string;
+  kind?: 'report' | 'details';
+  slicers: { table: string; column: string; label?: string; defaultFirst?: boolean }[];
+  items: {
+    title: string;
+    businessQuestion: string;
+    sql: string;
+    chartType: ChartType;
+    pageName?: string;
+    cardStyle?: 'strip' | 'record';
+    colorField?: string;
+    categoryColors?: Record<string, string>;
+    geoMap?: string;
+    mapStyle?: 'filled' | 'bubble';
+    drillFilter?: { table?: string; column: string; value: string };
+  }[];
+}
+
+async function planBriefSection(cfg: AISettings, schemaContext: string, section: BriefSection, multiPage: boolean): Promise<PlannedSection> {
+  const raw = await callOpenAICompatible(
+    cfg,
+    [
+      {
+        role: 'system',
+        content: `You are a principal BI developer building ${multiPage ? 'ONE page' : 'a report'} of a Power BI-style dashboard on DuckDB. Return ONLY JSON:
+{"description":"one sentence","kind":"report|details","slicers":[{"table":"t","column":"c","label":"State","defaultFirst":true}],
+ "items":[{"title":"","businessQuestion":"","sql":"SELECT ...","chartType":"kpi","pageName":"","cardStyle":"strip|record","colorField":"","categoryColors":{"A":"#F97316"},"geoMap":"","drillFilter":{"table":"t","column":"c","value":"v"}}]}
+Visual types:
+- kpi: 1 row x 1 numeric column.
+- multi_kpi: 1 row x 2-6 columns shown as a row of KPI tiles (e.g. total votes, EVM votes, postal votes, candidates).
+- cards: one card per row. cardStyle "strip" = many rows of label + number (e.g. each party with its seats, ordered desc). cardStyle "record" = 1-4 rows with several fields (e.g. winner / runner-up / 2nd runner-up with name, party, votes, vote share); put a position/label column first.
+- bar, bar_horizontal (rankings, many categories), bar_stacked (columns: category, series, value), donut (shares, <=8 slices), treemap, combo, line, area, heatmap, table (detail grid).
+${mapPackPrompt()}
+Rules:
+- Build EVERY KPI, chart and table the section asks for, in order; one kpi per number.
+- "grid", "grid view", "matrix" or "details table" means chartType "table". "<X>-wise result" / "by <X>" means exactly one row per X: GROUP BY only X (plus attributes of X such as its alliance), never by a finer key like a candidate.
+- Percentages: one row, x100, ROUND(..., 2), alias ending _pct.
+- Dimension output columns MUST keep their real column name (party_alliance, state, party, constituency_name, ...). Never alias dimensions, so clicks cross-filter other visuals and drill-through works.
+- ONLY if the section explicitly says users select/choose a value from a filter (e.g. "Dynamic Selection: select a state", "for a selected constituency"), add ONE slicer on the human-readable name column holding it (e.g. states.state, constituencywise_results.constituency_name; never an id or code column) with defaultFirst true. National/overview pages get NO slicer.
+- Detail grids and counts must keep EVERY row of the main entity (e.g. all 543 seats): LEFT JOIN optional rows such as candidate details or runner-ups, never INNER JOIN them (some rows have no match, e.g. uncontested seats).
+- Never use parameters or placeholders (@state, :state, ?, {state}) and never hard-code the selected value: the slicer filters every query on the page automatically.
+- For a KPI about one specific category value (e.g. NDA seats) add drillFilter {table, column, value} so users can open its detail grid.
+- Use colorField + categoryColors when categories have natural colours (e.g. alliances or parties).
+- Use the glossary definitions; aggregate only MEASURE columns; for Top-N / winner / runner-up / 2nd runner-up podium cards ("cardStyle": "record"), ALWAYS include the entity column (e.g. constituency_name), compute ROW_NUMBER() OVER (PARTITION BY <entity> ORDER BY <metric> DESC) AS rn, filter WHERE rn <= 3, output CASE rn WHEN 1 THEN 'WON' WHEN 2 THEN 'RUNNER UP' WHEN 3 THEN '2ND RUNNER UP' END AS position first, and ORDER BY <entity>, rn (never join on non-unique keys that duplicate rows).
+- Only use chartType "map" when the query outputs region names that exist in a GeoJSON map pack (e.g. state or country); for granular sub-regions without GeoJSON polygons (like constituencies, districts, or store codes), use bar_horizontal, treemap, or table instead.
+- Keep SQL concise and valid DuckDB.
+- kind = "details" when the section is a details grid / drill-through page (one wide table with readable columns; no slicer needed).${
+          multiPage
+            ? ''
+            : '\n- If the brief has several KPI groups, give each group its own pageName and make the FIRST item an "Overview" comparison chart (bar or donut) with one row per group.'
+        }`
+      },
+      { role: 'user', content: `${schemaContext}\n\n### Report section: ${section.name}\n${section.body.slice(0, 4000)}` }
+    ],
+    true
+  );
+  const parsed = extractJsonBlock<Partial<PlannedSection>>(raw);
+  return {
+    description: parsed.description,
+    kind: parsed.kind === 'details' ? 'details' : 'report',
+    slicers: Array.isArray(parsed.slicers) ? parsed.slicers.filter((s) => s && s.table && s.column) : [],
+    items: Array.isArray(parsed.items) ? parsed.items.filter((it) => it && it.sql && it.title) : []
+  };
+}
+
+export async function approveStage2ModelAndPlan(
+  sessionId: string,
+  relationships: TableRelationship[],
+  measures: CalculatedMeasure[]
+): Promise<AgentSession> {
+  const session = store.data.agentSessions.find((s) => s.id === sessionId);
+  if (!session) throw new Error('Agent session not found');
+
+  // Re-validate (the analyst may have toggled joins) and persist approved relationships & measures
+  relationships = await validateRelationships(session.workspaceId, relationships);
+  store.data.relationships = [
+    ...store.data.relationships.filter((r) => r.workspaceId !== session.workspaceId),
+    ...relationships
+  ];
+  store.data.measures = [
+    ...store.data.measures.filter((m) => m.workspaceId !== session.workspaceId),
+    ...measures
+  ];
+  session.proposedRelationships = relationships;
+  session.proposedMeasures = measures;
+
+  const schemas = await getAllTableSchemas(session.workspaceId);
+  const aiCfg = store.data.aiSettings;
+  let draftItems: Omit<AgentPlanItem, 'verified'>[] = [];
+
+  if (isLLMActive(aiCfg)) {
+    const glossary = store.data.glossary.filter((g) => g.workspaceId === session.workspaceId);
+    const tableNames = new Set(schemas.map((t) => t.name.toLowerCase()));
+    const liveMeasures = measures.filter((m) =>
+      [...m.expression.matchAll(/"([^"]+)"\s*\./g)].every((x) => tableNames.has(x[1].toLowerCase()))
+    );
+    const schemaContext = buildSchemaPrompt(schemas, relationships, liveMeasures, glossary);
+    const sections = splitBriefIntoDashboards(session.clientBrief);
+    const pagePlan: NonNullable<AgentSession['pagePlan']> = [];
+
+    let quotaExhausted = '';
+    for (const section of sections) {
+      if (section.kind === 'landing') {
+        pagePlan.push({ name: section.name, kind: 'landing', description: section.summary });
+        continue;
+      }
+      if (quotaExhausted) {
+        session.notes = [...(session.notes || []), `Skipped AI planning for "${section.name}": AI quota exhausted on every configured provider.`];
+        continue;
+      }
+      try {
+        // Free tiers allow ~8k tokens/minute and one section prompt is ~6k, so a rate-limited
+        // section waits for the next minute window and retries instead of being dropped.
+        let planned: Awaited<ReturnType<typeof planBriefSection>> | undefined;
+        for (let attempt = 0; !planned; attempt++) {
+          try {
+            planned = await planBriefSection(aiCfg, schemaContext, section, sections.length > 1);
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            const isJsonErr = /json|unexpected token|unexpected non-whitespace|unterminated/i.test(msg);
+            if (isJsonErr && attempt < 1) {
+              // Retry once when an LLM emits malformed JSON
+              continue;
+            }
+            const waitSec = Number(msg.match(/retry in (\d+)s/i)?.[1] || msg.match(/try again in ([\d.]+)s/i)?.[1] || 0);
+            // A per-minute limit clears in ~1 minute; a daily quota (retry in 25+ minutes) will not, so stop asking.
+            if (waitSec > 120) quotaExhausted = msg;
+            if (quotaExhausted || attempt >= 2 || !/rate limit|429/i.test(msg)) throw err;
+            await new Promise((r) => setTimeout(r, 62000));
+          }
+        }
+        if (planned.items.length === 0) continue;
+        const pageNames = new Set<string>();
+        for (const it of planned.items) {
+          const pageName = sections.length > 1 ? section.name : it.pageName || 'Executive Overview';
+          pageNames.add(pageName);
+          draftItems.push({
+            id: newId('plan'),
+            title: it.title,
+            businessQuestion: it.businessQuestion,
+            sql: it.sql,
+            chartType: it.chartType || 'bar',
+            chartConfig: {
+              chartType: it.chartType || 'bar',
+              title: it.title,
+              yFields: [],
+              palette: 'powerbi',
+              numberFormat: 'number',
+              cardStyle: it.cardStyle,
+              colorField: it.colorField,
+              categoryColors: it.categoryColors,
+              geoMap: it.geoMap,
+              mapStyle: it.mapStyle
+            },
+            pageName,
+            drillFilter: it.drillFilter?.column && it.drillFilter.value != null ? { ...it.drillFilter, value: String(it.drillFilter.value) } : undefined,
+            approved: true
+          });
+        }
+        for (const name of pageNames) {
+          if (pagePlan.some((p) => p.name === name)) continue;
+          pagePlan.push({
+            name,
+            kind: section.kind === 'details' || (sections.length > 1 && planned.kind === 'details') ? 'details' : 'report',
+            description: planned.description || section.summary,
+            // Pre-selecting one value only makes sense when the brief says the user selects one;
+            // on national/overview pages a slicer stays available but starts at "All".
+            slicers: (sections.length > 1 || name === pageNames.values().next().value ? planned.slicers : []).map((sl) => ({
+              ...sl,
+              defaultFirst: sl.defaultFirst && /\b(select(s|ed|ion)?|choose|chosen|pick)\b/i.test(section.body) ? true : undefined
+            }))
+          });
+        }
+      } catch (err) {
+        session.notes = [
+          ...(session.notes || []),
+          `AI provider ${aiCfg.provider} (${aiCfg.model}) could not plan "${section.name}": ${err instanceof Error ? err.message : String(err)}`
+        ];
+      }
+    }
+    // The landing hub is always the first page, whatever position the brief described it in.
+    pagePlan.sort((a, b) => Number(b.kind === 'landing') - Number(a.kind === 'landing'));
+    // A multi-page report always gets a navigation hub, like a Power BI landing page.
+    const reportPages = pagePlan.filter((p) => p.kind !== 'landing');
+    if (reportPages.length >= 3 && !pagePlan.some((p) => p.kind === 'landing')) {
+      pagePlan.unshift({ name: 'Home', kind: 'landing', description: 'Navigate to every analysis page.' });
+    }
+    session.pagePlan = pagePlan.length > 0 ? pagePlan : undefined;
+    if (draftItems.length === 0 && sections.length > 0) {
+      session.notes = [...(session.notes || []), 'AI planning returned no visuals — used the built-in offline planner instead.'];
+    }
+  }
+
+  if (draftItems.length === 0) {
+    draftItems = buildDeterministicAnalysisPlan(schemas, relationships);
+    if (draftItems.length === 0) {
+      session.notes = [...(session.notes || []), 'No analysable tables found. Upload data in Data Hub first.'];
+    }
+  }
+
+  // Execute & verify every SQL query in DuckDB right now!
+  const verifiedItems: AgentPlanItem[] = [];
+  for (const item of draftItems) {
+    const verified = await verifyAndExecutePlanItem(session.workspaceId, item, schemas, relationships, aiCfg);
+    // Re-infer chartConfig accurately from actual returned columns if yFields empty
+    if (verified.columns && verified.previewRows && (!verified.chartConfig.yFields || verified.chartConfig.yFields.length === 0)) {
+      const { cardStyle, colorField, categoryColors, geoMap } = item.chartConfig;
+      verified.chartConfig = {
+        ...inferBestChartConfig(verified.title, verified.columns, verified.previewRows, verified.chartType),
+        ...(cardStyle ? { cardStyle } : {}),
+        ...(colorField ? { colorField } : {}),
+        ...(categoryColors ? { categoryColors } : {}),
+        ...(geoMap ? { geoMap } : {})
+      };
+    }
+    verifiedItems.push(verified);
+  }
+
+  // Pages driven by a slicer must not hard-code the selected entity (state, constituency, ...).
+  await removeHardcodedSlicerValues(session, verifiedItems, schemas, relationships, aiCfg);
+  // Drill-through filters must point at a column that really holds the value (NDA -> party_alliance).
+  for (const it of verifiedItems) {
+    if (it.drillFilter) it.drillFilter = await resolveDrillFilter(session.workspaceId, it.drillFilter, schemas);
+  }
+
+  session.analysisItems = verifiedItems;
+  if (isLLMActive(aiCfg)) session.providerUsed = providerLabel(aiCfg);
+  session.stage = 3;
+  store.save();
+  return session;
+}
+
+export async function buildDashboardAndInterpretStage45(
+  sessionId: string,
+  approvedItems: AgentPlanItem[],
+  dashboardName?: string
+): Promise<{ session: AgentSession; dashboard: Dashboard }> {
+  const session = store.data.agentSessions.find((s) => s.id === sessionId);
+  if (!session) throw new Error('Agent session not found');
+
+  const schemas = await getAllTableSchemas(session.workspaceId);
+  const aiCfg = store.data.aiSettings;
+  const activeItems = approvedItems.filter((i) => i.approved);
+
+  // Re-verify any user-edited SQL
+  const finalItems: AgentPlanItem[] = [];
+  for (const item of activeItems) {
+    const v = await verifyAndExecutePlanItem(session.workspaceId, item, schemas, session.proposedRelationships, aiCfg);
+    finalItems.push(v);
+  }
+
+  // Generate grounded Executive Summary & Recommendations strictly from verified query outputs
+  let executiveSummary = '';
+  let recommendations: string[] = [];
+
+  const dataDigest = finalItems.map((it) => ({
+    title: it.title,
+    question: it.businessQuestion,
+    rows: (it.previewRows || []).slice(0, 8)
+  }));
+
+  if (isLLMActive(aiCfg) && dataDigest.length > 0) {
+    try {
+      const narrRaw = await callOpenAICompatible(
+        aiCfg,
+        [
+          {
+            role: 'system',
+            content: `You are a Principal Freelance Data Analyst writing the executive report for a client.
+Use ONLY the exact numbers present in the verified DuckDB results provided. Never invent figures and never add outside knowledge (people, events, causes) that is not in the data.
+Return ONLY valid JSON:
+{
+  "executiveSummary": "2-4 sentence executive takeaway citing exact numbers",
+  "recommendations": ["Actionable recommendation 1", "Actionable recommendation 2", "Actionable recommendation 3"],
+  "itemInsights": { "<title>": "1-2 sentence sharp insight citing numbers" }
+}`
+          },
+          {
+            role: 'user',
+            content: `Client Brief: ${session.clientBrief}\n\nVerified DuckDB Results:\n${JSON.stringify(dataDigest, null, 2)}`
+          }
+        ],
+        true
+      );
+      const parsed = extractJsonBlock<{
+        executiveSummary?: string;
+        recommendations?: string[];
+        itemInsights?: Record<string, string>;
+      }>(narrRaw);
+      if (parsed.executiveSummary) executiveSummary = parsed.executiveSummary;
+      if (parsed.recommendations?.length) recommendations = parsed.recommendations;
+      if (parsed.itemInsights) {
+        for (const it of finalItems) {
+          if (parsed.itemInsights[it.title]) it.insight = parsed.itemInsights[it.title];
+        }
+      }
+    } catch (err) {
+      session.notes = [
+        ...(session.notes || []),
+        `AI narrative failed (${err instanceof Error ? err.message : String(err)}) — used the deterministic summary.`
+      ];
+    }
+  }
+
+  if (!executiveSummary) {
+    const kpiSummaries = finalItems
+      .filter((i) => i.chartType === 'kpi' && i.previewRows?.[0])
+      .map((i) => `${i.title}: ${Object.values(i.previewRows![0])[0]}`)
+      .join(' | ');
+    executiveSummary = `Automated WonderTech BI analysis verified ${finalItems.length} metrics and visualizations across ${schemas.length} dataset table(s) for client brief: "${session.clientBrief.slice(0, 140)}". ${kpiSummaries ? `Headline figures: ${kpiSummaries}.` : ''}`;
+    const hasTrend = finalItems.some((i) => ['line', 'area', 'combo'].includes(i.chartType));
+    recommendations = [
+      'Start with the headline KPI cards, then use the breakdown and detail tables to see which groups drive them.',
+      hasTrend
+        ? 'Investigate spikes and troughs in the trend chart with 1-click Explain Spike/Drop.'
+        : 'Click any bar, slice or row to cross-filter the other visuals on the page.',
+      'Use the slicers at the top of each page to focus the whole report on one segment at a time.'
+    ];
+  }
+
+  // Save every approved item as a SavedQuestion & assemble a clean Multi-Page Dashboard!
+  const now = new Date().toISOString();
+  const pageMap = new Map<string, DashboardCard[]>();
+
+  for (const item of finalItems) {
+    // Slicer-controlled pages: the slicer filters every query, so a hard-coded value on the same
+    // column (e.g. s.state = 'Andhra Pradesh') would fight the slicer and return 0 rows.
+    const pagePlanEntry = session.pagePlan?.find((pp) => pp.name === item.pageName);
+    for (const sl of pagePlanEntry?.slicers || []) {
+      const stripped = stripHardcodedFilter(item.sql, sl.column);
+      if (stripped !== item.sql) {
+        try {
+          await runRawSql(session.workspaceId, `SELECT * FROM (${stripped.replace(/;+\s*$/, '')}) AS _chk LIMIT 0`, { maxRows: 1 });
+          item.sql = stripped;
+        } catch {
+          // keep the verified original if the rewrite does not parse
+        }
+      }
+    }
+    // A drill-through filter must point at a real value (the AI sometimes copies a placeholder)
+    if (item.drillFilter) item.drillFilter = await resolveDrillFilter(session.workspaceId, item.drillFilter, schemas);
+
+    const qId = newId('q');
+    const savedQ: SavedQuestion = {
+      id: qId,
+      workspaceId: session.workspaceId,
+      collectionName: 'AI Autopilot',
+      name: item.title,
+      description: item.businessQuestion,
+      mode: 'sql',
+      sql: item.sql,
+      chartConfig: item.chartConfig,
+      aiInsight: item.insight,
+      createdAt: now,
+      updatedAt: now
+    };
+    store.data.questions.unshift(savedQ);
+
+    const pName = item.pageName || 'Executive Overview';
+    if (!pageMap.has(pName)) pageMap.set(pName, []);
+    const list = pageMap.get(pName)!;
+    list.push({
+      id: newId('card'),
+      kind: 'question',
+      questionId: qId,
+      x: 0,
+      y: list.length,
+      ...cardSizeFor(item),
+      ...(item.drillFilter ? { drillFilter: item.drillFilter } : {})
+    });
+  }
+
+  // KPI rows read best when equal-width: 3 KPIs -> thirds, 2 -> halves, otherwise quarters.
+  for (const cards of pageMap.values()) {
+    const kpis = cards.filter((c) => c.h === 3 && c.w <= 4);
+    const w = kpis.length === 2 ? 6 : kpis.length === 3 || kpis.length === 6 ? 4 : 3;
+    for (const c of kpis) c.w = w;
+  }
+
+  // Auto-attach top categorical slicers
+  const info = findFactAndDims(schemas, session.proposedRelationships);
+  const autoSlicers = [
+    ...(info?.joinedDims.slice(0, 2) || []),
+    ...(info?.catCols.slice(0, 2).map((c) => ({ table: info!.fact.name, col: c.name })) || [])
+  ]
+    .slice(0, 3)
+    .map((d, idx) => ({
+      id: newId('sl'),
+      label: d.col.replace(/_/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase()),
+      table: d.table,
+      column: d.col,
+      type: idx === 0 ? ('pills' as const) : ('dropdown' as const)
+    }));
+
+  const hasMoneyMetric = schemas.some((s) => s.columns.some((c) => c.isMeasure && isMoneyColumn(c.name)));
+  const whatIfFor = () =>
+    // A "scenario multiplier" only makes sense for money/volume metrics, never for counts like seats or votes.
+    !hasMoneyMetric
+      ? []
+      : [{ id: newId('wi'), label: 'Scenario Multiplier', variableName: 'scenario_pct', min: -25, max: 35, step: 1, defaultValue: 0, unit: '%' as const }];
+  const columnExists = (table: string, column: string) =>
+    schemas.some((s) => s.name === table && s.columns.some((c) => c.name === column));
+
+  let pages: DashboardPage[];
+  if (session.pagePlan && session.pagePlan.length > 0) {
+    // Pages exactly as the brief laid them out (landing hub, report pages, drill-through details grid).
+    pages = [];
+    for (const plan of session.pagePlan) {
+      const cards = pageMap.get(plan.name) || [];
+      pageMap.delete(plan.name);
+      if (plan.kind !== 'landing' && cards.length === 0) continue;
+      const slicers = (plan.slicers || [])
+        .filter((s) => columnExists(s.table, s.column))
+        .map((s) => readableSlicer(s, schemas, session.proposedRelationships))
+        .map((s) => ({
+          id: newId('sl'),
+          label: s.label || prettyName(s.column),
+          table: s.table,
+          column: s.column,
+          type: 'dropdown' as const,
+          defaultFirst: s.defaultFirst || undefined
+        }));
+      pages.push({ id: newId('page'), name: plan.name, kind: plan.kind || 'report', description: plan.description, slicers, whatIfParams: whatIfFor(), cards });
+    }
+    for (const [name, cards] of pageMap) {
+      pages.push({ id: newId('page'), name, kind: 'report', slicers: [], whatIfParams: whatIfFor(), cards });
+    }
+    // Every KPI drill action needs a details grid to land on; reuse the first table page if there is none.
+    if (pages.some((p) => p.cards.some((c) => c.drillFilter)) && !pages.some((p) => p.kind === 'details')) {
+      const tablePage = pages.find((p) => p.cards.length > 0 && p.cards.every((c) => c.w === 12 && c.h >= 7));
+      if (tablePage) tablePage.kind = 'details';
+    }
+  } else {
+    // Overview / summary page first, then the deep-dive pages in the order the brief listed them.
+    const orderedPages = Array.from(pageMap.entries()).sort(
+      ([a], [b]) => Number(/overview|summary/i.test(b)) - Number(/overview|summary/i.test(a))
+    );
+    pages = orderedPages.map(([name, cards]) => ({
+      id: newId('page'),
+      name,
+      kind: 'report' as const,
+      slicers: autoSlicers,
+      whatIfParams: whatIfFor(),
+      cards
+    }));
+  }
+
+  const ws = store.data.workspaces.find((w) => w.id === session.workspaceId);
+  const dashboard: Dashboard = {
+    id: newId('dash'),
+    workspaceId: session.workspaceId,
+    collectionName: 'AI Deliverables',
+    name: dashboardName || `${ws?.clientName || 'Client'} — Executive AI Report`,
+    description: session.clientBrief,
+    clientSubtitle: `Prepared for ${ws?.clientName || 'Client'} via WonderTech BI Agentic Autopilot`,
+    palette: 'powerbi',
+    executiveSummary,
+    recommendations,
+    pages,
+    createdAt: now,
+    updatedAt: now
+  };
+
+  store.data.dashboards.unshift(dashboard);
+  session.analysisItems = finalItems;
+  session.executiveSummary = executiveSummary;
+  session.recommendations = recommendations;
+  session.createdDashboardId = dashboard.id;
+  session.stage = 5;
+  store.save();
+
+  return { session, dashboard };
+}
+
+// ============================================================================
+// Ask Anything Interactive Q&A Engine (LLM + Offline Deterministic Fallback)
+// ============================================================================
+
+function buildDeterministicSqlFromQuestion(
+  question: string,
+  schemas: TableSchema[],
+  rels: TableRelationship[]
+): { sql: string; preferredChart?: ChartType; title: string } {
+  const q = question.toLowerCase();
+  const info = findFactAndDims(schemas, rels);
+  if (!info) throw new Error('No tables available in this workspace yet. Upload a CSV/Excel file first.');
+
+  const { fact, numCols, dateCols, catCols, joinedDims } = info;
+  const qt = quoteIdent(fact.name);
+
+  // Match metric mentioned in question
+  const metric =
+    numCols.find((c) => q.includes(c.name.toLowerCase().replace(/_/g, ' ')) || q.includes(c.name.toLowerCase())) ||
+    numCols.find((c) => /(revenue|sales|amount|total)/i.test(c.name) && /(revenue|sales|money|income|earn)/i.test(q)) ||
+    numCols.find((c) => /(profit|margin)/i.test(c.name) && /(profit|margin)/i.test(q)) ||
+    numCols[0];
+
+  const aggFn = /(average|avg|mean)/i.test(q) || (metric?.agg === 'AVG' && !/(total|sum)/i.test(q))
+    ? 'AVG'
+    : /(count|how many|number of)/i.test(q)
+      ? 'COUNT'
+      : /(max|highest|largest)/i.test(q) && !/(top|by)/i.test(q)
+        ? 'MAX'
+        : 'SUM';
+
+  const topMatch = q.match(/top\s+(\d+)/i) || q.match(/bottom\s+(\d+)/i);
+  const limit = topMatch ? Number(topMatch[1]) : 15;
+  const isBottom = /bottom|lowest|worst/i.test(q);
+
+  // Check if user wants a trend over time
+  if (/(trend|over time|monthly|by month|forecast|timeline|quarterly|yearly)/i.test(q) && dateCols[0] && metric) {
+    const dc = dateCols[0];
+    const qd = `${quoteIdent(dc.table)}.${quoteIdent(dc.col)}`;
+    const qm = `${qt}.${quoteIdent(metric.name)}`;
+    const fmt = /yearly|by year/i.test(q) ? '%Y' : /quarter/i.test(q) ? '%Y-Q' : '%Y-%m';
+    const periodExpr = fmt === '%Y-Q'
+      ? `CAST(EXTRACT(YEAR FROM TRY_CAST(${qd} AS DATE)) AS VARCHAR) || '-Q' || CAST(EXTRACT(QUARTER FROM TRY_CAST(${qd} AS DATE)) AS VARCHAR)`
+      : `strftime(TRY_CAST(${qd} AS DATE), '${fmt}')`;
+    const agg = aggFn === 'COUNT' ? 'COUNT(*)' : `ROUND(${aggFn}(CAST(${qm} AS DOUBLE)), 2)`;
+    return {
+      title: `${prettyName(metric.name)} Over Time`,
+      preferredChart: 'area',
+      sql: `SELECT ${periodExpr} AS period, ${agg} AS ${quoteIdent(aggFn === 'COUNT' ? 'count' : metric.name)} FROM ${qt} ${dc.joinSql} WHERE TRY_CAST(${qd} AS DATE) IS NOT NULL GROUP BY 1 ORDER BY 1`
+    };
+  }
+
+  // Find mentioned dimension across local + joined tables
+  const allDims = [
+    ...joinedDims,
+    ...catCols.map((c) => ({ table: fact.name, col: c.name, joinSql: '' })),
+    ...schemas.flatMap((s) =>
+      s.name !== fact.name
+        ? s.columns
+            .filter((c) => c.semanticType === 'text' || c.semanticType === 'categorical')
+            .map((c) => {
+              const rel = rels.find((r) => isUsableRelationship(r) && r.fromTable === fact.name && r.toTable === s.name);
+              return rel
+                ? {
+                    table: s.name,
+                    col: c.name,
+                    joinSql: `LEFT JOIN ${quoteIdent(s.name)} ON ${qt}.${quoteIdent(rel.fromColumn)} = ${quoteIdent(s.name)}.${quoteIdent(rel.toColumn)}`
+                  }
+                : null;
+            })
+            .filter((x): x is { table: string; col: string; joinSql: string } => Boolean(x))
+        : []
+    )
+  ];
+
+  const matchedDim =
+    allDims.find((d) => q.includes(d.col.toLowerCase().replace(/_/g, ' ')) || q.includes(d.col.toLowerCase())) ||
+    allDims.find((d) => q.includes(d.table.toLowerCase().replace(/s$/, ''))) ||
+    allDims[0];
+
+  const preferredChart: ChartType | undefined = /waterfall|bridge/i.test(q)
+    ? 'waterfall'
+    : /treemap/i.test(q)
+      ? 'treemap'
+      : /donut|pie|share/i.test(q)
+        ? 'donut'
+        : /funnel/i.test(q)
+          ? 'funnel'
+          : /table|list/i.test(q)
+            ? 'table'
+            : undefined;
+
+  if (matchedDim && metric) {
+    const qDim = `${quoteIdent(matchedDim.table)}.${quoteIdent(matchedDim.col)}`;
+    const qMet = `${qt}.${quoteIdent(metric.name)}`;
+    const aggExpr = aggFn === 'COUNT' ? `COUNT(*)` : `ROUND(${aggFn}(CAST(${qMet} AS DOUBLE)), 2)`;
+    const metricAlias = aggFn === 'COUNT' ? 'count' : metric.name;
+    return {
+      title: `${aggFn} of ${metric.name} by ${matchedDim.col}`,
+      preferredChart,
+      sql: `SELECT COALESCE(CAST(${qDim} AS VARCHAR), 'Unknown') AS ${quoteIdent(matchedDim.col)}, ${aggExpr} AS ${quoteIdent(metricAlias)} FROM ${qt} ${matchedDim.joinSql} GROUP BY 1 ORDER BY 2 ${isBottom ? 'ASC' : 'DESC'} LIMIT ${limit}`
+    };
+  }
+
+  if (metric) {
+    return {
+      title: `Summary of ${metric.name}`,
+      preferredChart: 'kpi',
+      sql: aggFn === 'COUNT'
+        ? `SELECT COUNT(*) AS record_count FROM ${qt}`
+        : `SELECT ROUND(${aggFn}(CAST(${quoteIdent(metric.name)} AS DOUBLE)), 2) AS ${quoteIdent(metric.name)} FROM ${qt}`
+    };
+  }
+
+  return {
+    title: `Preview of ${fact.name}`,
+    preferredChart: 'table',
+    sql: `SELECT * FROM ${qt} LIMIT 50`
+  };
+}
+
+function detectPureChartSwitch(q: string): ChartType | null {
+  const clean = q.trim().toLowerCase().replace(/[?.!]+$/, '');
+  if (clean.split(/\s+/).length > 6) return null;
+  if (/^(switch to |make it a |show as |as a |turn into )?(pie|donut)( chart)?$/.test(clean)) return 'donut';
+  if (/^(switch to |make it a |show as |as a )?(bar|column)( chart)?$/.test(clean)) return 'bar';
+  if (/^(switch to |make it a |show as |as a )?horizontal bar( chart)?$/.test(clean)) return 'bar_horizontal';
+  if (/^(switch to |make it a |show as |as a )?stacked bar( chart)?$/.test(clean)) return 'bar_stacked';
+  if (/^(switch to |make it a |show as |as a )?line( chart)?$/.test(clean)) return 'line';
+  if (/^(switch to |make it a |show as |as a )?area( chart)?$/.test(clean)) return 'area';
+  if (/^(switch to |make it a |show as |as a )?combo( chart)?$/.test(clean)) return 'combo';
+  if (/^(switch to |make it a |show as |as a )?waterfall( chart| bridge)?$/.test(clean)) return 'waterfall';
+  if (/^(switch to |make it a |show as |as a )?treemap$/.test(clean)) return 'treemap';
+  if (/^(switch to |make it a |show as |as a )?funnel( chart)?$/.test(clean)) return 'funnel';
+  if (/^(switch to |make it a |show as |as a )?heatmap$/.test(clean)) return 'heatmap';
+  if (/^(switch to |make it a |show as |as a )?(table|grid|matrix)$/.test(clean)) return 'table';
+  if (/^(switch to |make it a |show as |as a )?(kpi|number)( card)?$/.test(clean)) return 'kpi';
+  return null;
+}
+
+function findExistingSavedMatch(workspaceId: string, question: string): { id: string; name: string; type: 'question' | 'dashboard'; sql?: string; chartConfig?: ChartConfig } | undefined {
+  const qWords = question
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 4 && !['show', 'what', 'which', 'give', 'with', 'from', 'over', 'across', 'chart', 'data'].includes(w));
+  if (qWords.length === 0) return undefined;
+
+  for (const sq of store.data.questions.filter((x) => x.workspaceId === workspaceId)) {
+    const hay = `${sq.name} ${sq.description || ''}`.toLowerCase();
+    const hits = qWords.filter((w) => hay.includes(w)).length;
+    if (hits >= Math.max(2, Math.ceil(qWords.length * 0.65))) {
+      return { id: sq.id, name: sq.name, type: 'question', sql: sq.sql, chartConfig: sq.chartConfig };
+    }
+  }
+  return undefined;
+}
+
+export async function getStarterPromptsForWorkspace(workspaceId: string): Promise<string[]> {
+  const schemas = await getAllTableSchemas(workspaceId);
+  const rels = store.data.relationships.filter((r) => r.workspaceId === workspaceId && isUsableRelationship(r));
+  const info = findFactAndDims(schemas, rels);
+  if (!info) return ['Show a preview of our dataset'];
+
+  const { fact, numCols, dateCols, joinedDims, catCols } = info;
+  const m1 = numCols[0]?.name || 'records';
+  const d1 = joinedDims[0]?.col || catCols[0]?.name;
+  const d2 = joinedDims[1]?.col || catCols[1]?.name;
+  const dt = dateCols[0]?.col;
+
+  const prompts: string[] = [];
+  if (d1 && numCols[0]) prompts.push(`Show me total ${prettyName(m1).toLowerCase()} by ${prettyName(d1).toLowerCase()}`);
+  if (dt && numCols[0]) prompts.push(`Show monthly ${prettyName(m1).toLowerCase()} trend over time`);
+  if (d2 && numCols[0]) prompts.push(`Compare ${prettyName(m1).toLowerCase()} across ${prettyName(d2).toLowerCase()} as a donut chart`);
+  prompts.push(`How many total records are in ${prettyName(fact.name).toLowerCase()}?`);
+  return prompts.slice(0, 4);
+}
+
+export async function askAnythingAI(req: AskAIRequest, userEmail?: string): Promise<AskAIResponse> {
+  const startedAt = performance.now();
+  const schemas = await getAllTableSchemas(req.workspaceId);
+  if (schemas.length === 0) {
+    return {
+      answer:
+        'This workspace has **0 uploaded tables** right now. Click **+ New → Upload CSV / Excel Files** at the top right to drop in your dataset (e.g. your Election CSV/Excel file), then send your prompt again!',
+      thinkingSteps: ['Checked active workspace — no tables uploaded yet.'],
+      sql: 'SELECT 1 AS status',
+      result: { sql: 'SELECT 1 AS status', columns: [{ name: 'status', type: 'INTEGER' }], rows: [], rowCount: 0, executionMs: 0 },
+      chartConfig: { chartType: 'table', title: 'Upload Dataset to Begin', yFields: [], palette: 'metabase', numberFormat: 'number' },
+      followUpSuggestions: [],
+      providerUsed: 'WonderBot Guardrail'
+    };
+  }
+  const rels = store.data.relationships.filter((r) => r.workspaceId === req.workspaceId && isUsableRelationship(r));
+  const measures = liveMeasuresFor(req.workspaceId, schemas);
+  const glossary = store.data.glossary.filter((g) => g.workspaceId === req.workspaceId);
+  const aiCfg = store.data.aiSettings;
+
+  // 1. Instant conversational visual transformation (e.g. user types "Pie chart" or "Waterfall"!)
+  const pureSwitch = detectPureChartSwitch(req.question);
+  const lastSql = req.currentSql || [...(req.history || [])].reverse().find((h) => h.sql)?.sql;
+  if (pureSwitch && lastSql) {
+    const result = await runRawSql(req.workspaceId, lastSql, { maxRows: 1000 });
+    const baseCfg = req.currentChartConfig || inferBestChartConfig('Updated Visual', result.columns, result.rows, pureSwitch);
+    const nextCfg: ChartConfig = { ...baseCfg, chartType: pureSwitch };
+    const elapsed = performance.now() - startedAt;
+    recordAIAudit({
+      workspaceId: req.workspaceId,
+      userEmail,
+      source: 'chat',
+      prompt: req.question,
+      sql: lastSql,
+      provider: 'WonderBot Instant Canvas Switch',
+      latencyMs: elapsed
+    });
+    return {
+      answer: `Switched your visualization to a **${pureSwitch === 'donut' ? 'Donut / Pie chart' : pureSwitch}** using the active verified query (${result.rowCount} rows).`,
+      thinkingSteps: [`Updated active canvas visualization to ${pureSwitch} without re-querying unrelated tables.`],
+      sql: result.sql,
+      chartOnlyChange: true,
+      result,
+      chartConfig: nextCfg,
+      followUpSuggestions: [
+        'Break this down by month',
+        'Switch to a bar chart',
+        'Show as a waterfall bridge'
+      ],
+      providerUsed: 'WonderBot Canvas Controller'
+    };
+  }
+
+  // 2. Check if a verified Question already exists ("Surfaces existing work first")
+  const matchedExisting = findExistingSavedMatch(req.workspaceId, req.question);
+
+  let sql = '';
+  let preferredChart: ChartType | undefined;
+  let title = req.question.slice(0, 72);
+  let repaired = false;
+  let providerUsed = 'WonderBot Semantic Engine (Offline)';
+  const thinkingSteps: string[] = [];
+
+  if (isLLMActive(aiCfg)) {
+    try {
+      providerUsed = `${aiCfg.provider} (${aiCfg.model})`;
+      const schemaPrompt = buildSchemaPrompt(schemas, rels, measures, glossary);
+      thinkingSteps.push(`Checked semantic layer: ${schemas.length} table(s), ${rels.length} verified relationship(s), ${measures.length} metric(s).`);
+      if (matchedExisting) {
+        thinkingSteps.push(`Found related saved question "${matchedExisting.name}" in your library.`);
+      }
+
+      // Inject conversation memory cleanly inside the user prompt (never as plain-text assistant turns,
+      // which causes LLMs to imitate prose and stop outputting JSON!).
+      const recentHistory = (req.history || []).slice(-8);
+      const historyBlock =
+        recentHistory.length > 0
+          ? `\n\n### Conversation Memory (Use this to resolve follow-ups like "break it down by...", "filter that...", "top 10", "compare by...")\n${recentHistory
+              .map(
+                (h, i) =>
+                  `${i + 1}. ${h.role.toUpperCase()}: ${h.content.slice(0, 260)}${h.chartType ? ` [Chart: ${h.chartType}]` : ''}${h.sql ? `\n   SQL: ${h.sql}` : ''}`
+              )
+              .join('\n')}`
+          : '';
+      const activeContext = req.currentSql
+        ? `\n\n### Active Canvas Visual\nTitle: ${req.currentChartConfig?.title || 'Current Visual'}\nChart Type: ${req.currentChartConfig?.chartType || 'unknown'}\nSQL:\n${req.currentSql}`
+        : '';
+
+      const systemPrompt = `You are WonderBot, WonderTech BI's Senior Data Analyst AI powered by DuckDB.
+Write an accurate, read-only DuckDB SQL query to answer the user's question using ONLY the tables, columns, verified relationships, and glossary definitions in the provided schema.
+IMPORTANT:
+- Always respect the Conversation Memory and Active Canvas Visual when the user asks a follow-up (e.g. "Show breakdown by alliance", "Show top 10 only", "Filter to X", "Compare by state"). Keep the same metric/subject from the previous turn unless the user asks for a new metric.
+- If the user pastes a multi-KPI dashboard brief, write the BEST primary overview breakdown query (e.g., breakdown by main alliance/category/group with total & percentage share) so the main canvas immediately renders an executive chart.
+- If the user asks about a topic/dataset that DOES NOT EXIST in the current workspace's tables, set "datasetMismatch": true, set "mismatchMessage" to a clear helpful note listing the tables currently in this workspace and telling the user to upload the matching CSV/Excel via "+ New -> Upload CSV / Excel Files" (or switch workspaces at the top left), and set "sql" to a valid preview query on an existing table: SELECT * FROM "${schemas[0].name.replace(/"/g, '""')}" LIMIT 25.
+- CRITICAL: Respond with ONLY a single valid JSON object (no prose before or after, no markdown commentary).
+{
+  "thinking": "1 short sentence explaining what tables/fields you checked",
+  "datasetMismatch": false,
+  "mismatchMessage": "",
+  "title": "Concise chart title",
+  "sql": "SELECT ...",
+  "chartType": "kpi|gauge|bar|bar_horizontal|bar_stacked|line|area|combo|waterfall|donut|treemap|funnel|scatter|heatmap|table|map|cards",
+  "followUps": ["Follow-up 1", "Follow-up 2", "Switch to a pie chart"]
+}`;
+
+      const userPrompt = `${schemaPrompt}${activeContext}${historyBlock}\n\n### Current User Request\n${req.question}\n\nReturn ONLY the JSON object.`;
+
+      let genRaw = await callOpenAICompatible(
+        aiCfg,
+        [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userPrompt }
+        ],
+        true
+      );
+
+      type GenParsed = {
+        thinking?: string;
+        datasetMismatch?: boolean;
+        mismatchMessage?: string;
+        title?: string;
+        sql?: string;
+        chartType?: ChartType;
+        followUps?: string[];
+      };
+
+      let parsed: GenParsed;
+      try {
+        parsed = extractJsonBlock<GenParsed>(genRaw);
+      } catch {
+        // Retry once strictly if the model answered in prose instead of JSON
+        genRaw = await callOpenAICompatible(
+          aiCfg,
+          [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userPrompt },
+            { role: 'assistant', content: genRaw.slice(0, 600) },
+            {
+              role: 'user',
+              content:
+                'Your previous reply was plain text instead of JSON. Output ONLY a single valid JSON object starting with { and ending with } containing "thinking", "title", "sql", "chartType", and "followUps".'
+            }
+          ],
+          true
+        );
+        parsed = extractJsonBlock<GenParsed>(genRaw);
+      }
+
+      if (parsed.thinking) thinkingSteps.push(parsed.thinking);
+      if (!parsed.sql) throw new Error('AI did not return a SQL query');
+      sql = parsed.sql;
+      preferredChart = parsed.datasetMismatch ? 'table' : parsed.chartType;
+      if (parsed.title) title = parsed.title;
+
+      // Execute with up to 2 automatic DuckDB error self-repairs
+      let result;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          result = await runRawSql(req.workspaceId, sql, { maxRows: 1000 });
+          break;
+        } catch (err) {
+          if (attempt === 2) throw err;
+          repaired = true;
+          const repairRaw = await callOpenAICompatible(
+            aiCfg,
+            [
+              { role: 'system', content: 'Fix this DuckDB SQL query using ONLY tables and columns that exist in the schema. Return ONLY JSON: {"sql": "SELECT ..."}.' },
+              {
+                role: 'user',
+                content: `${schemaPrompt}\n\nSQL:\n${sql}\n\nError:\n${err instanceof Error ? err.message : String(err)}`
+              }
+            ],
+            true
+          );
+          const fixed = extractJsonBlock<{ sql?: string }>(repairRaw);
+          if (fixed.sql) sql = fixed.sql;
+        }
+      }
+
+      if (!result) throw new Error('Query failed after repair attempts');
+      thinkingSteps.push(`Verified query in DuckDB (${result.rowCount} rows in ${result.executionMs}ms).`);
+      const chartConfig = inferBestChartConfig(title, result.columns, result.rows, preferredChart);
+      providerUsed = providerLabel(aiCfg);
+      if (/fallback/.test(providerUsed)) thinkingSteps.push(`Answered by the fallback AI provider: ${providerUsed}.`);
+
+      if (parsed.datasetMismatch && parsed.mismatchMessage) {
+        return {
+          answer: parsed.mismatchMessage,
+          thinkingSteps,
+          sql: result.sql,
+          repaired,
+          result,
+          chartConfig,
+          followUpSuggestions: await getStarterPromptsForWorkspace(req.workspaceId),
+          providerUsed
+        };
+      }
+
+      // Grounded Executive Interpretation strictly from real DuckDB rows!
+      let interpRaw: string;
+      try {
+        interpRaw = await callOpenAICompatible(
+          aiCfg,
+          [
+            {
+              role: 'system',
+              content:
+                'You are WonderBot, a friendly and rigorous Senior Data Analyst (like Metabot). Explain the exact DuckDB results in 2–3 clear, conversational sentences citing exact numbers and leaders. Use ONLY facts present in the results: never invent numbers and never add outside knowledge (people, events, causes) that is not in the data.'
+            },
+            {
+              role: 'user',
+              content: `Question: ${req.question}\n\nExecuted SQL:\n${result.sql}\n\nVerified Results:\n${summarizeResultForPrompt(result.rows, result.columns)}`
+            }
+          ],
+          false
+        );
+      } catch (err) {
+        thinkingSteps.push(`AI narrative unavailable (${err instanceof Error ? err.message.slice(0, 120) : 'error'}) — summarised directly from the verified rows.`);
+        interpRaw = describeResult(title, result, chartConfig);
+      }
+
+      recordAIAudit({
+        workspaceId: req.workspaceId,
+        userEmail,
+        source: 'chat',
+        prompt: req.question,
+        sql: result.sql,
+        provider: providerUsed,
+        latencyMs: performance.now() - startedAt,
+        status: repaired ? 'repaired' : 'ok'
+      });
+
+      return {
+        answer: interpRaw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim(),
+        thinkingSteps,
+        sql: result.sql,
+        repaired,
+        matchedExistingQuestion: matchedExisting ? { id: matchedExisting.id, name: matchedExisting.name, type: matchedExisting.type } : undefined,
+        result,
+        chartConfig,
+        followUpSuggestions: parsed.followUps || [
+          'Filter by a specific period',
+          'Switch to a pie chart',
+          'Show top 10 as a table'
+        ],
+        providerUsed
+      };
+    } catch (llmErr) {
+      thinkingSteps.push(
+        `External AI note (${llmErr instanceof Error ? llmErr.message.slice(0, 140) : 'timeout'}) — falling back to WonderBot Semantic Engine.`
+      );
+      providerUsed = 'WonderBot Semantic Engine (Fallback)';
+    }
+  }
+
+  // Offline Deterministic Smart Q&A
+  thinkingSteps.push(`Checked semantic layer across ${schemas.length} table(s) and ${rels.length} verified join(s).`);
+  if (matchedExisting) {
+    thinkingSteps.push(`Found existing verified question "${matchedExisting.name}" — using semantic match.`);
+  }
+  const built =
+    matchedExisting?.sql
+      ? { sql: matchedExisting.sql, preferredChart: matchedExisting.chartConfig?.chartType, title: matchedExisting.name }
+      : buildDeterministicSqlFromQuestion(req.question, schemas, rels);
+
+  const result = await runRawSql(req.workspaceId, built.sql, { maxRows: 1000 });
+  thinkingSteps.push(`Built & verified DuckDB query (${result.rowCount} rows in ${result.executionMs}ms).`);
+  const chartConfig = inferBestChartConfig(built.title, result.columns, result.rows, built.preferredChart);
+
+  const answer = describeResult(built.title, result, chartConfig);
+
+  const dynamicFollowUps = await getStarterPromptsForWorkspace(req.workspaceId);
+  recordAIAudit({
+    workspaceId: req.workspaceId,
+    userEmail,
+    source: 'chat',
+    prompt: req.question,
+    sql: result.sql,
+    provider: providerUsed,
+    latencyMs: performance.now() - startedAt
+  });
+
+  return {
+    answer,
+    thinkingSteps,
+    sql: result.sql,
+    repaired: false,
+    matchedExistingQuestion: matchedExisting ? { id: matchedExisting.id, name: matchedExisting.name, type: matchedExisting.type } : undefined,
+    result,
+    chartConfig,
+    followUpSuggestions: ['Pie chart', 'Waterfall', ...dynamicFollowUps.slice(0, 2)],
+    providerUsed
+  };
+}
+
+// ============================================================================
+// AI-Assisted SQL Generation & "Have WonderBot Fix It" SQL Debugger
+// ============================================================================
+
+export async function generateSqlWithAI(
+  workspaceId: string,
+  prompt: string,
+  userEmail?: string
+): Promise<{ sql: string; title: string; explanation: string; providerUsed: string }> {
+  const started = performance.now();
+  const schemas = await getAllTableSchemas(workspaceId);
+  const rels = store.data.relationships.filter((r) => r.workspaceId === workspaceId && isUsableRelationship(r));
+  const measures = liveMeasuresFor(workspaceId, schemas);
+  const glossary = store.data.glossary.filter((g) => g.workspaceId === workspaceId);
+  const aiCfg = store.data.aiSettings;
+
+  if (isLLMActive(aiCfg)) {
+    const providerUsed = `${aiCfg.provider} (${aiCfg.model})`;
+    const raw = await callOpenAICompatible(
+      aiCfg,
+      [
+        {
+          role: 'system',
+          content: `Generate clean, formatted DuckDB SQL grounded strictly in the provided schema. Return ONLY JSON: {"title": "...", "sql": "SELECT ...", "explanation": "1 short sentence"}.`
+        },
+        { role: 'user', content: `${buildSchemaPrompt(schemas, rels, measures, glossary)}\n\nRequest: ${prompt}` }
+      ],
+      true
+    );
+    const parsed = extractJsonBlock<{ title?: string; sql?: string; explanation?: string }>(raw);
+    const sql = parsed.sql || 'SELECT 1';
+    recordAIAudit({
+      workspaceId,
+      userEmail,
+      source: 'sql_gen',
+      prompt,
+      sql,
+      provider: providerUsed,
+      latencyMs: performance.now() - started
+    });
+    return {
+      sql,
+      title: parsed.title || prompt.slice(0, 60),
+      explanation: parsed.explanation || 'Generated SQL grounded in your verified workspace data model.',
+      providerUsed
+    };
+  }
+
+  const det = buildDeterministicSqlFromQuestion(prompt, schemas, rels);
+  recordAIAudit({
+    workspaceId,
+    userEmail,
+    source: 'sql_gen',
+    prompt,
+    sql: det.sql,
+    provider: 'WonderBot Semantic Engine (Offline)',
+    latencyMs: performance.now() - started
+  });
+  return {
+    sql: det.sql,
+    title: det.title,
+    explanation: 'Generated SQL from your semantic data model and verified joins.',
+    providerUsed: 'WonderBot Semantic Engine (Offline)'
+  };
+}
+
+export async function debugSqlWithAI(
+  workspaceId: string,
+  failingSql: string,
+  errorMessage: string,
+  userEmail?: string
+): Promise<SqlDebugResponse> {
+  const started = performance.now();
+  const schemas = await getAllTableSchemas(workspaceId);
+  const rels = store.data.relationships.filter((r) => r.workspaceId === workspaceId && isUsableRelationship(r));
+  const measures = liveMeasuresFor(workspaceId, schemas);
+  const aiCfg = store.data.aiSettings;
+
+  if (isLLMActive(aiCfg)) {
+    const providerUsed = `${aiCfg.provider} (${aiCfg.model})`;
+    const raw = await callOpenAICompatible(
+      aiCfg,
+      [
+        {
+          role: 'system',
+          content: `You are WonderBot SQL Debugger. Diagnose why the DuckDB SQL query failed and return the corrected SQL.
+Return ONLY valid JSON:
+{
+  "explanation": "Clear 1-2 sentence explanation of what caused the error and how you fixed it",
+  "fixedSql": "Corrected DuckDB SQL",
+  "removedSnippet": "The faulty line/clause",
+  "addedSnippet": "The corrected line/clause"
+}`
+        },
+        {
+          role: 'user',
+          content: `${buildSchemaPrompt(schemas, rels, measures)}\n\nFailing SQL:\n${failingSql}\n\nDuckDB Error:\n${errorMessage}`
+        }
+      ],
+      true
+    );
+    const parsed = extractJsonBlock<{
+      explanation?: string;
+      fixedSql?: string;
+      removedSnippet?: string;
+      addedSnippet?: string;
+    }>(raw);
+    const fixedSql = parsed.fixedSql || failingSql;
+    recordAIAudit({
+      workspaceId,
+      userEmail,
+      source: 'sql_fix',
+      prompt: errorMessage.slice(0, 200),
+      sql: fixedSql,
+      provider: providerUsed,
+      latencyMs: performance.now() - started
+    });
+    return {
+      explanation: parsed.explanation || 'Repaired SQL syntax and verified column names against your schema.',
+      fixedSql,
+      removedSnippet: parsed.removedSnippet,
+      addedSnippet: parsed.addedSnippet,
+      providerUsed
+    };
+  }
+
+  // Smart Offline SQL Heuristic Debugger (handles missing WHERE, trailing commas, missing GROUP BY, table typos)
+  let fixed = failingSql.trim();
+  let explanation = 'Checked SQL syntax against DuckDB rules and workspace schema.';
+  let removedSnippet: string | undefined;
+  let addedSnippet: string | undefined;
+
+  // Case 1: Missing WHERE keyword after FROM <table> <col> IS NOT NULL / = / > / < (exact Screenshot 13 case!)
+  const missingWhere = fixed.match(/(FROM\s+"?[a-zA-Z0-9_]+"?\s*\n\s*)(?!WHERE\b|JOIN\b|LEFT\b|INNER\b|GROUP\b|ORDER\b|LIMIT\b)([a-zA-Z0-9_."]+\s+(?:IS\s+NOT\s+NULL|IS\s+NULL|=|!=|>|<|>=|<=|ILIKE|LIKE|IN)\b[^\n]*)/i);
+  if (missingWhere) {
+    removedSnippet = missingWhere[2].trim();
+    addedSnippet = `WHERE ${removedSnippet}`;
+    fixed = fixed.replace(missingWhere[0], `${missingWhere[1]}WHERE ${missingWhere[2]}`);
+    explanation = `Added missing WHERE keyword before filter condition "${removedSnippet}".`;
+  } else if (/,\s*FROM\b/i.test(fixed)) {
+    removedSnippet = ', FROM';
+    addedSnippet = ' FROM';
+    fixed = fixed.replace(/,(\s*FROM\b)/i, '$1');
+    explanation = 'Removed trailing comma right before the FROM clause.';
+  } else if (/must appear in the GROUP BY clause/i.test(errorMessage)) {
+    fixed = `${fixed.replace(/;+\s*$/, '')}\nGROUP BY ALL`;
+    addedSnippet = 'GROUP BY ALL';
+    explanation = 'Added DuckDB `GROUP BY ALL` so non-aggregated SELECT columns are grouped automatically.';
+  } else if (/Table with name .* does not exist/i.test(errorMessage) && schemas[0]) {
+    const badTbl = errorMessage.match(/Table with name "?([^"\s]+)"? does not exist/i)?.[1];
+    const best = schemas.find((s) => badTbl && s.name.includes(badTbl.toLowerCase())) || schemas[0];
+    if (badTbl && best) {
+      removedSnippet = `FROM ${badTbl}`;
+      addedSnippet = `FROM "${best.name}"`;
+      fixed = fixed.replace(new RegExp(`\\b${badTbl}\\b`, 'gi'), `"${best.name}"`);
+      explanation = `Replaced unknown table "${badTbl}" with workspace table "${best.name}".`;
+    }
+  }
+
+  recordAIAudit({
+    workspaceId,
+    userEmail,
+    source: 'sql_fix',
+    prompt: errorMessage.slice(0, 200),
+    sql: fixed,
+    provider: 'WonderBot SQL Debugger (Offline)',
+    latencyMs: performance.now() - started
+  });
+
+  return {
+    explanation,
+    fixedSql: fixed,
+    removedSnippet,
+    addedSnippet,
+    providerUsed: 'WonderBot SQL Debugger'
+  };
+}
+
+// ============================================================================
+// One-Click AI Summaries (Chart or Dashboard — Screenshot 10)
+// ============================================================================
+
+export async function summarizeDataWithAI(
+  workspaceId: string,
+  title: string,
+  rows: Record<string, unknown>[],
+  columns: { name: string; type: string }[],
+  userEmail?: string
+): Promise<AISummaryResponse> {
+  const started = performance.now();
+  const aiCfg = store.data.aiSettings;
+
+  if (isLLMActive(aiCfg) && rows.length > 0) {
+    try {
+      const providerUsed = `${aiCfg.provider} (${aiCfg.model})`;
+      const raw = await callOpenAICompatible(
+        aiCfg,
+        [
+          {
+            role: 'system',
+            content: `You generate concise Metabase-style "One-click AI summaries". Use ONLY exact numbers in the provided rows.
+Return ONLY JSON: {"headline": "1 crisp headline", "bullets": ["Bullet 1 with bold lead", "Bullet 2", "Bullet 3", "Actionable takeaway"]}`
+          },
+          {
+            role: 'user',
+            content: `Chart/Dashboard: ${title}\nData:\n${summarizeResultForPrompt(rows, columns)}`
+          }
+        ],
+        true
+      );
+      const parsed = extractJsonBlock<{ headline?: string; bullets?: string[] }>(raw);
+      if (parsed.bullets?.length) {
+        recordAIAudit({
+          workspaceId,
+          userEmail,
+          source: 'summary',
+          prompt: `One-click summary: ${title}`,
+          provider: providerUsed,
+          latencyMs: performance.now() - started
+        });
+        return {
+          headline: parsed.headline || `Key takeaways for ${title}`,
+          bullets: parsed.bullets,
+          providerUsed
+        };
+      }
+    } catch {
+      // fall through to deterministic summary
+    }
+  }
+
+  // Deterministic grounded summary
+  const bullets: string[] = [];
+  if (rows.length === 0) {
+    bullets.push('No rows returned for the current filter selection.');
+  } else {
+    const numCols = columns.filter((c) => typeof rows[0]?.[c.name] === 'number').map((c) => c.name);
+    const dimCol = columns.find((c) => !numCols.includes(c.name))?.name;
+    const met = numCols[0];
+    if (met && dimCol && rows.length >= 2) {
+      const sorted = [...rows].sort((a, b) => (Number(b[met]) || 0) - (Number(a[met]) || 0));
+      const total = sorted.reduce((acc, r) => acc + (Number(r[met]) || 0), 0);
+      const top = sorted[0];
+      const second = sorted[1];
+      const bottom = sorted[sorted.length - 1];
+      const topVal = Number(top[met]) || 0;
+      const share = total > 0 ? Math.round((topVal / total) * 1000) / 10 : 0;
+      bullets.push(
+        `${top[dimCol]} leads with ${topVal.toLocaleString()} (${share}% of total ${Math.round(total).toLocaleString()} across ${rows.length} groups).`
+      );
+      if (second) {
+        bullets.push(
+          `${second[dimCol]} ranks #2 at ${(Number(second[met]) || 0).toLocaleString()}, trailing the leader by ${Math.round(topVal - (Number(second[met]) || 0)).toLocaleString()}.`
+        );
+      }
+      bullets.push(
+        `${bottom[dimCol]} trails at ${(Number(bottom[met]) || 0).toLocaleString()} — lowest among analyzed segments.`
+      );
+      bullets.push(
+        `Focus growth & retention efforts on top contributors (${top[dimCol]}${second ? ` and ${second[dimCol]}` : ''}) while auditing underperforming segments.`
+      );
+    } else if (met) {
+      const val = Number(rows[0][met]) || 0;
+      bullets.push(`Headline ${prettyName(met)} stands at ${val.toLocaleString()}.`);
+    }
+  }
+
+  recordAIAudit({
+    workspaceId,
+    userEmail,
+    source: 'summary',
+    prompt: `One-click summary: ${title}`,
+    provider: 'WonderBot Instant Summary',
+    latencyMs: performance.now() - started
+  });
+
+  return {
+    headline: `Key takeaways for ${title}`,
+    bullets,
+    providerUsed: 'WonderBot Instant Summary'
+  };
+}
+
+// ============================================================================
+// AI-Powered Semantic Search (Finds by Meaning, Synonyms & Glossary)
+// ============================================================================
+
+const SEMANTIC_SYNONYMS: Record<string, string[]> = {
+  earnings: ['revenue', 'sales', 'profit', 'income', 'payment', 'price', 'gmv', 'margin'],
+  revenue: ['earnings', 'sales', 'payment', 'price', 'gmv', 'income', 'turnover'],
+  sales: ['revenue', 'orders', 'price', 'payment', 'earnings', 'units'],
+  customers: ['accounts', 'users', 'clients', 'buyers', 'segment', 'churn'],
+  clients: ['customers', 'accounts', 'buyers'],
+  shipping: ['freight', 'delivery', 'logistics', 'carrier'],
+  freight: ['shipping', 'delivery', 'cost'],
+  satisfaction: ['review', 'score', 'rating', 'nps', 'feedback'],
+  growth: ['trend', 'monthly', 'quarter', 'yoy', 'mom', 'forecast'],
+  products: ['items', 'sku', 'category', 'catalog', 'merchandise']
+};
+
+export async function semanticSearchWorkspace(workspaceId: string, rawQuery: string): Promise<SemanticSearchHit[]> {
+  const q = rawQuery.trim().toLowerCase();
+  if (!q) return [];
+
+  const glossary = store.data.glossary.filter((g) => g.workspaceId === workspaceId);
+  const rawTokens = q.split(/[^a-z0-9_]+/).filter((t) => t.length >= 2);
+  const expanded = new Set<string>(rawTokens);
+
+  for (const tok of rawTokens) {
+    for (const [key, syns] of Object.entries(SEMANTIC_SYNONYMS)) {
+      if (key.includes(tok) || tok.includes(key) || syns.some((s) => s.includes(tok))) {
+        expanded.add(key);
+        syns.forEach((s) => expanded.add(s));
+      }
+    }
+    for (const g of glossary) {
+      const gTerms = [g.term.toLowerCase(), ...g.synonyms.map((s) => s.toLowerCase())];
+      if (gTerms.some((gt) => gt.includes(tok))) {
+        gTerms.forEach((gt) => gt.split(/\s+/).forEach((w) => expanded.add(w)));
+      }
+    }
+  }
+
+  const scoreText = (text: string): number => {
+    const low = text.toLowerCase();
+    let score = 0;
+    if (low.includes(q)) score += 10;
+    for (const tok of rawTokens) if (low.includes(tok)) score += 4;
+    for (const syn of expanded) if (low.includes(syn)) score += 1.5;
+    return score;
+  };
+
+  const hits: SemanticSearchHit[] = [];
+
+  for (const d of store.data.dashboards.filter((x) => x.workspaceId === workspaceId)) {
+    const sc = scoreText(`${d.name} ${d.description || ''} ${d.executiveSummary || ''}`);
+    if (sc > 0) {
+      hits.push({
+        id: d.id,
+        kind: 'dashboard',
+        title: d.name,
+        subtitle: `Dashboard • ${d.pages.length} page(s)`,
+        score: sc + 1
+      });
+    }
+  }
+
+  for (const sq of store.data.questions.filter((x) => x.workspaceId === workspaceId)) {
+    const sc = scoreText(`${sq.name} ${sq.description || ''} ${sq.collectionName} ${sq.sql}`);
+    if (sc > 0) {
+      hits.push({
+        id: sq.id,
+        kind: 'question',
+        title: sq.name,
+        subtitle: `Saved Question (${sq.chartConfig.chartType}) • ${sq.collectionName}`,
+        score: sc,
+        sql: sq.sql,
+        chartConfig: sq.chartConfig
+      });
+    }
+  }
+
+  for (const m of store.data.measures.filter((x) => x.workspaceId === workspaceId)) {
+    const sc = scoreText(`${m.name} ${m.description || ''} ${m.expression}`);
+    if (sc > 0) {
+      hits.push({
+        id: m.id,
+        kind: 'measure',
+        title: m.name,
+        subtitle: `Canonical Metric • ${m.expression}`,
+        score: sc
+      });
+    }
+  }
+
+  for (const g of glossary) {
+    const sc = scoreText(`${g.term} ${g.synonyms.join(' ')} ${g.definition}`);
+    if (sc > 0) {
+      hits.push({
+        id: g.id,
+        kind: 'glossary',
+        title: g.term,
+        subtitle: `Glossary • ${g.definition}`,
+        score: sc
+      });
+    }
+  }
+
+  const schemas = await getAllTableSchemas(workspaceId);
+  for (const t of schemas) {
+    const colText = t.columns.map((c) => c.name).join(' ');
+    const sc = scoreText(`${t.name} ${colText}`);
+    if (sc > 0) {
+      hits.push({
+        id: t.name,
+        kind: 'table',
+        title: prettyName(t.name),
+        subtitle: `Dataset Table • ${t.rowCount.toLocaleString()} rows • ${t.columns.length} columns`,
+        score: sc
+      });
+    }
+  }
+
+  return hits.sort((a, b) => b.score - a.score).slice(0, 15);
+}
+
+/** Grid footprint per visual type (12-column grid). */
+function cardSizeFor(item: AgentPlanItem): { w: number; h: number } {
+  switch (item.chartType) {
+    case 'kpi':
+    case 'gauge':
+      return { w: 3, h: 3 };
+    case 'multi_kpi':
+      // Small groups (e.g. an alliance's seats + %) sit three across like the Power BI overview cards.
+      return (item.columns?.length ?? 4) <= 2 ? { w: 4, h: 3 } : { w: 12, h: 3 };
+    case 'cards':
+      return item.chartConfig.cardStyle === 'record' || (item.rowCount ?? 0) <= 4 ? { w: 12, h: 6 } : { w: 12, h: 4 };
+    case 'table':
+    case 'pivot':
+      return { w: 12, h: 7 };
+    case 'map':
+      return { w: 6, h: 8 };
+    default:
+      // Many categories (e.g. 36 states) need the full width to stay readable.
+      return (item.rowCount ?? 0) > 15 ? { w: 12, h: 6 } : { w: 6, h: 6 };
+  }
+}
+
+/**
+ * Users pick from names, not codes: a slicer planned on an id/code column (constituency_id = "S0110")
+ * is moved to a name column of the same entity (constituencywise_results.constituency_name).
+ */
+function readableSlicer<T extends { table: string; column: string; label?: string }>(
+  s: T,
+  schemas: TableSchema[],
+  rels: TableRelationship[]
+): T {
+  const own0 = schemas.find((t) => t.name === s.table);
+  const col0 = own0?.columns.find((c) => c.name === s.column);
+  const nearUniqueName =
+    !!own0 && !!col0 && col0.distinctCount < own0.rowCount && col0.distinctCount >= own0.rowCount * 0.9;
+  if (!/(_id|_code|_key|^id)$/i.test(s.column) && !nearUniqueName) return s;
+  const stem = s.column.replace(/(_id|_code|_key|_name)$/i, '').toLowerCase();
+  // Prefer a readable column that is UNIQUE per entity (e.g. parliament_constituency "AURANGABAD(19)")
+  // over a name that repeats across states (constituency_name "AURANGABAD" x2), so a pick never merges entities.
+  const nameIn = (table: string) => {
+    const t = schemas.find((x) => x.name === table);
+    if (!t) return undefined;
+    const candidates = t.columns.filter(
+      (c) =>
+        !/(_id|_code|_key|^id)$/i.test(c.name) &&
+        (c.semanticType === 'text' || c.semanticType === 'categorical' || c.semanticType === 'id') &&
+        (c.name.toLowerCase().includes(stem) || /name/i.test(c.name))
+    );
+    const unique = (c: (typeof candidates)[number]) => c.distinctCount >= t.rowCount && t.rowCount > 0;
+    return [...candidates].sort(
+      (a, b) =>
+        Number(unique(b)) - Number(unique(a)) ||
+        Number(b.name.toLowerCase().includes(stem)) - Number(a.name.toLowerCase().includes(stem)) ||
+        Number(/name/i.test(b.name)) - Number(/name/i.test(a.name))
+    )[0];
+  };
+  const own = nameIn(s.table);
+  if (own) return { ...s, column: own.name };
+  for (const r of rels.filter(isUsableRelationship)) {
+    const other =
+      r.fromTable === s.table && r.fromColumn === s.column ? r.toTable : r.toTable === s.table && r.toColumn === s.column ? r.fromTable : null;
+    const col = other ? nameIn(other) : undefined;
+    if (other && col) return { ...s, table: other, column: col.name };
+  }
+  return s;
+}
+
+
+/**
+ * Removes a hard-coded equality filter on `column` (e.g. "s.state = 'Andhra Pradesh'") from a
+ * query so the page slicer can filter it instead. Handles WHERE x AND …, … AND x, and WHERE x alone.
+ */
+export function stripHardcodedFilter(sql: string, column: string): string {
+  const col = column.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const cond = String.raw`(?:[A-Za-z_]\w*\.)?"?` + col + String.raw`"?\s*=\s*'(?:[^']|'')*'`;
+  let out = sql;
+  out = out.replace(new RegExp(String.raw`\bWHERE\s+` + cond + String.raw`\s+AND\s+`, 'gi'), 'WHERE ');
+  out = out.replace(new RegExp(String.raw`\s+AND\s+` + cond, 'gi'), '');
+  out = out.replace(new RegExp(String.raw`\s+WHERE\s+` + cond + String.raw`(?=\s*(GROUP\b|ORDER\b|LIMIT\b|HAVING\b|UNION\b|\)|;|$))`, 'gi'), '');
+  return out;
+}
+
+/** Values a slicer can take, plus the values of sibling columns naming the same entity
+ *  (constituency_name / parliament_constituency, state / state_id) — used to spot hard-coded picks. */
+async function entityValueDomain(workspaceId: string, slicerColumn: string, schemas: TableSchema[]): Promise<Set<string>> {
+  const words = slicerColumn
+    .toLowerCase()
+    .split(/[^a-z]+/)
+    .filter((w) => w.length >= 5 && !['name', 'parliament', 'number'].includes(w));
+  const cols = schemas.flatMap((t) =>
+    t.columns
+      .filter((c) => c.semanticType !== 'numeric' && words.some((w) => c.name.toLowerCase().includes(w)) && c.distinctCount <= 5000)
+      .map((c) => ({ table: t.name, column: c.name }))
+  );
+  const out = new Set<string>();
+  for (const { table, column } of cols) {
+    try {
+      const r = await runRawSql(
+        workspaceId,
+        `SELECT DISTINCT CAST(${quoteIdent(column)} AS VARCHAR) AS v FROM ${quoteIdent(table)} WHERE ${quoteIdent(column)} IS NOT NULL`,
+        { maxRows: 5000 }
+      );
+      for (const row of r.rows) if (String(row.v).length >= 2) out.add(String(row.v).toLowerCase());
+    } catch {
+      // ignore unreadable columns
+    }
+  }
+  return out;
+}
+
+const sqlLiterals = (sql: string) => [...sql.matchAll(/'((?:[^']|'')*)'/g)].map((m) => m[1].replace(/''/g, "'").toLowerCase());
+
+async function removeHardcodedSlicerValues(
+  session: AgentSession,
+  items: AgentPlanItem[],
+  schemas: TableSchema[],
+  rels: TableRelationship[],
+  aiCfg: AISettings
+): Promise<void> {
+  for (const page of session.pagePlan || []) {
+    for (const sl of page.slicers || []) {
+      const domain = await entityValueDomain(session.workspaceId, sl.column, schemas);
+      if (domain.size === 0) continue;
+      const bad = items.filter((it) => it.pageName === page.name && sqlLiterals(it.sql).some((l) => domain.has(l)));
+      if (bad.length === 0) continue;
+
+      // 1) Ask the AI to rewrite them without the fixed pick (one call for the whole page)
+      if (isLLMActive(aiCfg)) {
+        try {
+          const raw = await callOpenAICompatible(
+            aiCfg,
+            [
+              {
+                role: 'system',
+                content: `Each DuckDB query below sits on a dashboard page whose slicer on "${sl.table}"."${sl.column}" filters every query automatically. Remove ONLY the hard-coded filter on the selected ${prettyName(sl.column).toLowerCase()} (e.g. WHERE state = 'X', or = (SELECT ... WHERE name = 'X' LIMIT 1)), keeping everything else identical, so the query covers all values and the slicer narrows it. Keep the same output columns. Return ONLY JSON {"items":[{"id":"...","sql":"..."}]}.`
+              },
+              { role: 'user', content: JSON.stringify(bad.map((b) => ({ id: b.id, sql: b.sql }))) }
+            ],
+            true
+          );
+          const fixed = extractJsonBlock<{ items?: { id: string; sql: string }[] }>(raw).items || [];
+          for (const f of fixed) {
+            const it = bad.find((b) => b.id === f.id);
+            if (!it || !f.sql || sqlLiterals(f.sql).some((l) => domain.has(l))) continue;
+            try {
+              const res = await runRawSql(session.workspaceId, f.sql, { maxRows: 1000 });
+              it.sql = f.sql;
+              it.previewRows = res.rows.slice(0, 12);
+              it.rowCount = res.rowCount;
+              it.columns = res.columns;
+              it.verificationNote = `Verified in DuckDB (${res.rowCount} rows) — page slicer now drives the ${prettyName(sl.column).toLowerCase()}.`;
+            } catch {
+              // keep the original if the rewrite does not run
+            }
+          }
+        } catch {
+          // fall through to the deterministic strip
+        }
+      }
+
+      // 2) Deterministic fallback for simple "AND col = 'X'" forms
+      for (const it of bad) {
+        if (!sqlLiterals(it.sql).some((l) => domain.has(l))) continue;
+        let next = it.sql;
+        for (const t of schemas) for (const c of t.columns) if (sl.column.toLowerCase().split('_').some((w) => w.length >= 5 && c.name.toLowerCase().includes(w))) next = stripHardcodedFilter(next, c.name);
+        if (next !== it.sql) {
+          try {
+            await runRawSql(session.workspaceId, `SELECT * FROM (${next.replace(/;+\s*$/, '')}) AS _chk LIMIT 0`, { maxRows: 1 });
+            it.sql = next;
+          } catch {
+            // keep
+          }
+        }
+        if (sqlLiterals(it.sql).some((l) => domain.has(l))) {
+          session.notes = [...(session.notes || []), `"${it.title}" still filters a fixed ${prettyName(sl.column).toLowerCase()}; edit its SQL so the page slicer applies.`];
+        }
+      }
+      void rels;
+    }
+  }
+}
+
+/** Point a drill-through filter at the column that actually contains its value. */
+async function resolveDrillFilter(
+  workspaceId: string,
+  df: { table?: string; column: string; value: string },
+  schemas: TableSchema[]
+): Promise<{ table?: string; column: string; value: string } | undefined> {
+  const value = String(df.value ?? '');
+  if (!value || value.length < 2) return undefined;
+  const exists = async (table: string, column: string) => {
+    try {
+      const r = await runRawSql(
+        workspaceId,
+        `SELECT 1 AS ok FROM ${quoteIdent(table)} WHERE CAST(${quoteIdent(column)} AS VARCHAR) = '${value.replace(/'/g, "''")}' LIMIT 1`,
+        { maxRows: 1 }
+      );
+      return r.rows.length > 0;
+    } catch {
+      return false;
+    }
+  };
+  const tbl = df.table || schemas.find((t) => t.columns.some((c) => c.name === df.column))?.name;
+  if (tbl && (await exists(tbl, df.column))) return { ...df, table: tbl };
+  // Search low-cardinality text columns for the value (e.g. 'NDA' lives in partywise_results.party_alliance)
+  for (const t of schemas) {
+    for (const c of t.columns) {
+      if ((c.semanticType === 'categorical' || c.semanticType === 'text') && c.distinctCount <= 500 && (await exists(t.name, c.name))) {
+        return { table: t.name, column: c.name, value };
+      }
+    }
+  }
+  return undefined;
+}

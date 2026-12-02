@@ -1,0 +1,982 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import crypto from 'node:crypto';
+import * as XLSX from 'xlsx';
+import type { Dashboard, SavedQuestion, BrandingSettings } from '@wondertech/shared';
+import { COLOR_PALETTES } from '@wondertech/shared';
+import { store, newId, getUploadsDir } from './store.js';
+import { runRawSql, getAllTableSchemas, quoteIdent, executeStatement, isUsableRelationship, pickFactTable, measureAggregation } from './duckdb.js';
+
+let cachedEchartsBundle: string | null = null;
+
+const __exporterDir = path.dirname(fileURLToPath(import.meta.url));
+const EXPORTER_REPO_ROOT = path.resolve(__exporterDir, '../../..');
+
+function getInlineEchartsJs(): string {
+  if (cachedEchartsBundle) return cachedEchartsBundle;
+  const candidates = [
+    path.join(EXPORTER_REPO_ROOT, 'node_modules/echarts/dist/echarts.min.js'),
+    path.resolve(process.cwd(), '../../node_modules/echarts/dist/echarts.min.js'),
+    path.resolve(process.cwd(), 'node_modules/echarts/dist/echarts.min.js'),
+    path.join(EXPORTER_REPO_ROOT, 'apps/web/node_modules/echarts/dist/echarts.min.js')
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) {
+      cachedEchartsBundle = fs.readFileSync(p, 'utf-8');
+      return cachedEchartsBundle;
+    }
+  }
+  return '';
+}
+
+function encryptPayloadAES256(plainJson: string, password: string): {
+  salt: string;
+  iv: string;
+  ciphertext: string;
+} {
+  const salt = crypto.randomBytes(16);
+  const iv = crypto.randomBytes(12);
+  const key = crypto.pbkdf2Sync(password, salt, 120000, 32, 'sha256');
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const enc = Buffer.concat([cipher.update(plainJson, 'utf-8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  const combined = Buffer.concat([enc, tag]);
+  return {
+    salt: salt.toString('base64'),
+    iv: iv.toString('base64'),
+    ciphertext: combined.toString('base64')
+  };
+}
+
+interface OfflineCardPayload {
+  cardId: string;
+  title: string;
+  subtitle?: string;
+  chartConfig: SavedQuestion['chartConfig'];
+  rows: Record<string, unknown>[];
+  columns: { name: string; type: string }[];
+  aiInsight?: string;
+  sql: string;
+  w: number;
+  h: number;
+}
+
+interface OfflineDashboardBundle {
+  exportedAt: string;
+  branding: BrandingSettings;
+  dashboard: Dashboard;
+  totalSourceRows: number;
+  cubeMode: 'granular' | 'olap_cube';
+  cubeRows: Record<string, unknown>[];
+  slicerOptions: Record<string, string[]>;
+  cardData: Record<string, OfflineCardPayload>;
+  palettes: typeof COLOR_PALETTES;
+}
+
+async function buildCubeAndSlicers(workspaceId: string, dashboard: Dashboard): Promise<{
+  totalSourceRows: number;
+  cubeMode: 'granular' | 'olap_cube';
+  cubeRows: Record<string, unknown>[];
+  slicerOptions: Record<string, string[]>;
+}> {
+  const schemas = await getAllTableSchemas(workspaceId);
+  const rels = store.data.relationships.filter((r) => r.workspaceId === workspaceId && isUsableRelationship(r));
+  const totalSourceRows = schemas.reduce((acc, s) => acc + s.rowCount, 0);
+
+  // Collect all slicer columns across all pages
+  const allSlicers = dashboard.pages.flatMap((p) => p.slicers);
+  const slicerOptions: Record<string, string[]> = {};
+
+  for (const sl of allSlicers) {
+    try {
+      const res = await runRawSql(
+        workspaceId,
+        `SELECT DISTINCT CAST(${quoteIdent(sl.column)} AS VARCHAR) AS v FROM ${quoteIdent(sl.table)} WHERE ${quoteIdent(sl.column)} IS NOT NULL ORDER BY 1 LIMIT 80`
+      );
+      slicerOptions[sl.column] = res.rows.map((r) => String(r.v));
+    } catch {
+      slicerOptions[sl.column] = [];
+    }
+  }
+
+  // Build smart OLAP Cube on the primary fact table joined with related dimension tables
+  // so 10M+ row datasets become a super-fast exact interactive cube for offline slicing!
+  // Fact table = most business measures/dates/keys (NOT the biggest lookup table such as geolocation)
+  const fact = pickFactTable(schemas);
+  let cubeRows: Record<string, unknown>[] = [];
+  let cubeMode: 'granular' | 'olap_cube' = 'olap_cube';
+
+  if (fact) {
+    const joinedRels = rels.filter((r) => r.fromTable === fact.name);
+    const joinSql = joinedRels
+      .map(
+        (r) =>
+          `LEFT JOIN ${quoteIdent(r.toTable)} ON ${quoteIdent(fact.name)}.${quoteIdent(r.fromColumn)} = ${quoteIdent(r.toTable)}.${quoteIdent(r.toColumn)}`
+      )
+      .join(' ');
+
+    const dimSelects: string[] = [];
+    const seenCols = new Set<string>();
+
+    // Include month bucket if fact has a date column
+    const dateCol = fact.columns.find((c) => c.semanticType === 'date');
+    if (dateCol) {
+      dimSelects.push(`strftime(TRY_CAST(${quoteIdent(fact.name)}.${quoteIdent(dateCol.name)} AS DATE), '%Y-%m') AS "month"`);
+      seenCols.add('month');
+    }
+
+    // Include slicer columns & key categorical dimensions
+    const joinedTables = new Set([fact.name, ...joinedRels.map((r) => r.toTable)]);
+    for (const sl of allSlicers) {
+      // Only slicers whose table is actually joined into the cube (otherwise the whole cube query fails)
+      if (!seenCols.has(sl.column) && joinedTables.has(sl.table)) {
+        dimSelects.push(`COALESCE(CAST(${quoteIdent(sl.table)}.${quoteIdent(sl.column)} AS VARCHAR), 'Unknown') AS ${quoteIdent(sl.column)}`);
+        seenCols.add(sl.column);
+      }
+    }
+    for (const c of fact.columns.filter((x) => x.semanticType === 'categorical' && x.distinctCount <= 25).slice(0, 3)) {
+      if (!seenCols.has(c.name)) {
+        dimSelects.push(`COALESCE(CAST(${quoteIdent(fact.name)}.${quoteIdent(c.name)} AS VARCHAR), 'Unknown') AS ${quoteIdent(c.name)}`);
+        seenCols.add(c.name);
+      }
+    }
+    for (const r of joinedRels) {
+      const target = schemas.find((s) => s.name === r.toTable);
+      for (const c of (target?.columns || []).filter((x) => x.semanticType === 'categorical' && x.distinctCount <= 35).slice(0, 3)) {
+        if (!seenCols.has(c.name)) {
+          dimSelects.push(`COALESCE(CAST(${quoteIdent(r.toTable)}.${quoteIdent(c.name)} AS VARCHAR), 'Unknown') AS ${quoteIdent(c.name)}`);
+          seenCols.add(c.name);
+        }
+      }
+    }
+
+    // Only additive measures can be re-aggregated offline (never lat/lng/zip/ids)
+    const numCols = fact.columns.filter((c) => c.isMeasure && measureAggregation(c.name) === 'SUM').slice(0, 6);
+    const metricSelects = [
+      ...numCols.map((c) => `ROUND(SUM(CAST(${quoteIdent(fact.name)}.${quoteIdent(c.name)} AS DOUBLE)), 2) AS ${quoteIdent(c.name)}`),
+      `COUNT(*) AS "orders"`
+    ];
+
+    if (dimSelects.length > 0) {
+      const groupBy = dimSelects.map((_, i) => i + 1).join(', ');
+      const cubeSql = `SELECT ${[...dimSelects, ...metricSelects].join(', ')} FROM ${quoteIdent(fact.name)} ${joinSql} GROUP BY ${groupBy} LIMIT 15000`;
+      try {
+        const res = await runRawSql(workspaceId, cubeSql, { maxRows: 15000 });
+        cubeRows = res.rows;
+        cubeMode = fact.rowCount > 25000 ? 'olap_cube' : 'granular';
+      } catch {
+        cubeRows = [];
+      }
+    }
+  }
+
+  return { totalSourceRows, cubeMode, cubeRows, slicerOptions };
+}
+
+export async function generateOfflineInteractiveHtml(
+  workspaceId: string,
+  dashboardId: string,
+  options?: { password?: string; clientName?: string }
+): Promise<{ filename: string; html: string }> {
+  const dashboard = store.data.dashboards.find((d) => d.id === dashboardId && d.workspaceId === workspaceId);
+  if (!dashboard) throw new Error('Dashboard not found');
+
+  const cardData: Record<string, OfflineCardPayload> = {};
+  for (const page of dashboard.pages) {
+    for (const card of page.cards) {
+      if (card.kind === 'question' && card.questionId) {
+        const q = store.data.questions.find((x) => x.id === card.questionId);
+        if (!q) continue;
+        try {
+          const res = await runRawSql(workspaceId, q.sql, { maxRows: 2000 });
+          cardData[card.id] = {
+            cardId: card.id,
+            title: card.title || q.chartConfig.title || q.name,
+            subtitle: q.chartConfig.subtitle || q.description,
+            chartConfig: { ...q.chartConfig, ...(card.overrideChartConfig || {}) },
+            rows: res.rows,
+            columns: res.columns,
+            aiInsight: q.aiInsight,
+            sql: q.sql,
+            w: card.w,
+            h: card.h
+          };
+        } catch {
+          // skip broken query card
+        }
+      }
+    }
+  }
+
+  const { totalSourceRows, cubeMode, cubeRows, slicerOptions } = await buildCubeAndSlicers(workspaceId, dashboard);
+
+  const bundle: OfflineDashboardBundle = {
+    exportedAt: new Date().toISOString(),
+    branding: store.data.branding,
+    dashboard: {
+      ...dashboard,
+      clientSubtitle: options?.clientName ? `Prepared for ${options.clientName}` : dashboard.clientSubtitle
+    },
+    totalSourceRows,
+    cubeMode,
+    cubeRows,
+    slicerOptions,
+    cardData,
+    palettes: COLOR_PALETTES
+  };
+
+  const echartsJs = getInlineEchartsJs();
+  const payloadJson = JSON.stringify(bundle);
+  const isEncrypted = Boolean(options?.password && options.password.trim().length > 0);
+  const embeddedPayload = isEncrypted
+    ? JSON.stringify({ encrypted: true, ...encryptPayloadAES256(payloadJson, options!.password!.trim()) })
+    : JSON.stringify({ encrypted: false, data: bundle });
+
+  const safeTitle = dashboard.name.replace(/[<>&"]/g, '');
+  const brandName = store.data.branding.appName.replace(/[<>&"]/g, '');
+  const filename = `${dashboard.name.replace(/[^a-zA-Z0-9_-]+/g, '_')}_Interactive.html`;
+
+  const html = `<!DOCTYPE html>
+<html lang="en" data-theme="${store.data.branding.defaultTheme}">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${safeTitle} — ${brandName}</title>
+  <style>
+    :root {
+      --bg: #0b1120; --surface: #111827; --surface2: #1e293b; --border: #273449;
+      --text: #f8fafc; --muted: #94a3b8; --primary: ${store.data.branding.primaryColor};
+      --accent: ${store.data.branding.accentColor}; --success: #10b981; --danger: #f43f5e;
+    }
+    [data-theme="light"] {
+      --bg: #f1f5f9; --surface: #ffffff; --surface2: #f8fafc; --border: #e2e8f0;
+      --text: #0f172a; --muted: #64748b;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif; background: var(--bg); color: var(--text); line-height: 1.5; min-height: 100vh; }
+    .topbar { background: var(--surface); border-bottom: 1px solid var(--border); padding: 14px 24px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; position: sticky; top: 0; z-index: 30; }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .logo-badge { width: 38px; height: 38px; border-radius: 10px; background: linear-gradient(135deg, var(--primary), var(--accent)); color: #fff; font-weight: 800; display: grid; place-items: center; font-size: 14px; letter-spacing: 0.5px; }
+    .title-group h1 { font-size: 17px; font-weight: 700; }
+    .title-group p { font-size: 12px; color: var(--muted); }
+    .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .btn { background: var(--surface2); border: 1px solid var(--border); color: var(--text); padding: 7px 12px; border-radius: 8px; font-size: 12px; font-weight: 600; cursor: pointer; transition: 0.15s; }
+    .btn:hover { border-color: var(--primary); }
+    .btn-primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+    .badge { font-size: 11px; padding: 4px 10px; border-radius: 999px; background: rgba(16,185,129,0.14); color: #10b981; font-weight: 600; border: 1px solid rgba(16,185,129,0.3); }
+    .container { max-width: 1520px; margin: 0 auto; padding: 20px 24px 48px; }
+    .tabs { display: flex; gap: 6px; margin-bottom: 16px; border-bottom: 1px solid var(--border); padding-bottom: 8px; flex-wrap: wrap; }
+    .tab { padding: 8px 16px; border-radius: 8px; font-size: 13px; font-weight: 600; cursor: pointer; background: transparent; border: 1px solid transparent; color: var(--muted); }
+    .tab.active { background: var(--primary); color: #fff; }
+    .exec-box { background: linear-gradient(135deg, rgba(37,99,235,0.12), rgba(14,165,233,0.08)); border: 1px solid var(--border); border-radius: 14px; padding: 16px 20px; margin-bottom: 16px; }
+    .exec-box h3 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--accent); margin-bottom: 6px; }
+    .exec-box p { font-size: 13.5px; margin-bottom: 10px; }
+    .rec-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 8px; list-style: none; }
+    .rec-list li { font-size: 12.5px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; }
+    .slicer-bar { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 12px 16px; margin-bottom: 18px; display: flex; flex-wrap: wrap; align-items: center; gap: 16px; }
+    .slicer-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .slicer-label { font-size: 11px; font-weight: 700; text-transform: uppercase; color: var(--muted); letter-spacing: 0.5px; }
+    .pill { padding: 5px 11px; border-radius: 999px; font-size: 12px; border: 1px solid var(--border); background: var(--surface2); color: var(--text); cursor: pointer; }
+    .pill.active { background: var(--primary); border-color: var(--primary); color: #fff; }
+    select.slicer-select { background: var(--surface2); color: var(--text); border: 1px solid var(--border); padding: 6px 10px; border-radius: 8px; font-size: 12px; }
+    .cross-banner { display: none; align-items: center; gap: 8px; background: rgba(245,158,11,0.15); border: 1px solid rgba(245,158,11,0.4); color: #f59e0b; padding: 6px 12px; border-radius: 8px; font-size: 12px; font-weight: 600; }
+    .grid { display: grid; grid-template-columns: repeat(12, 1fr); gap: 16px; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 16px; display: flex; flex-direction: column; position: relative; min-height: 150px; }
+    .card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; margin-bottom: 10px; }
+    .card-title { font-size: 14px; font-weight: 700; }
+    .card-sub { font-size: 11.5px; color: var(--muted); }
+    .card-actions { display: flex; gap: 4px; }
+    .icon-btn { background: transparent; border: 1px solid var(--border); color: var(--muted); border-radius: 6px; padding: 3px 7px; font-size: 11px; cursor: pointer; }
+    .icon-btn:hover { color: var(--text); border-color: var(--primary); }
+    .chart-box { width: 100%; flex: 1; min-height: 290px; }
+    .kpi-wrap { display: flex; flex-direction: column; justify-content: center; flex: 1; padding: 6px 0; }
+    .kpi-value { font-size: 32px; font-weight: 800; letter-spacing: -0.5px; }
+    .kpi-delta { font-size: 12px; font-weight: 600; margin-top: 6px; display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; width: fit-content; }
+    .kpi-delta.pos { background: rgba(16,185,129,0.15); color: #10b981; }
+    .kpi-delta.neg { background: rgba(244,63,94,0.15); color: #f43f5e; }
+    .insight-note { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border); font-size: 11.5px; color: var(--muted); }
+    .tbl-wrap { overflow: auto; max-height: 360px; border: 1px solid var(--border); border-radius: 8px; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th, td { padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; }
+    th { background: var(--surface2); font-weight: 700; cursor: pointer; position: sticky; top: 0; }
+    .data-bar-cell { position: relative; }
+    .data-bar-bg { position: absolute; left: 0; top: 4px; bottom: 4px; background: rgba(37,99,235,0.22); border-radius: 4px; pointer-events: none; }
+    .tbl-search { margin-bottom: 8px; width: 220px; background: var(--surface2); border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 5px 10px; font-size: 12px; }
+    .lock-screen { position: fixed; inset: 0; background: var(--bg); display: flex; align-items: center; justify-content: center; z-index: 100; }
+    .lock-card { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 32px; width: 380px; text-align: center; }
+    .lock-card input { width: 100%; padding: 10px 12px; margin: 14px 0; border-radius: 8px; border: 1px solid var(--border); background: var(--surface2); color: var(--text); }
+    .modal { position: fixed; inset: 0; background: rgba(0,0,0,0.75); display: none; align-items: center; justify-content: center; z-index: 90; padding: 24px; }
+    .modal-inner { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; width: 92vw; height: 84vh; padding: 20px; display: flex; flex-direction: column; }
+    .footer { text-align: center; font-size: 12px; color: var(--muted); padding: 20px; border-top: 1px solid var(--border); margin-top: 32px; }
+    @media (max-width: 960px) { .card { grid-column: span 12 !important; } }
+    @media print { .toolbar, .slicer-bar, .card-actions { display: none !important; } body { background: #fff; color: #000; } .card { break-inside: avoid; } }
+  </style>
+</head>
+<body>
+  <div id="lock-screen" class="lock-screen" style="display:none;">
+    <div class="lock-card">
+      <div class="logo-badge" style="margin:0 auto 12px;">${store.data.branding.logoText}</div>
+      <h2>Protected Client Report</h2>
+      <p style="font-size:13px;color:var(--muted);margin-top:6px;">Enter the password provided by ${store.data.branding.freelancerName} to decrypt this offline interactive dashboard.</p>
+      <input id="unlock-pass" type="password" placeholder="Enter report password..." />
+      <button id="unlock-btn" class="btn btn-primary" style="width:100%;padding:10px;">Unlock Dashboard</button>
+      <p id="unlock-err" style="color:var(--danger);font-size:12px;margin-top:10px;"></p>
+    </div>
+  </div>
+
+  <div id="app" style="display:none;">
+    <header class="topbar">
+      <div class="brand">
+        <div class="logo-badge" id="brand-logo">WT</div>
+        <div class="title-group">
+          <h1 id="dash-title">Dashboard</h1>
+          <p id="dash-sub"></p>
+        </div>
+      </div>
+      <div class="toolbar">
+        <span class="badge" id="row-badge">Offline Live Cube</span>
+        <button class="btn" id="theme-btn">Toggle Dark / Light</button>
+        <button class="btn" id="csv-btn">Export Filtered CSV</button>
+        <button class="btn btn-primary" onclick="window.print()">Print / Save PDF</button>
+      </div>
+    </header>
+
+    <main class="container">
+      <div id="tabs" class="tabs"></div>
+      <section id="exec-box" class="exec-box" style="display:none;"></section>
+      <section id="slicer-bar" class="slicer-bar"></section>
+      <section id="grid" class="grid"></section>
+    </main>
+
+    <footer class="footer" id="footer-text"></footer>
+  </div>
+
+  <div id="focus-modal" class="modal">
+    <div class="modal-inner">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+        <h3 id="focus-title">Focus View</h3>
+        <button class="btn" onclick="closeFocus()">Close</button>
+      </div>
+      <div id="focus-chart" style="flex:1;width:100%;"></div>
+    </div>
+  </div>
+
+  <script>${echartsJs}</script>
+  <script id="wtbi-payload" type="application/json">${embeddedPayload.replace(/<\/script>/gi, '<\\/script>')}</script>
+  <script>
+    const RAW_ENVELOPE = JSON.parse(document.getElementById('wtbi-payload').textContent);
+    let BUNDLE = null;
+    let ACTIVE_PAGE = 0;
+    let ACTIVE_FILTERS = {};
+    let CROSS_FILTER = null;
+    let WHATIF_PCT = 0;
+    let CHARTS = [];
+
+    async function decryptPayload(env, password) {
+      const dec = new TextDecoder();
+      const b64 = (s) => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+      const keyMat = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveKey']);
+      const key = await crypto.subtle.deriveKey(
+        { name: 'PBKDF2', salt: b64(env.salt), iterations: 120000, hash: 'SHA-256' },
+        keyMat, { name: 'AES-GCM', length: 256 }, false, ['decrypt']
+      );
+      const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: b64(env.iv) }, key, b64(env.ciphertext));
+      return JSON.parse(dec.decode(plain));
+    }
+
+    function fmtNum(v, fmt, sym) {
+      if (v === null || v === undefined || isNaN(Number(v))) return String(v ?? '');
+      const n = Number(v);
+      const s = sym || '$';
+      if (fmt === 'percent') return n.toFixed(1) + '%';
+      if (fmt === 'integer') return Math.round(n).toLocaleString();
+      if (fmt === 'currency') {
+        if (Math.abs(n) >= 1e6) return s + (n / 1e6).toFixed(2) + 'M';
+        if (Math.abs(n) >= 1e3) return s + (n / 1e3).toFixed(1) + 'K';
+        return s + n.toLocaleString(undefined, { maximumFractionDigits: 2 });
+      }
+      if (fmt === 'compact') {
+        if (Math.abs(n) >= 1e6) return (n / 1e6).toFixed(2) + 'M';
+        if (Math.abs(n) >= 1e3) return (n / 1e3).toFixed(1) + 'K';
+      }
+      return n.toLocaleString(undefined, { maximumFractionDigits: 2 });
+    }
+
+    function getFilteredCube() {
+      const mult = 1 + (WHATIF_PCT / 100);
+      return (BUNDLE.cubeRows || []).filter(r => {
+        for (const [col, val] of Object.entries(ACTIVE_FILTERS)) {
+          if (val && val !== 'ALL' && String(r[col] ?? '') !== String(val)) return false;
+        }
+        if (CROSS_FILTER && String(r[CROSS_FILTER.col] ?? '') !== String(CROSS_FILTER.val)) return false;
+        return true;
+      }).map(r => {
+        if (WHATIF_PCT === 0) return r;
+        const copy = { ...r };
+        if (typeof copy.revenue === 'number') copy.revenue = Math.round(copy.revenue * mult * 100) / 100;
+        if (typeof copy.profit === 'number') copy.profit = Math.round(copy.profit * mult * 100) / 100;
+        return copy;
+      });
+    }
+
+    function computeRowsForCard(card) {
+      const cfg = card.chartConfig;
+      const hasAnyFilter = Object.values(ACTIVE_FILTERS).some(v => v && v !== 'ALL') || CROSS_FILTER !== null || WHATIF_PCT !== 0;
+      const cube = getFilteredCube();
+      if (!hasAnyFilter || cube.length === 0) return card.rows || [];
+
+      const xField = cfg.xField;
+      const yFields = cfg.yFields || [];
+      const sample = cube[0] || {};
+      const canUseCube = yFields.every(y => y in sample || y.replace(/^total_/, '') in sample);
+      if (!canUseCube) {
+        // Fallback: filter card's own rows directly if matching column exists
+        return (card.rows || []).filter(r => {
+          for (const [col, val] of Object.entries(ACTIVE_FILTERS)) {
+            if (val && val !== 'ALL' && col in r && String(r[col]) !== String(val)) return false;
+          }
+          if (CROSS_FILTER && CROSS_FILTER.col in r && String(r[CROSS_FILTER.col]) !== String(CROSS_FILTER.val)) return false;
+          return true;
+        });
+      }
+
+      if (cfg.chartType === 'kpi' || cfg.chartType === 'gauge') {
+        const out = {};
+        for (const y of yFields) {
+          const cubeKey = (y in sample) ? y : y.replace(/^total_/, '');
+          if (y === 'margin_pct' && 'profit' in sample && 'revenue' in sample) {
+            const p = cube.reduce((a, r) => a + (Number(r.profit) || 0), 0);
+            const rv = cube.reduce((a, r) => a + (Number(r.revenue) || 0), 0);
+            out[y] = rv > 0 ? Math.round((p / rv) * 1000) / 10 : 0;
+          } else {
+            out[y] = Math.round(cube.reduce((a, r) => a + (Number(r[cubeKey]) || 0), 0) * 100) / 100;
+          }
+        }
+        return [out];
+      }
+
+      if (xField && xField in sample) {
+        const seriesField = cfg.seriesField && (cfg.seriesField in sample) ? cfg.seriesField : null;
+        const map = new Map();
+        for (const r of cube) {
+          const k = seriesField ? (String(r[xField]) + '||' + String(r[seriesField])) : String(r[xField]);
+          if (!map.has(k)) {
+            const init = { [xField]: r[xField] };
+            if (seriesField) init[seriesField] = r[seriesField];
+            for (const y of yFields) init[y] = 0;
+            if (cfg.secondaryYField && cfg.secondaryYField in sample) init[cfg.secondaryYField] = 0;
+            map.set(k, init);
+          }
+          const acc = map.get(k);
+          for (const y of yFields) {
+            const ck = (y in sample) ? y : y.replace(/^total_/, '');
+            acc[y] = Math.round((acc[y] + (Number(r[ck]) || 0)) * 100) / 100;
+          }
+          if (cfg.secondaryYField && cfg.secondaryYField in sample) {
+            acc[cfg.secondaryYField] = Math.round((acc[cfg.secondaryYField] + (Number(r[cfg.secondaryYField]) || 0)) * 100) / 100;
+          }
+        }
+        const arr = Array.from(map.values());
+        if (xField === 'month') arr.sort((a, b) => String(a[xField]).localeCompare(String(b[xField])));
+        else if (yFields[0]) arr.sort((a, b) => (Number(b[yFields[0]]) || 0) - (Number(a[yFields[0]]) || 0));
+        return arr;
+      }
+
+      return card.rows || [];
+    }
+
+    function buildEChartsOption(cfg, rows) {
+      const isDark = document.documentElement.getAttribute('data-theme') !== 'light';
+      const txt = isDark ? '#cbd5e1' : '#334155';
+      const gridLine = isDark ? '#1e293b' : '#e2e8f0';
+      const palette = BUNDLE.palettes[cfg.palette] || BUNDLE.palettes.powerbi;
+      const xField = cfg.xField;
+      const yField = cfg.yFields[0];
+      const labels = rows.map(r => String(r[xField] ?? ''));
+      const vals = rows.map(r => Number(r[yField] ?? 0));
+
+      if (cfg.chartType === 'gauge') {
+        const v = Number(rows[0]?.[yField] ?? 0);
+        return {
+          color: palette,
+          series: [{
+            type: 'gauge', startAngle: 200, endAngle: -20, min: 0, max: Math.max(100, cfg.targetValue ? cfg.targetValue * 1.5 : 100),
+            progress: { show: true, width: 14 }, pointer: { show: true },
+            axisLine: { lineStyle: { width: 14, color: [[1, gridLine]] } },
+            axisTick: { show: false }, splitLine: { show: false }, axisLabel: { show: false },
+            detail: { valueAnimation: true, fontSize: 22, color: isDark ? '#fff' : '#0f172a', formatter: (x) => fmtNum(x, cfg.numberFormat, cfg.currencySymbol) },
+            data: [{ value: v, name: cfg.subtitle || '' }]
+          }]
+        };
+      }
+
+      if (cfg.chartType === 'donut' || cfg.chartType === 'pie') {
+        return {
+          color: palette, tooltip: { trigger: 'item' },
+          legend: { bottom: 0, textStyle: { color: txt } },
+          series: [{
+            type: 'pie', radius: cfg.chartType === 'donut' ? ['48%', '74%'] : '72%',
+            label: { color: txt, formatter: '{b}: {d}%' },
+            data: rows.map(r => ({ name: String(r[xField]), value: Number(r[yField] ?? 0) }))
+          }]
+        };
+      }
+
+      if (cfg.chartType === 'treemap') {
+        return {
+          color: palette, tooltip: { formatter: (p) => p.name + ': ' + fmtNum(p.value, cfg.numberFormat, cfg.currencySymbol) },
+          series: [{
+            type: 'treemap', roam: false, breadcrumb: { show: false },
+            label: { show: true, formatter: '{b}' },
+            data: rows.map(r => ({ name: String(r[xField] ?? r[cfg.seriesField]), value: Number(r[yField] ?? 0) }))
+          }]
+        };
+      }
+
+      if (cfg.chartType === 'funnel') {
+        return {
+          color: palette, tooltip: { trigger: 'item' },
+          series: [{
+            type: 'funnel', left: '8%', right: '8%', top: 10, bottom: 10, sort: 'descending',
+            label: { show: true, position: 'inside', color: '#fff' },
+            data: rows.map(r => ({ name: String(r[xField]), value: Number(r[yField] ?? 0) }))
+          }]
+        };
+      }
+
+      if (cfg.chartType === 'waterfall') {
+        let running = 0;
+        const baseData = [], posData = [], negData = [];
+        for (const v of vals) {
+          if (v >= 0) { baseData.push(running); posData.push(v); negData.push('-'); }
+          else { baseData.push(running + v); posData.push('-'); negData.push(Math.abs(v)); }
+          running += v;
+        }
+        return {
+          tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
+          grid: { left: 55, right: 16, top: 20, bottom: 40 },
+          xAxis: { type: 'category', data: labels, axisLabel: { color: txt } },
+          yAxis: { type: 'value', axisLabel: { color: txt }, splitLine: { lineStyle: { color: gridLine } } },
+          series: [
+            { type: 'bar', stack: 'wf', itemStyle: { color: 'transparent' }, data: baseData },
+            { name: 'Positive', type: 'bar', stack: 'wf', itemStyle: { color: '#10b981', borderRadius: [4,4,0,0] }, data: posData },
+            { name: 'Negative', type: 'bar', stack: 'wf', itemStyle: { color: '#f43f5e', borderRadius: [4,4,0,0] }, data: negData }
+          ]
+        };
+      }
+
+      if (cfg.chartType === 'heatmap' && cfg.seriesField) {
+        const xs = [...new Set(rows.map(r => String(r[xField])))];
+        const ys = [...new Set(rows.map(r => String(r[cfg.seriesField])))];
+        const pts = rows.map(r => [xs.indexOf(String(r[xField])), ys.indexOf(String(r[cfg.seriesField])), Number(r[yField] ?? 0)]);
+        const maxV = Math.max(...pts.map(p => p[2]), 1);
+        return {
+          tooltip: { position: 'top' },
+          grid: { left: 95, right: 20, top: 16, bottom: 48 },
+          xAxis: { type: 'category', data: xs, axisLabel: { color: txt } },
+          yAxis: { type: 'category', data: ys, axisLabel: { color: txt } },
+          visualMap: { min: 0, max: maxV, calculable: true, orient: 'horizontal', left: 'center', bottom: 0, textStyle: { color: txt }, inRange: { color: ['#1e3a8a', '#0ea5e9', '#10b981', '#f59e0b'] } },
+          series: [{ type: 'heatmap', data: pts, label: { show: true, color: '#fff', formatter: (p) => fmtNum(p.value[2], 'compact', '') } }]
+        };
+      }
+
+      // Bar, Line, Area, Combo
+      const series = cfg.yFields.map((yf, idx) => ({
+        name: yf,
+        type: (cfg.chartType === 'line' || cfg.chartType === 'area') ? 'line' : 'bar',
+        smooth: cfg.smoothLine !== false,
+        areaStyle: cfg.chartType === 'area' ? { opacity: 0.25 } : undefined,
+        itemStyle: { borderRadius: cfg.chartType.startsWith('bar') ? [5,5,0,0] : 0 },
+        data: rows.map(r => Number(r[yf] ?? 0))
+      }));
+      if (cfg.chartType === 'combo' && cfg.secondaryYField) {
+        series.push({
+          name: cfg.secondaryYField, type: 'line', yAxisIndex: 1, smooth: true,
+          lineStyle: { width: 3 }, data: rows.map(r => Number(r[cfg.secondaryYField] ?? 0))
+        });
+      }
+      return {
+        color: palette,
+        tooltip: { trigger: 'axis' },
+        legend: { top: 0, textStyle: { color: txt } },
+        grid: { left: 58, right: cfg.secondaryYField ? 58 : 20, top: 36, bottom: 36 },
+        xAxis: { type: 'category', data: labels, axisLabel: { color: txt } },
+        yAxis: cfg.secondaryYField
+          ? [
+              { type: 'value', axisLabel: { color: txt }, splitLine: { lineStyle: { color: gridLine } } },
+              { type: 'value', axisLabel: { color: txt }, splitLine: { show: false } }
+            ]
+          : { type: 'value', axisLabel: { color: txt }, splitLine: { lineStyle: { color: gridLine } } },
+        series
+      };
+    }
+
+    function renderAll() {
+      CHARTS.forEach(c => c.dispose());
+      CHARTS = [];
+      const page = BUNDLE.dashboard.pages[ACTIVE_PAGE] || BUNDLE.dashboard.pages[0];
+
+      // Tabs
+      const tabsEl = document.getElementById('tabs');
+      tabsEl.innerHTML = '';
+      BUNDLE.dashboard.pages.forEach((p, idx) => {
+        const b = document.createElement('button');
+        b.className = 'tab' + (idx === ACTIVE_PAGE ? ' active' : '');
+        b.textContent = p.name;
+        b.onclick = () => { ACTIVE_PAGE = idx; renderAll(); };
+        tabsEl.appendChild(b);
+      });
+
+      // Slicers + What-If
+      const slicerEl = document.getElementById('slicer-bar');
+      slicerEl.innerHTML = '';
+      for (const sl of (page.slicers || [])) {
+        const grp = document.createElement('div');
+        grp.className = 'slicer-group';
+        const lbl = document.createElement('span');
+        lbl.className = 'slicer-label';
+        lbl.textContent = sl.label + ':';
+        grp.appendChild(lbl);
+        const opts = BUNDLE.slicerOptions[sl.column] || [];
+        if (sl.type === 'pills' && opts.length <= 8) {
+          ['ALL', ...opts].forEach(o => {
+            const pBtn = document.createElement('button');
+            pBtn.className = 'pill' + ((ACTIVE_FILTERS[sl.column] || 'ALL') === o ? ' active' : '');
+            pBtn.textContent = o === 'ALL' ? 'All' : o;
+            pBtn.onclick = () => { ACTIVE_FILTERS[sl.column] = o; renderAll(); };
+            grp.appendChild(pBtn);
+          });
+        } else {
+          const sel = document.createElement('select');
+          sel.className = 'slicer-select';
+          sel.innerHTML = '<option value="ALL">All ' + sl.label + '</option>' + opts.map(o => '<option value="' + o.replace(/"/g, '&quot;') + '"' + (ACTIVE_FILTERS[sl.column] === o ? ' selected' : '') + '>' + o + '</option>').join('');
+          sel.onchange = () => { ACTIVE_FILTERS[sl.column] = sel.value; renderAll(); };
+          grp.appendChild(sel);
+        }
+        slicerEl.appendChild(grp);
+      }
+
+      if ((page.whatIfParams || []).length > 0) {
+        const wi = page.whatIfParams[0];
+        const grp = document.createElement('div');
+        grp.className = 'slicer-group';
+        grp.innerHTML = '<span class="slicer-label">' + wi.label + ':</span><input type="range" min="' + wi.min + '" max="' + wi.max + '" step="' + wi.step + '" value="' + WHATIF_PCT + '" id="wi-range" /><strong style="font-size:12px;color:var(--accent)">' + (WHATIF_PCT > 0 ? '+' : '') + WHATIF_PCT + '%</strong>';
+        slicerEl.appendChild(grp);
+        grp.querySelector('#wi-range').oninput = (e) => { WHATIF_PCT = Number(e.target.value); renderAll(); };
+      }
+
+      if (CROSS_FILTER || Object.values(ACTIVE_FILTERS).some(v => v && v !== 'ALL') || WHATIF_PCT !== 0) {
+        const rst = document.createElement('button');
+        rst.className = 'btn';
+        rst.textContent = CROSS_FILTER ? ('Clear Cross-Filter: ' + CROSS_FILTER.col + ' = ' + CROSS_FILTER.val) : 'Reset Filters';
+        rst.onclick = () => { ACTIVE_FILTERS = {}; CROSS_FILTER = null; WHATIF_PCT = 0; renderAll(); };
+        slicerEl.appendChild(rst);
+      }
+
+      // Cards Grid
+      const gridEl = document.getElementById('grid');
+      gridEl.innerHTML = '';
+      for (const card of page.cards) {
+        const payload = BUNDLE.cardData[card.id];
+        if (!payload) continue;
+        const rows = computeRowsForCard(payload);
+        const cfg = payload.chartConfig;
+
+        const el = document.createElement('div');
+        el.className = 'card';
+        el.style.gridColumn = 'span ' + Math.min(12, Math.max(3, card.w || 6));
+
+        const head = document.createElement('div');
+        head.className = 'card-head';
+        head.innerHTML = '<div><div class="card-title">' + payload.title + '</div>' + (payload.subtitle ? '<div class="card-sub">' + payload.subtitle + '</div>' : '') + '</div>';
+        const actions = document.createElement('div');
+        actions.className = 'card-actions';
+        if (cfg.chartType !== 'kpi' && cfg.chartType !== 'table') {
+          const fBtn = document.createElement('button');
+          fBtn.className = 'icon-btn';
+          fBtn.textContent = 'Expand';
+          fBtn.onclick = () => openFocus(payload.title, cfg, rows);
+          actions.appendChild(fBtn);
+        }
+        head.appendChild(actions);
+        el.appendChild(head);
+
+        if (cfg.chartType === 'kpi') {
+          const val = rows[0]?.[cfg.yFields[0]] ?? 0;
+          const wrap = document.createElement('div');
+          wrap.className = 'kpi-wrap';
+          const delta = cfg.kpiDeltaPercent;
+          wrap.innerHTML = '<div class="kpi-value">' + fmtNum(val, cfg.numberFormat, cfg.currencySymbol) + '</div>' +
+            (delta !== undefined ? '<div class="kpi-delta ' + (delta >= 0 ? 'pos' : 'neg') + '">' + (delta >= 0 ? '▲ +' : '▼ ') + delta + '% ' + (cfg.kpiComparisonText || '') + '</div>' : '');
+          el.appendChild(wrap);
+        } else if (cfg.chartType === 'table' || cfg.chartType === 'pivot') {
+          const search = document.createElement('input');
+          search.className = 'tbl-search';
+          search.placeholder = 'Search table rows...';
+          const wrap = document.createElement('div');
+          wrap.className = 'tbl-wrap';
+          const renderTbl = (qStr) => {
+            const filtered = qStr ? rows.filter(r => Object.values(r).some(v => String(v ?? '').toLowerCase().includes(qStr.toLowerCase()))) : rows;
+            const cols = payload.columns.map(c => c.name);
+            const maxByCol = {};
+            cols.forEach(c => { maxByCol[c] = Math.max(...filtered.map(r => Math.abs(Number(r[c]) || 0)), 1); });
+            wrap.innerHTML = '<table><thead><tr>' + cols.map(c => '<th>' + c + '</th>').join('') + '</tr></thead><tbody>' +
+              filtered.slice(0, 100).map(r => '<tr>' + cols.map(c => {
+                const v = r[c];
+                const isNum = typeof v === 'number';
+                if (isNum && cfg.inCellDataBars) {
+                  const pct = Math.min(100, Math.round((Math.abs(v) / maxByCol[c]) * 100));
+                  return '<td class="data-bar-cell"><div class="data-bar-bg" style="width:' + pct + '%"></div><span style="position:relative">' + v.toLocaleString() + '</span></td>';
+                }
+                return '<td>' + (isNum ? v.toLocaleString() : String(v ?? '')) + '</td>';
+              }).join('') + '</tr>').join('') + '</tbody></table>';
+          };
+          search.oninput = () => renderTbl(search.value);
+          renderTbl('');
+          el.appendChild(search);
+          el.appendChild(wrap);
+        } else {
+          const box = document.createElement('div');
+          box.className = 'chart-box';
+          if (cfg.chartType === 'gauge') box.style.minHeight = '160px';
+          el.appendChild(box);
+          if (typeof echarts !== 'undefined') {
+            const chart = echarts.init(box);
+            chart.setOption(buildEChartsOption(cfg, rows));
+            chart.on('click', (params) => {
+              if (cfg.xField && params.name && BUNDLE.slicerOptions[cfg.xField]) {
+                if (CROSS_FILTER && CROSS_FILTER.col === cfg.xField && CROSS_FILTER.val === params.name) CROSS_FILTER = null;
+                else CROSS_FILTER = { col: cfg.xField, val: params.name };
+                renderAll();
+              }
+            });
+            CHARTS.push(chart);
+          }
+        }
+
+        if (payload.aiInsight) {
+          const note = document.createElement('div');
+          note.className = 'insight-note';
+          note.textContent = 'Insight: ' + payload.aiInsight;
+          el.appendChild(note);
+        }
+        gridEl.appendChild(el);
+      }
+    }
+
+    let FOCUS_CHART = null;
+    function openFocus(title, cfg, rows) {
+      document.getElementById('focus-title').textContent = title;
+      document.getElementById('focus-modal').style.display = 'flex';
+      if (FOCUS_CHART) FOCUS_CHART.dispose();
+      FOCUS_CHART = echarts.init(document.getElementById('focus-chart'));
+      FOCUS_CHART.setOption(buildEChartsOption(cfg, rows));
+    }
+    function closeFocus() {
+      document.getElementById('focus-modal').style.display = 'none';
+      if (FOCUS_CHART) { FOCUS_CHART.dispose(); FOCUS_CHART = null; }
+    }
+
+    function boot(bundle) {
+      BUNDLE = bundle;
+      document.getElementById('lock-screen').style.display = 'none';
+      document.getElementById('app').style.display = 'block';
+      document.getElementById('brand-logo').textContent = bundle.branding.logoText || 'WT';
+      document.getElementById('dash-title').textContent = bundle.dashboard.name;
+      document.getElementById('dash-sub').textContent = (bundle.dashboard.clientSubtitle || bundle.branding.appName) + ' • Exported ' + new Date(bundle.exportedAt).toLocaleDateString();
+      document.getElementById('row-badge').textContent = '100% Offline Interactive • ' + bundle.totalSourceRows.toLocaleString() + ' source rows';
+      document.getElementById('footer-text').textContent = bundle.branding.footerText || 'Delivered with WonderTech BI';
+
+      if (bundle.dashboard.executiveSummary) {
+        const box = document.getElementById('exec-box');
+        box.style.display = 'block';
+        box.innerHTML = '<h3>Executive Summary</h3><p>' + bundle.dashboard.executiveSummary + '</p>' +
+          ((bundle.dashboard.recommendations || []).length ? '<ul class="rec-list">' + bundle.dashboard.recommendations.map(r => '<li>• ' + r + '</li>').join('') + '</ul>' : '');
+      }
+
+      document.getElementById('theme-btn').onclick = () => {
+        const cur = document.documentElement.getAttribute('data-theme');
+        document.documentElement.setAttribute('data-theme', cur === 'light' ? 'dark' : 'light');
+        renderAll();
+      };
+      document.getElementById('csv-btn').onclick = () => {
+        const rows = getFilteredCube();
+        if (!rows.length) return;
+        const cols = Object.keys(rows[0]);
+        const csv = [cols.join(','), ...rows.map(r => cols.map(c => JSON.stringify(r[c] ?? '')).join(','))].join('\\n');
+        const blob = new Blob([csv], { type: 'text/csv' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'filtered_dashboard_data.csv';
+        a.click();
+      };
+
+      window.addEventListener('resize', () => CHARTS.forEach(c => c.resize()));
+      renderAll();
+    }
+
+    if (RAW_ENVELOPE.encrypted) {
+      document.getElementById('lock-screen').style.display = 'flex';
+      document.getElementById('unlock-btn').onclick = async () => {
+        const pw = document.getElementById('unlock-pass').value;
+        try {
+          const decoded = await decryptPayload(RAW_ENVELOPE, pw);
+          boot(decoded);
+        } catch {
+          document.getElementById('unlock-err').textContent = 'Incorrect password. Please try again.';
+        }
+      };
+    } else {
+      boot(RAW_ENVELOPE.data);
+    }
+  </script>
+</body>
+</html>`;
+
+  return { filename, html };
+}
+
+export async function generateDashboardExcelWorkbook(
+  workspaceId: string,
+  dashboardId: string
+): Promise<{ filename: string; buffer: Buffer }> {
+  const dashboard = store.data.dashboards.find((d) => d.id === dashboardId && d.workspaceId === workspaceId);
+  if (!dashboard) throw new Error('Dashboard not found');
+
+  const wb = XLSX.utils.book_new();
+  const summaryRows = [
+    { Field: 'Report Title', Value: dashboard.name },
+    { Field: 'Client', Value: dashboard.clientSubtitle || '' },
+    { Field: 'Prepared By', Value: store.data.branding.freelancerName },
+    { Field: 'Exported At', Value: new Date().toISOString() },
+    { Field: 'Executive Summary', Value: dashboard.executiveSummary || '' },
+    ...(dashboard.recommendations || []).map((rec, i) => ({ Field: `Recommendation ${i + 1}`, Value: rec }))
+  ];
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(summaryRows), 'Executive Summary');
+
+  const usedSheetNames = new Set(['Executive Summary']);
+  for (const page of dashboard.pages) {
+    for (const card of page.cards) {
+      if (card.kind !== 'question' || !card.questionId) continue;
+      const q = store.data.questions.find((x) => x.id === card.questionId);
+      if (!q) continue;
+      try {
+        const res = await runRawSql(workspaceId, q.sql, { maxRows: 50000 });
+        if (res.rows.length === 0) continue;
+        let sheetName = q.name.replace(/[\\/?*[\]:]/g, '').slice(0, 28) || 'Data';
+        let idx = 2;
+        while (usedSheetNames.has(sheetName)) {
+          sheetName = `${sheetName.slice(0, 24)}_${idx++}`;
+        }
+        usedSheetNames.add(sheetName);
+        XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(res.rows), sheetName);
+      } catch {
+        // skip
+      }
+    }
+  }
+
+  const buffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+  const filename = `${dashboard.name.replace(/[^a-zA-Z0-9_-]+/g, '_')}_DataPack.xlsx`;
+  return { filename, buffer };
+}
+
+export async function exportWorkspaceProjectBundle(workspaceId: string): Promise<{ filename: string; bundle: Record<string, unknown> }> {
+  const ws = store.data.workspaces.find((w) => w.id === workspaceId);
+  if (!ws) throw new Error('Workspace not found');
+  const schemas = await getAllTableSchemas(workspaceId);
+  const tableData: Record<string, Record<string, unknown>[]> = {};
+
+  for (const t of schemas) {
+    // Export up to 25,000 rows per table in portable JSON archive
+    const res = await runRawSql(workspaceId, `SELECT * FROM ${quoteIdent(t.name)} LIMIT 25000`, { maxRows: 25000 });
+    tableData[t.name] = res.rows;
+  }
+
+  const bundle = {
+    format: 'wondertech-bi-project-v1',
+    exportedAt: new Date().toISOString(),
+    workspace: ws,
+    relationships: store.data.relationships.filter((r) => r.workspaceId === workspaceId),
+    measures: store.data.measures.filter((m) => m.workspaceId === workspaceId),
+    nodePositions: store.data.nodePositions[workspaceId] || [],
+    questions: store.data.questions.filter((q) => q.workspaceId === workspaceId),
+    dashboards: store.data.dashboards.filter((d) => d.workspaceId === workspaceId),
+    tableData
+  };
+
+  const filename = `${ws.name.replace(/[^a-zA-Z0-9_-]+/g, '_')}.wtbi.json`;
+  return { filename, bundle };
+}
+
+export async function importWorkspaceProjectBundle(rawBundle: Record<string, unknown>): Promise<{ workspaceId: string }> {
+  const wsRaw = rawBundle.workspace as Record<string, unknown> | undefined;
+  if (!wsRaw) throw new Error('Invalid .wtbi.json project archive');
+
+  const newWsId = newId('ws');
+  const now = new Date().toISOString();
+  store.data.workspaces.unshift({
+    id: newWsId,
+    name: `${String(wsRaw.name || 'Imported Project')} (Imported)`,
+    clientName: String(wsRaw.clientName || 'Client'),
+    description: String(wsRaw.description || ''),
+    industry: wsRaw.industry ? String(wsRaw.industry) : undefined,
+    brandColor: wsRaw.brandColor ? String(wsRaw.brandColor) : '#2563EB',
+    createdAt: now,
+    updatedAt: now
+  });
+
+  // Restore DuckDB tables
+  const tableData = (rawBundle.tableData || {}) as Record<string, Record<string, unknown>[]>;
+  const uploadsDir = getUploadsDir();
+
+  for (const [tableName, rows] of Object.entries(tableData)) {
+    if (!Array.isArray(rows) || rows.length === 0) continue;
+    const tmp = path.join(uploadsDir, `${newId('imp')}.json`);
+    fs.writeFileSync(tmp, JSON.stringify(rows), 'utf-8');
+    const ep = tmp.replace(/\\/g, '/').replace(/'/g, "''");
+    await executeStatement(newWsId, `CREATE OR REPLACE TABLE ${quoteIdent(tableName)} AS SELECT * FROM read_json_auto('${ep}')`);
+    try {
+      fs.unlinkSync(tmp);
+    } catch {
+      // ignore
+    }
+  }
+
+  // Remap question IDs & restore metadata
+  const qIdMap = new Map<string, string>();
+  const questions = (rawBundle.questions || []) as SavedQuestion[];
+  for (const q of questions) {
+    const mappedId = newId('q');
+    qIdMap.set(q.id, mappedId);
+    store.data.questions.unshift({ ...q, id: mappedId, workspaceId: newWsId, createdAt: now, updatedAt: now });
+  }
+
+  const dashboards = (rawBundle.dashboards || []) as Dashboard[];
+  for (const d of dashboards) {
+    store.data.dashboards.unshift({
+      ...d,
+      id: newId('dash'),
+      workspaceId: newWsId,
+      pages: d.pages.map((p) => ({
+        ...p,
+        cards: p.cards.map((c) => ({ ...c, questionId: c.questionId ? qIdMap.get(c.questionId) || c.questionId : undefined }))
+      })),
+      createdAt: now,
+      updatedAt: now
+    });
+  }
+
+  const rels = (rawBundle.relationships || []) as typeof store.data.relationships;
+  for (const r of rels) {
+    store.data.relationships.push({ ...r, id: newId('rel'), workspaceId: newWsId });
+  }
+  const measures = (rawBundle.measures || []) as typeof store.data.measures;
+  for (const m of measures) {
+    store.data.measures.push({ ...m, id: newId('m'), workspaceId: newWsId });
+  }
+
+  store.save();
+  return { workspaceId: newWsId };
+}
