@@ -1661,7 +1661,31 @@ function detectPureChartSwitch(q: string): ChartType | null {
   if (/^(switch to |make it a |show as |as a )?heatmap$/.test(clean)) return 'heatmap';
   if (/^(switch to |make it a |show as |as a )?(table|grid|matrix)$/.test(clean)) return 'table';
   if (/^(switch to |make it a |show as |as a )?(kpi|number)( card)?$/.test(clean)) return 'kpi';
+  if (/^(switch to |make it a |show as |as a |turn into )?(filled |bubble |geo )?map( chart)?$/.test(clean)) return 'map';
+  if (/^(switch to |make it a |show as |as a )?(cards?|podium)( view)?$/.test(clean)) return 'cards';
   return null;
+}
+
+/** Detect an explicit chart type requested anywhere inside a natural-language question (e.g. "in a map chart", "as a bubble map"). */
+function detectExplicitChartRequest(q: string): { chartType?: ChartType; mapStyle?: 'filled' | 'bubble' } {
+  const s = q.toLowerCase();
+  if (/\bbubble\s+map\b/.test(s)) return { chartType: 'map', mapStyle: 'bubble' };
+  if (/\b(in|as|on|using|with)\s+(a\s+)?(filled\s+|geo\s+|choropleth\s+)?map(\s+chart)?\b|\bmap\s+chart\b/.test(s)) {
+    return { chartType: 'map', mapStyle: 'filled' };
+  }
+  if (/\b(as|in)\s+(a\s+)?(donut|doughnut)(\s+chart)?\b/.test(s)) return { chartType: 'donut' };
+  if (/\b(as|in)\s+(a\s+)?pie(\s+chart)?\b/.test(s)) return { chartType: 'pie' };
+  if (/\b(as|in)\s+(a\s+)?waterfall(\s+chart|\s+bridge)?\b/.test(s)) return { chartType: 'waterfall' };
+  if (/\b(as|in)\s+(a\s+)?treemap\b/.test(s)) return { chartType: 'treemap' };
+  if (/\b(as|in)\s+(a\s+)?funnel(\s+chart)?\b/.test(s)) return { chartType: 'funnel' };
+  if (/\b(as|in)\s+(a\s+)?heatmap\b/.test(s)) return { chartType: 'heatmap' };
+  if (/\b(as|in)\s+(a\s+)?horizontal\s+bar(\s+chart)?\b/.test(s)) return { chartType: 'bar_horizontal' };
+  if (/\b(as|in)\s+(a\s+)?stacked\s+bar(\s+chart)?\b/.test(s)) return { chartType: 'bar_stacked' };
+  if (/\b(as|in)\s+(a\s+)?bar(\s+chart)?\b/.test(s)) return { chartType: 'bar' };
+  if (/\b(as|in)\s+(a\s+)?line(\s+chart)?\b/.test(s)) return { chartType: 'line' };
+  if (/\b(as|in)\s+(a\s+)?area(\s+chart)?\b/.test(s)) return { chartType: 'area' };
+  if (/\b(as|in)\s+(a\s+)?scatter(\s+plot|\s+chart)?\b/.test(s)) return { chartType: 'scatter' };
+  return {};
 }
 
 function findExistingSavedMatch(workspaceId: string, question: string): { id: string; name: string; type: 'question' | 'dashboard'; sql?: string; chartConfig?: ChartConfig } | undefined {
@@ -1792,8 +1816,11 @@ export async function askAnythingAI(req: AskAIRequest, userEmail?: string): Prom
 
       const systemPrompt = `You are WonderBot, WonderTech BI's Senior Data Analyst AI powered by DuckDB.
 Write an accurate, read-only DuckDB SQL query to answer the user's question using ONLY the tables, columns, verified relationships, and glossary definitions in the provided schema.
+Visual types & Map packs:
+${mapPackPrompt()}
 IMPORTANT:
 - Always respect the Conversation Memory and Active Canvas Visual when the user asks a follow-up (e.g. "Show breakdown by alliance", "Show top 10 only", "Filter to X", "Compare by state"). Keep the same metric/subject from the previous turn unless the user asks for a new metric.
+- If the user asks for a map ("in a map chart", "bubble map", "on a map"), set "chartType": "map", include a region column matching one of the installed map packs (e.g. state or country), set "geoMap" to the pack id, set "mapStyle": "bubble" if they asked for a bubble map, and set "colorField" + "categoryColors" when colouring by a category.
 - If the user pastes a multi-KPI dashboard brief, write the BEST primary overview breakdown query (e.g., breakdown by main alliance/category/group with total & percentage share) so the main canvas immediately renders an executive chart.
 - If the user asks about a topic/dataset that DOES NOT EXIST in the current workspace's tables, set "datasetMismatch": true, set "mismatchMessage" to a clear helpful note listing the tables currently in this workspace and telling the user to upload the matching CSV/Excel via "+ New -> Upload CSV / Excel Files" (or switch workspaces at the top left), and set "sql" to a valid preview query on an existing table: SELECT * FROM "${schemas[0].name.replace(/"/g, '""')}" LIMIT 25.
 - CRITICAL: Respond with ONLY a single valid JSON object (no prose before or after, no markdown commentary).
@@ -1803,7 +1830,12 @@ IMPORTANT:
   "mismatchMessage": "",
   "title": "Concise chart title",
   "sql": "SELECT ...",
-  "chartType": "kpi|gauge|bar|bar_horizontal|bar_stacked|line|area|combo|waterfall|donut|treemap|funnel|scatter|heatmap|table|map|cards",
+  "chartType": "kpi|multi_kpi|cards|map|gauge|bar|bar_horizontal|bar_stacked|line|area|combo|waterfall|donut|pie|treemap|funnel|scatter|heatmap|table|pivot",
+  "geoMap": "",
+  "mapStyle": "filled|bubble",
+  "colorField": "",
+  "categoryColors": {},
+  "cardStyle": "strip|record",
   "followUps": ["Follow-up 1", "Follow-up 2", "Switch to a pie chart"]
 }`;
 
@@ -1825,6 +1857,11 @@ IMPORTANT:
         title?: string;
         sql?: string;
         chartType?: ChartType;
+        geoMap?: string;
+        mapStyle?: 'filled' | 'bubble';
+        colorField?: string;
+        categoryColors?: Record<string, string>;
+        cardStyle?: 'strip' | 'record';
         followUps?: string[];
       };
 
@@ -1853,7 +1890,8 @@ IMPORTANT:
       if (parsed.thinking) thinkingSteps.push(parsed.thinking);
       if (!parsed.sql) throw new Error('AI did not return a SQL query');
       sql = parsed.sql;
-      preferredChart = parsed.datasetMismatch ? 'table' : parsed.chartType;
+      const explicitReq = detectExplicitChartRequest(req.question);
+      preferredChart = parsed.datasetMismatch ? 'table' : explicitReq.chartType || parsed.chartType;
       if (parsed.title) title = parsed.title;
 
       // Execute with up to 2 automatic DuckDB error self-repairs
@@ -1883,7 +1921,15 @@ IMPORTANT:
 
       if (!result) throw new Error('Query failed after repair attempts');
       thinkingSteps.push(`Verified query in DuckDB (${result.rowCount} rows in ${result.executionMs}ms).`);
-      const chartConfig = inferBestChartConfig(title, result.columns, result.rows, preferredChart);
+      const baseCfg = inferBestChartConfig(title, result.columns, result.rows, preferredChart);
+      const chartConfig: ChartConfig = {
+        ...baseCfg,
+        ...(parsed.geoMap ? { geoMap: parsed.geoMap } : {}),
+        ...(explicitReq.mapStyle || parsed.mapStyle ? { mapStyle: explicitReq.mapStyle || parsed.mapStyle } : {}),
+        ...(parsed.colorField ? { colorField: parsed.colorField } : {}),
+        ...(parsed.categoryColors && Object.keys(parsed.categoryColors).length > 0 ? { categoryColors: parsed.categoryColors } : {}),
+        ...(parsed.cardStyle ? { cardStyle: parsed.cardStyle } : {})
+      };
       providerUsed = providerLabel(aiCfg);
       if (/fallback/.test(providerUsed)) thinkingSteps.push(`Answered by the fallback AI provider: ${providerUsed}.`);
 
