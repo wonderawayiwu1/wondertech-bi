@@ -28,6 +28,7 @@ import type {
 import { AI_PROVIDER_PRESETS, type AIProviderId } from '@wondertech/shared';
 import { normalizeAISettings, publicAISettings } from './aiProviders.js';
 import { sanitizeWebSearchSettings, runLiveWebSearch } from './webSearch.js';
+import { runDaxQuery } from './daxEngine.js';
 import { store, newId, getUploadsDir } from './store.js';
 import { signUserToken, verifyPassword, hashPassword, sanitizeUser, requireAuth, requireRole } from './auth.js';
 import {
@@ -617,6 +618,17 @@ app.post('/api/v1/workspaces/:workspaceId/query/sql', { preHandler: requireAuth 
     return runDashboardFilteredSql(workspaceId, sql, filters);
   }
   return runRawSql(workspaceId, sql);
+});
+
+app.post('/api/v1/workspaces/:workspaceId/query/dax', { preHandler: requireAuth }, async (request, reply) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const { dax } = (request.body as { dax?: string }) || {};
+  if (!dax?.trim()) return reply.code(400).send({ error: 'DAX query or measure expression is required.' });
+  try {
+    return await runDaxQuery(workspaceId, dax);
+  } catch (err) {
+    return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
+  }
 });
 
 app.post('/api/v1/workspaces/:workspaceId/explain-change', { preHandler: requireAuth }, async (request) => {
