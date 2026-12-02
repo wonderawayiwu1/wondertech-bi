@@ -1593,22 +1593,30 @@ const MapVisual: React.FC<{
         ? config.colorField
         : textCols.find((c) => c.name !== regionCol && new Set(rows.map((r) => String(r[c.name]))).size <= 8)?.name;
 
-    // Map data values onto the pack's region names
+    // Map data values onto the pack's region names (and track row count per region when multiple sub-rows share a region)
     const geoByNorm = new Map(pack.regions.map((r) => [normRegion(r), r]));
     const dataByGeo = new Map<string, Record<string, unknown>>();
+    const countByGeo = new Map<string, number>();
     for (const r of rows) {
       const g = geoByNorm.get(normRegion(String(r[regionCol] ?? '')));
-      if (g) dataByGeo.set(g, r);
+      if (g) {
+        dataByGeo.set(g, r);
+        countByGeo.set(g, (countByGeo.get(g) || 0) + 1);
+      }
     }
     const cats = catCol ? [...new Set(rows.map((r) => String(r[catCol] ?? '')))] : [];
     const colorOf = (cat: string) => config.categoryColors?.[cat] || palette[cats.indexOf(cat) % palette.length];
     const txt = darkMode ? '#cbd5e1' : '#475569';
     const empty = darkMode ? '#1e293b' : '#e2e8f0';
 
+    // When a map query returns only text columns (no numeric measure), automatically shade regions by record count!
+    const useCountMetric = !catCol && !valueCol;
     const data = [...dataByGeo.entries()].map(([name, r]) => ({
       name,
-      value: valueCol ? toNum(r[valueCol]) : 0,
-      ...(catCol ? { itemStyle: { areaColor: colorOf(String(r[catCol] ?? '')) } } : {})
+      value: valueCol ? toNum(r[valueCol]) : countByGeo.get(name) || 1,
+      ...(catCol
+        ? { itemStyle: { areaColor: colorOf(String(r[catCol] ?? '')) } }
+        : {})
     }));
     const maxVal = Math.max(1, ...data.map((d) => d.value));
 
@@ -1639,10 +1647,12 @@ const MapVisual: React.FC<{
       formatter: (p: { name: string }) => {
         const r = dataByGeo.get(p.name);
         if (!r) return `<strong>${p.name}</strong><br/>No data`;
+        const cnt = countByGeo.get(p.name) || 1;
         const lines = Object.entries(r)
           .filter(([k]) => k !== regionCol)
           .map(([k, v]) => `${labelOf(k)}: <strong>${fmtCell(k, v, config)}</strong>`);
-        return `<strong>${String(r[regionCol] ?? p.name)}</strong><br/>${lines.join('<br/>')}`;
+        const countLine = cnt > 1 ? `Records in region: <strong>${cnt}</strong><br/>` : '';
+        return `<strong>${String(r[regionCol] ?? p.name)}</strong><br/>${countLine}${lines.join('<br/>')}`;
       }
     };
 
@@ -1653,7 +1663,7 @@ const MapVisual: React.FC<{
           if (!b) return null;
           const cx = (b[0] + b[2]) / 2;
           const cy = (b[1] + b[3]) / 2;
-          const val = valueCol ? toNum(r[valueCol]) : 1;
+          const val = valueCol ? toNum(r[valueCol]) : countByGeo.get(name) || 1;
           const cColor = catCol ? colorOf(String(r[catCol] ?? '')) : palette[0] || '#509EE3';
           return {
             name,
@@ -1689,7 +1699,7 @@ const MapVisual: React.FC<{
       chart.setOption({
         tooltip: tooltipCfg,
         visualMap:
-          !catCol && valueCol
+          !catCol && (valueCol || useCountMetric)
             ? {
                 min: 0,
                 max: maxVal,
