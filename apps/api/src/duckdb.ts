@@ -448,17 +448,108 @@ export async function generateCleaningSuggestions(workspaceId: string): Promise<
           approved: true
         });
       }
-      if (col.nullPercent > 5 && col.nullPercent < 95 && col.semanticType === 'categorical' && /VARCHAR/i.test(col.type)) {
+      if (col.nullPercent === 100 && table.rowCount > 0) {
         suggestions.push({
           id: newId('clean'),
           tableName: table.name,
           columnName: col.name,
-          issue: `${col.nullPercent}% empty values in "${col.name}"`,
-          severity: 'low',
-          actionDescription: `Label empty "${col.name}" values as 'Unknown'`,
-          sql: `CREATE OR REPLACE TABLE ${qt} AS SELECT * REPLACE (COALESCE(${qc}, 'Unknown') AS ${qc}) FROM ${qt}`,
+          issue: `Column "${col.name}" is 100% empty (all NULL)`,
+          severity: 'medium',
+          actionDescription: `Drop completely empty column "${col.name}"`,
+          sql: `ALTER TABLE ${qt} DROP COLUMN ${qc}`,
           approved: false
         });
+        continue;
+      }
+
+      // Detect messy column names (spaces, punctuation, uppercase) -> suggest clean snake_case rename
+      const cleanName = col.name
+        .trim()
+        .replace(/[^a-zA-Z0-9]+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .toLowerCase();
+      if (cleanName && cleanName !== col.name && !table.columns.some((other) => other.name === cleanName)) {
+        suggestions.push({
+          id: newId('clean'),
+          tableName: table.name,
+          columnName: col.name,
+          issue: `Column "${col.name}" has spaces/symbols/uppercase`,
+          severity: 'low',
+          actionDescription: `Rename "${col.name}" to clean snake_case "${cleanName}"`,
+          sql: `ALTER TABLE ${qt} RENAME COLUMN ${qc} TO ${quoteIdent(cleanName)}`,
+          approved: false
+        });
+      }
+
+      // Detect date strings stored as VARCHAR
+      if (/VARCHAR/i.test(col.type) && col.sampleValues.length > 0) {
+        const dateLike = col.sampleValues.filter((v) =>
+          typeof v === 'string' && /^(\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{1,2}[-/]\d{1,2}[-/]\d{4})([ T]\d{2}:\d{2}(:\d{2})?)?$/.test(v.trim())
+        );
+        if (dateLike.length >= Math.max(1, Math.ceil(col.sampleValues.length * 0.6))) {
+          suggestions.push({
+            id: newId('clean'),
+            tableName: table.name,
+            columnName: col.name,
+            issue: `"${col.name}" stores dates as text (VARCHAR)`,
+            severity: 'medium',
+            actionDescription: `Convert "${col.name}" to proper DATE type`,
+            sql: `CREATE OR REPLACE TABLE ${qt} AS SELECT * REPLACE (TRY_CAST(${qc} AS DATE) AS ${qc}) FROM ${qt}`,
+            approved: true
+          });
+        }
+      }
+
+      // Detect placeholder missing strings ('', 'N/A', 'NA', 'null', '-', 'None') in VARCHAR columns
+      if (/VARCHAR/i.test(col.type) && table.rowCount > 0 && table.rowCount <= 1_000_000) {
+        try {
+          const phRes = await runRawSql(
+            workspaceId,
+            `SELECT COUNT(*) AS cnt FROM ${qt} WHERE LOWER(TRIM(COALESCE(CAST(${qc} AS VARCHAR), ''))) IN ('', 'n/a', 'na', 'null', 'none', '-', '--') AND ${qc} IS NOT NULL`
+          );
+          const phCnt = Number(phRes.rows[0]?.cnt ?? 0);
+          if (phCnt > 0) {
+            suggestions.push({
+              id: newId('clean'),
+              tableName: table.name,
+              columnName: col.name,
+              issue: `${phCnt.toLocaleString()} placeholder/blank strings ('', 'N/A', 'null', '-') in "${col.name}"`,
+              severity: phCnt / table.rowCount > 0.05 ? 'high' : 'medium',
+              actionDescription: `Standardize blank/placeholder values in "${col.name}" to 'Unknown'`,
+              sql: `CREATE OR REPLACE TABLE ${qt} AS SELECT * REPLACE (CASE WHEN LOWER(TRIM(COALESCE(CAST(${qc} AS VARCHAR), ''))) IN ('', 'n/a', 'na', 'null', 'none', '-', '--') THEN 'Unknown' ELSE ${qc} END AS ${qc}) FROM ${qt}`,
+              approved: true
+            });
+          }
+        } catch {
+          // ignore
+        }
+      }
+
+      // Detect any NULL values (> 0% and < 100%)
+      if (col.nullPercent > 0 && col.nullPercent < 100) {
+        if (/VARCHAR/i.test(col.type)) {
+          suggestions.push({
+            id: newId('clean'),
+            tableName: table.name,
+            columnName: col.name,
+            issue: `${col.nullPercent}% missing (NULL) values in "${col.name}"`,
+            severity: col.nullPercent > 15 ? 'high' : 'low',
+            actionDescription: `Fill NULL values in "${col.name}" with 'Unknown'`,
+            sql: `CREATE OR REPLACE TABLE ${qt} AS SELECT * REPLACE (COALESCE(${qc}, 'Unknown') AS ${qc}) FROM ${qt}`,
+            approved: false
+          });
+        } else if (col.isMeasure) {
+          suggestions.push({
+            id: newId('clean'),
+            tableName: table.name,
+            columnName: col.name,
+            issue: `${col.nullPercent}% missing (NULL) numeric values in "${col.name}"`,
+            severity: col.nullPercent > 15 ? 'medium' : 'low',
+            actionDescription: `Fill NULL numeric values in "${col.name}" with 0`,
+            sql: `CREATE OR REPLACE TABLE ${qt} AS SELECT * REPLACE (COALESCE(${qc}, 0) AS ${qc}) FROM ${qt}`,
+            approved: false
+          });
+        }
       }
     }
   }

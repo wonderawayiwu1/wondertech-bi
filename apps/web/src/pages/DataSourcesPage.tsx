@@ -47,6 +47,9 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
   // Power Query Merge / Calculated Column
   const [calcCol, setCalcCol] = useState({ newColumn: 'profit_margin_pct', expression: 'ROUND(100.0 * profit / NULLIF(revenue, 0), 2)' });
   const [mergeCfg, setMergeCfg] = useState({ leftTable: '', rightTable: '', leftKey: '', rightKey: '', joinType: 'LEFT' as 'LEFT' | 'INNER' | 'FULL', outputTable: 'joined_master' });
+  const [appendTables, setAppendTables] = useState<string[]>([]);
+  const [appendOutputName, setAppendOutputName] = useState('appended_master');
+  const [customPrepSql, setCustomPrepSql] = useState('');
   const [benchRows, setBenchRows] = useState(1000000);
   const [benchBusy, setBenchBusy] = useState(false);
 
@@ -294,34 +297,58 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
         <div className="grid md:grid-cols-2 gap-4">
           {/* 1-Click Auto-Clean Audit */}
           <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-5">
-            <div className="flex items-center justify-between mb-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
               <h3 className="text-sm font-bold flex items-center gap-2">
-                <Wand2 className="w-4 h-4 text-cyan-400" /> 1-Click Data Quality Audit ({suggestions.length})
+                <Wand2 className="w-4 h-4 text-cyan-400" /> Deep Auto Data Quality Audit ({suggestions.length})
               </h3>
-              {suggestions.length > 0 && (
+              <div className="flex items-center gap-1.5">
                 <button
-                  onClick={runAutoCleanAll}
-                  className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold cursor-pointer"
+                  type="button"
+                  onClick={() => loadAll().then(() => setStatusMsg('Re-scanned all tables for data quality issues.'))}
+                  className="px-2.5 py-1 rounded-lg border border-[#D8E0EA] dark:border-slate-700 hover:border-[#509EE3] text-xs font-semibold cursor-pointer"
                 >
-                  Auto-Clean All
+                  Re-Scan
                 </button>
-              )}
+                {suggestions.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={runAutoCleanAll}
+                    className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    Auto-Clean All ({suggestions.length})
+                  </button>
+                )}
+              </div>
             </div>
             {suggestions.length === 0 ? (
-              <div className="text-xs text-emerald-400 flex items-center gap-2 py-4">
-                <CheckCircle2 className="w-4 h-4" /> All workspace tables look clean! Zero currency/whitespace/duplicate issues detected.
+              <div className="text-xs text-emerald-500 flex items-center gap-2 py-4">
+                <CheckCircle2 className="w-4 h-4" /> All workspace tables passed deep audit (duplicates, NULLs, placeholders, whitespace, currency, dates, messy headers).
               </div>
             ) : (
-              <div className="space-y-2 max-h-56 overflow-auto">
+              <div className="space-y-2 max-h-72 overflow-auto">
                 {suggestions.map((s) => (
                   <div key={s.id} className="p-2.5 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
-                    <div>
-                      <div className="text-xs font-semibold">{s.tableName}: {s.issue}</div>
-                      <div className="text-[11px] text-slate-400">{s.actionDescription}</div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold flex items-center gap-1.5 flex-wrap">
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold uppercase ${
+                            s.severity === 'high'
+                              ? 'bg-rose-500/15 text-rose-500'
+                              : s.severity === 'medium'
+                                ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                                : 'bg-sky-500/15 text-sky-600 dark:text-sky-400'
+                          }`}
+                        >
+                          {s.severity}
+                        </span>
+                        <span>{s.tableName}: {s.issue}</span>
+                      </div>
+                      <div className="text-[11px] text-slate-400 mt-0.5">{s.actionDescription}</div>
                     </div>
                     <button
+                      type="button"
                       onClick={() => applyPrep({ type: 'custom_sql', sql: s.sql }, s.actionDescription)}
-                      className="px-2.5 py-1 rounded-lg bg-blue-600 text-white text-xs font-semibold shrink-0 cursor-pointer"
+                      className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shrink-0 cursor-pointer"
                     >
                       Fix
                     </button>
@@ -329,12 +356,65 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
                 ))}
               </div>
             )}
+
+            {/* Append / Union Multiple Tables */}
+            <div className="mt-4 pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2">
+              <h4 className="text-xs font-extrabold uppercase text-slate-400">Append / Union Tables (UNION ALL BY NAME)</h4>
+              <div className="flex flex-wrap gap-1.5">
+                {tables.map((t) => {
+                  const checked = appendTables.includes(t.name);
+                  return (
+                    <label
+                      key={t.name}
+                      className={`px-2 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer inline-flex items-center gap-1.5 ${
+                        checked
+                          ? 'bg-[#EEF6FC] dark:bg-sky-500/15 border-[#509EE3] text-[#2C6FA8] dark:text-sky-300'
+                          : 'border-slate-200 dark:border-slate-700 text-slate-500'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(e) =>
+                          setAppendTables((prev) =>
+                            e.target.checked ? [...prev, t.name] : prev.filter((x) => x !== t.name)
+                          )
+                        }
+                        className="accent-[#509EE3]"
+                      />
+                      {t.name}
+                    </label>
+                  );
+                })}
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  value={appendOutputName}
+                  onChange={(e) => setAppendOutputName(e.target.value)}
+                  placeholder="Output table name"
+                  className="flex-1 px-2.5 py-1.5 rounded-lg text-xs bg-slate-100 dark:bg-slate-950 border border-slate-300 dark:border-slate-700"
+                />
+                <button
+                  type="button"
+                  disabled={appendTables.length < 2 || !appendOutputName.trim()}
+                  onClick={() =>
+                    applyPrep(
+                      { type: 'append_tables', tables: appendTables, outputTable: appendOutputName.trim() },
+                      `Append ${appendTables.length} tables into ${appendOutputName}`
+                    )
+                  }
+                  className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold disabled:opacity-40 cursor-pointer"
+                >
+                  Append Tables
+                </button>
+              </div>
+            </div>
           </div>
 
-          {/* Calculated Column & Merge Tables */}
+          {/* Calculated Column, Merge Tables & Custom SQL Transform */}
           <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-5 space-y-4">
             <div>
-              <h3 className="text-sm font-bold mb-2">Add Calculated Column to "{selectedTable}"</h3>
+              <h3 className="text-sm font-bold mb-2">Add Calculated Column to &quot;{selectedTable}&quot;</h3>
               <div className="grid grid-cols-3 gap-2">
                 <input
                   value={calcCol.newColumn}
@@ -350,6 +430,7 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
                 />
               </div>
               <button
+                type="button"
                 disabled={!selectedTable}
                 onClick={() => applyPrep({ type: 'calculated_column', table: selectedTable, ...calcCol }, `Add column ${calcCol.newColumn}`)}
                 className="mt-2 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer"
@@ -406,11 +487,31 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
                 />
               </div>
               <button
+                type="button"
                 disabled={!mergeCfg.leftTable || !mergeCfg.rightTable || !mergeCfg.leftKey || !mergeCfg.rightKey}
                 onClick={() => applyPrep({ type: 'merge_tables', ...mergeCfg }, `Merge into ${mergeCfg.outputTable}`)}
                 className="mt-2 px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white text-xs font-semibold disabled:opacity-40 cursor-pointer"
               >
                 Materialize Merged Table
+              </button>
+            </div>
+
+            <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
+              <h3 className="text-sm font-bold">Custom SQL Transform</h3>
+              <textarea
+                rows={2}
+                value={customPrepSql}
+                onChange={(e) => setCustomPrepSql(e.target.value)}
+                placeholder={`e.g. CREATE OR REPLACE TABLE "${selectedTable || 'my_table'}" AS SELECT DISTINCT * FROM "${selectedTable || 'my_table'}"`}
+                className="w-full px-2.5 py-1.5 rounded-lg text-xs font-mono bg-slate-100 dark:bg-slate-950 border border-slate-300 dark:border-slate-700"
+              />
+              <button
+                type="button"
+                disabled={!customPrepSql.trim()}
+                onClick={() => applyPrep({ type: 'custom_sql', sql: customPrepSql.trim() }, 'Custom SQL Transform')}
+                className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold disabled:opacity-40 cursor-pointer"
+              >
+                Run Custom SQL Transform
               </button>
             </div>
           </div>
@@ -638,22 +739,60 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
                           </td>
                           <td className="py-2 space-x-1 whitespace-nowrap">
                             <button
+                              type="button"
+                              onClick={() => {
+                                const newName = prompt(`Rename column "${c.name}" to:`, c.name);
+                                if (newName && newName.trim() && newName.trim() !== c.name) {
+                                  applyPrep({ type: 'rename_column', table: activeSchema.name, column: c.name, newName: newName.trim() }, `Rename ${c.name} → ${newName.trim()}`);
+                                }
+                              }}
+                              className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 hover:bg-[#509EE3] hover:text-white text-[10px] cursor-pointer"
+                            >
+                              Rename
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const fillValue = prompt(`Replace NULLs in "${c.name}" with:`, c.isMeasure ? '0' : 'Unknown');
+                                if (fillValue !== null) {
+                                  applyPrep({ type: 'fill_null', table: activeSchema.name, column: c.name, fillValue }, `Fill NULLs in ${c.name}`);
+                                }
+                              }}
+                              className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 hover:bg-[#509EE3] hover:text-white text-[10px] cursor-pointer"
+                            >
+                              Fill NULL
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => applyPrep({ type: 'cast_numeric', table: activeSchema.name, column: c.name }, `Cast ${c.name} to number`)}
                               className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 hover:bg-[#509EE3] hover:text-white text-[10px] cursor-pointer"
                             >
                               → Num
                             </button>
                             <button
+                              type="button"
                               onClick={() => applyPrep({ type: 'cast_date', table: activeSchema.name, column: c.name }, `Cast ${c.name} to date`)}
                               className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 hover:bg-[#509EE3] hover:text-white text-[10px] cursor-pointer"
                             >
                               → Date
                             </button>
                             <button
+                              type="button"
                               onClick={() => applyPrep({ type: 'trim', table: activeSchema.name, column: c.name }, `Trim ${c.name}`)}
                               className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 hover:bg-[#509EE3] hover:text-white text-[10px] cursor-pointer"
                             >
                               Trim
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (confirm(`Drop column "${c.name}" from "${activeSchema.name}"?`)) {
+                                  applyPrep({ type: 'drop_column', table: activeSchema.name, column: c.name }, `Drop ${c.name}`);
+                                }
+                              }}
+                              className="px-1.5 py-0.5 rounded bg-rose-50 dark:bg-rose-500/15 text-rose-600 dark:text-rose-400 hover:bg-rose-500 hover:text-white text-[10px] cursor-pointer"
+                            >
+                              Drop
                             </button>
                           </td>
                         </tr>

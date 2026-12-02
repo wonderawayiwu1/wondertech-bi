@@ -1746,6 +1746,129 @@ export async function askAnythingAI(req: AskAIRequest, userEmail?: string): Prom
   const glossary = store.data.glossary.filter((g) => g.workspaceId === req.workspaceId);
   const aiCfg = store.data.aiSettings;
 
+  // 0. Chat-driven Automatic Data Quality Audit & 1-Click Auto-Cleaning
+  const qLower = req.question.trim().toLowerCase();
+  const wantsAutoFix =
+    /\b(fix all|auto[\s-]?clean|clean (my |all |the )?data|remove duplicates|clean duplicates|trim whitespace|fill (all )?nulls?)\b/i.test(qLower) &&
+    qLower.length < 160;
+  const wantsAudit =
+    !wantsAutoFix &&
+    /\b(audit|data quality|check (my |the )?data|data health|find duplicates|check (for )?(duplicates|missing|nulls?|errors|dirty|cleaning))\b/i.test(qLower) &&
+    qLower.length < 180;
+
+  if (wantsAudit || wantsAutoFix) {
+    const suggestions = await generateCleaningSuggestions(req.workspaceId);
+    if (wantsAutoFix) {
+      const appliedRows: Record<string, unknown>[] = [];
+      for (const s of suggestions) {
+        try {
+          await executeStatement(req.workspaceId, s.sql);
+          appliedRows.push({ table: s.tableName, column: s.columnName || '—', severity: s.severity, action: s.actionDescription, status: 'Fixed' });
+        } catch (err) {
+          appliedRows.push({
+            table: s.tableName,
+            column: s.columnName || '—',
+            severity: s.severity,
+            action: s.actionDescription,
+            status: `Skipped (${err instanceof Error ? err.message.slice(0, 60) : 'error'})`
+          });
+        }
+      }
+      const cols = [
+        { name: 'table', type: 'VARCHAR' },
+        { name: 'column', type: 'VARCHAR' },
+        { name: 'severity', type: 'VARCHAR' },
+        { name: 'action', type: 'VARCHAR' },
+        { name: 'status', type: 'VARCHAR' }
+      ];
+      return {
+        answer:
+          appliedRows.length === 0
+            ? `All **${schemas.length} table(s)** are already clean — zero duplicates, missing placeholders, whitespace, currency strings, or date-text issues were found.`
+            : `Executed **${appliedRows.filter((r) => r.status === 'Fixed').length} of ${appliedRows.length}** automatic data cleaning fix(es) directly in DuckDB across your workspace tables.`,
+        thinkingSteps: [
+          `Ran deep data quality audit across ${schemas.length} table(s).`,
+          appliedRows.length > 0 ? `Applied ${appliedRows.length} cleaning transform(s) in DuckDB.` : 'No issues required fixing.'
+        ],
+        sql: suggestions.map((s) => s.sql).join(';\n') || `SELECT * FROM "${schemas[0].name.replace(/"/g, '""')}" LIMIT 25`,
+        result: {
+          sql: 'Data Quality Auto-Clean Report',
+          columns: cols,
+          rows:
+            appliedRows.length > 0
+              ? appliedRows
+              : [{ table: 'All Tables', column: '—', severity: 'ok', action: 'Deep Audit Complete', status: '100% Clean' }],
+          rowCount: Math.max(1, appliedRows.length),
+          executionMs: Math.round(performance.now() - startedAt)
+        },
+        chartConfig: {
+          chartType: 'table',
+          title: 'Automated Data Cleaning Report',
+          yFields: [],
+          palette: 'metabase',
+          numberFormat: 'number'
+        },
+        followUpSuggestions: ['Audit my data quality again', 'Show me a summary of the cleaned tables'],
+        providerUsed: 'WonderBot Data Quality Engine'
+      };
+    }
+
+    const auditRows =
+      suggestions.length > 0
+        ? suggestions.map((s) => ({
+            table: s.tableName,
+            column: s.columnName || '—',
+            severity: s.severity.toUpperCase(),
+            issue: s.issue,
+            recommended_fix: s.actionDescription
+          }))
+        : [
+            {
+              table: 'All Tables',
+              column: '—',
+              severity: 'CLEAN',
+              issue: `Scanned ${schemas.length} table(s) for duplicates, NULLs, placeholders, whitespace, dirty currency, text dates, empty columns & messy headers`,
+              recommended_fix: 'No issues detected — ready for analysis!'
+            }
+          ];
+    const auditCols = [
+      { name: 'table', type: 'VARCHAR' },
+      { name: 'column', type: 'VARCHAR' },
+      { name: 'severity', type: 'VARCHAR' },
+      { name: 'issue', type: 'VARCHAR' },
+      { name: 'recommended_fix', type: 'VARCHAR' }
+    ];
+    return {
+      answer:
+        suggestions.length === 0
+          ? `Deep Data Quality Audit checked **${schemas.length} table(s)** for duplicates, NULLs, blank/placeholder strings, whitespace, dirty currency, text-stored dates, empty columns, and messy headers — **0 issues found!**`
+          : `Deep Data Quality Audit found **${suggestions.length} issue(s)** across your **${schemas.length} table(s)**. Review them in the table on the left, or type **"Fix all data quality issues"** to clean them automatically!`,
+      thinkingSteps: [
+        `Scanned ${schemas.length} table(s) for duplicates, NULLs, placeholders, whitespace, currency strings, text dates, empty columns, and messy column names.`
+      ],
+      sql: suggestions.map((s) => s.sql).join(';\n') || '-- All tables passed deep data quality checks',
+      result: {
+        sql: 'Deep Data Quality Audit',
+        columns: auditCols,
+        rows: auditRows,
+        rowCount: auditRows.length,
+        executionMs: Math.round(performance.now() - startedAt)
+      },
+      chartConfig: {
+        chartType: 'table',
+        title: `Data Quality Audit (${suggestions.length} issue${suggestions.length === 1 ? '' : 's'})`,
+        yFields: [],
+        palette: 'metabase',
+        numberFormat: 'number'
+      },
+      followUpSuggestions:
+        suggestions.length > 0
+          ? ['Fix all data quality issues', 'Remove duplicates']
+          : ['Show me top KPIs from this dataset'],
+      providerUsed: 'WonderBot Data Quality Engine'
+    };
+  }
+
   // 1. Instant conversational visual transformation (e.g. user types "Pie chart" or "Waterfall"!)
   const pureSwitch = detectPureChartSwitch(req.question);
   const lastSql = req.currentSql || [...(req.history || [])].reverse().find((h) => h.sql)?.sql;
