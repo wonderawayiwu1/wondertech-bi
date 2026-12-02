@@ -23,12 +23,26 @@ import type {
   AIGovernanceSettings,
   GlossaryTerm,
   WebSearchSettings,
-  WebSearchProviderId
+  WebSearchProviderId,
+  AlertRule,
+  RlsRule,
+  CloudConnectorSource
 } from '@wondertech/shared';
 import { AI_PROVIDER_PRESETS, type AIProviderId } from '@wondertech/shared';
 import { normalizeAISettings, publicAISettings } from './aiProviders.js';
 import { sanitizeWebSearchSettings, runLiveWebSearch } from './webSearch.js';
 import { runDaxQuery } from './daxEngine.js';
+import {
+  recordPrepStep,
+  replayPrepSteps,
+  generateDashboardPptxBuffer,
+  computeKeyInfluencers,
+  computeCohortRetention,
+  evaluateAlertRule,
+  startAlertScheduler,
+  getActiveRlsFiltersForUser,
+  syncCloudSource
+} from './enterpriseEngine.js';
 import { store, newId, getUploadsDir } from './store.js';
 import { signUserToken, verifyPassword, hashPassword, sanitizeUser, requireAuth, requireRole } from './auth.js';
 import {
@@ -449,9 +463,46 @@ app.get('/api/v1/workspaces/:workspaceId/cleaning-suggestions', { preHandler: re
 
 app.post('/api/v1/workspaces/:workspaceId/prep', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
   const { workspaceId } = request.params as { workspaceId: string };
-  const result = await applyDataPrepTransform(workspaceId, request.body as Parameters<typeof applyDataPrepTransform>[1]);
+  const body = request.body as Parameters<typeof applyDataPrepTransform>[1] & { _label?: string; _skipRecord?: boolean };
+  const result = await applyDataPrepTransform(workspaceId, body);
+  if (!body._skipRecord) {
+    const label =
+      body._label ||
+      `${body.type}${'table' in body && body.table ? ` on ${body.table}` : ''}${'column' in body && body.column ? `.${body.column}` : ''}`;
+    recordPrepStep(workspaceId, label, body as unknown as Record<string, unknown>, 'ok');
+  }
   await revalidateWorkspaceRelationships(workspaceId).catch(() => undefined);
   return result;
+});
+
+app.get('/api/v1/workspaces/:workspaceId/prep/steps', { preHandler: requireAuth }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  return store.data.prepSteps.filter((s) => s.workspaceId === workspaceId);
+});
+
+app.put('/api/v1/workspaces/:workspaceId/prep/steps/:stepId', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
+  const { workspaceId, stepId } = request.params as { workspaceId: string; stepId: string };
+  const { enabled } = (request.body as { enabled?: boolean }) || {};
+  const step = store.data.prepSteps.find((s) => s.workspaceId === workspaceId && s.id === stepId);
+  if (step && enabled !== undefined) {
+    step.enabled = Boolean(enabled);
+    store.save();
+  }
+  return step || { ok: false };
+});
+
+app.delete('/api/v1/workspaces/:workspaceId/prep/steps/:stepId', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
+  const { workspaceId, stepId } = request.params as { workspaceId: string; stepId: string };
+  store.data.prepSteps = store.data.prepSteps.filter((s) => !(s.workspaceId === workspaceId && s.id === stepId));
+  store.save();
+  return { ok: true };
+});
+
+app.post('/api/v1/workspaces/:workspaceId/prep/steps/replay', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const out = await replayPrepSteps(workspaceId);
+  await revalidateWorkspaceRelationships(workspaceId).catch(() => undefined);
+  return out;
 });
 
 // ============================================================================
@@ -614,8 +665,10 @@ app.post('/api/v1/workspaces/:workspaceId/query/sql', { preHandler: requireAuth 
     sql: string;
     filters?: { column: string; values: string[]; table?: string }[];
   };
-  if (filters && filters.length > 0) {
-    return runDashboardFilteredSql(workspaceId, sql, filters);
+  const rlsFilters = getActiveRlsFiltersForUser(workspaceId, request.authUser);
+  const combined = [...(filters || []), ...rlsFilters];
+  if (combined.length > 0) {
+    return runDashboardFilteredSql(workspaceId, sql, combined);
   }
   return runRawSql(workspaceId, sql);
 });
@@ -1205,6 +1258,144 @@ app.post('/api/v1/public/share/:token', async (request, reply) => {
   };
 });
 
+// ============================================================================
+// Enterprise Automation: PPTX Export, Key Influencers, Cohort, Alerts, RLS, Cloud Connectors
+// ============================================================================
+
+app.post('/api/v1/workspaces/:workspaceId/dashboards/:id/export/pptx', { preHandler: requireAuth }, async (request, reply) => {
+  const { workspaceId, id } = request.params as { workspaceId: string; id: string };
+  const dash = store.data.dashboards.find((d) => d.id === id && d.workspaceId === workspaceId);
+  if (!dash) return reply.code(404).send({ error: 'Dashboard not found' });
+  const buf = await generateDashboardPptxBuffer(workspaceId, dash);
+  reply
+    .header('Content-Type', 'application/vnd.openxmlformats-officedocument.presentationml.presentation')
+    .header('Content-Disposition', `attachment; filename="${dash.name.replace(/[^a-zA-Z0-9_-]/g, '_')}_Deck.pptx"`)
+    .send(buf);
+});
+
+app.post('/api/v1/workspaces/:workspaceId/analytics/key-influencers', { preHandler: requireAuth }, async (request, reply) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const { tableName, targetColumn, direction } = (request.body as {
+    tableName?: string;
+    targetColumn?: string;
+    direction?: 'increase' | 'decrease';
+  }) || {};
+  if (!tableName || !targetColumn) return reply.code(400).send({ error: 'tableName and targetColumn are required' });
+  return computeKeyInfluencers(workspaceId, tableName, targetColumn, direction || 'increase');
+});
+
+app.post('/api/v1/workspaces/:workspaceId/analytics/cohort', { preHandler: requireAuth }, async (request, reply) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const { tableName, entityColumn, dateColumn } = (request.body as {
+    tableName?: string;
+    entityColumn?: string;
+    dateColumn?: string;
+  }) || {};
+  if (!tableName || !entityColumn || !dateColumn) {
+    return reply.code(400).send({ error: 'tableName, entityColumn, and dateColumn are required' });
+  }
+  return computeCohortRetention(workspaceId, tableName, entityColumn, dateColumn);
+});
+
+app.get('/api/v1/workspaces/:workspaceId/alerts', { preHandler: requireAuth }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  return {
+    rules: store.data.alertRules.filter((r) => r.workspaceId === workspaceId),
+    events: store.data.alertEvents.filter((e) => e.workspaceId === workspaceId).slice(0, 50)
+  };
+});
+
+app.post('/api/v1/workspaces/:workspaceId/alerts', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const body = request.body as Omit<AlertRule, 'id' | 'workspaceId' | 'createdAt'>;
+  const rule: AlertRule = {
+    ...body,
+    id: newId('alert'),
+    workspaceId,
+    enabled: body.enabled ?? true,
+    createdAt: new Date().toISOString()
+  };
+  store.data.alertRules.unshift(rule);
+  store.save();
+  return rule;
+});
+
+app.post('/api/v1/workspaces/:workspaceId/alerts/:alertId/run', { preHandler: requireAuth }, async (request, reply) => {
+  const { workspaceId, alertId } = request.params as { workspaceId: string; alertId: string };
+  const rule = store.data.alertRules.find((r) => r.workspaceId === workspaceId && r.id === alertId);
+  if (!rule) return reply.code(404).send({ error: 'Alert rule not found' });
+  return evaluateAlertRule(rule);
+});
+
+app.delete('/api/v1/workspaces/:workspaceId/alerts/:alertId', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
+  const { workspaceId, alertId } = request.params as { workspaceId: string; alertId: string };
+  store.data.alertRules = store.data.alertRules.filter((r) => !(r.workspaceId === workspaceId && r.id === alertId));
+  store.save();
+  return { ok: true };
+});
+
+app.get('/api/v1/workspaces/:workspaceId/rls', { preHandler: requireAuth }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  return store.data.rlsRules.filter((r) => r.workspaceId === workspaceId);
+});
+
+app.post('/api/v1/workspaces/:workspaceId/rls', { preHandler: requireRole(['admin']) }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const body = request.body as Omit<RlsRule, 'id' | 'workspaceId' | 'createdAt'>;
+  const rule: RlsRule = {
+    ...body,
+    id: newId('rls'),
+    workspaceId,
+    active: body.active ?? true,
+    createdAt: new Date().toISOString()
+  };
+  store.data.rlsRules.unshift(rule);
+  store.save();
+  return rule;
+});
+
+app.delete('/api/v1/workspaces/:workspaceId/rls/:ruleId', { preHandler: requireRole(['admin']) }, async (request) => {
+  const { workspaceId, ruleId } = request.params as { workspaceId: string; ruleId: string };
+  store.data.rlsRules = store.data.rlsRules.filter((r) => !(r.workspaceId === workspaceId && r.id === ruleId));
+  store.save();
+  return { ok: true };
+});
+
+app.get('/api/v1/workspaces/:workspaceId/cloud-sources', { preHandler: requireAuth }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  return store.data.cloudSources.filter((c) => c.workspaceId === workspaceId);
+});
+
+app.post('/api/v1/workspaces/:workspaceId/cloud-sources', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const body = request.body as Omit<CloudConnectorSource, 'id' | 'workspaceId' | 'createdAt'>;
+  const src: CloudConnectorSource = {
+    ...body,
+    id: newId('cloud'),
+    workspaceId,
+    createdAt: new Date().toISOString()
+  };
+  store.data.cloudSources.unshift(src);
+  store.save();
+  const synced = await syncCloudSource(src);
+  return { source: src, synced };
+});
+
+app.post('/api/v1/workspaces/:workspaceId/cloud-sources/:srcId/sync', { preHandler: requireRole(['admin', 'editor']) }, async (request, reply) => {
+  const { workspaceId, srcId } = request.params as { workspaceId: string; srcId: string };
+  const src = store.data.cloudSources.find((c) => c.workspaceId === workspaceId && c.id === srcId);
+  if (!src) return reply.code(404).send({ error: 'Cloud source not found' });
+  const synced = await syncCloudSource(src);
+  return { source: src, synced };
+});
+
+app.delete('/api/v1/workspaces/:workspaceId/cloud-sources/:srcId', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
+  const { workspaceId, srcId } = request.params as { workspaceId: string; srcId: string };
+  store.data.cloudSources = store.data.cloudSources.filter((c) => !(c.workspaceId === workspaceId && c.id === srcId));
+  store.save();
+  return { ok: true };
+});
+
 // Serve production built web app if present (for single-server cloud & Docker hosting!)
 const __indexDir = path.dirname(fileURLToPath(import.meta.url));
 const webDistPath = path.resolve(__indexDir, '../../web/dist');
@@ -1237,6 +1428,7 @@ app.listen({ port: PORT, host: HOST }).then(async () => {
       console.warn(`   Could not validate relationships for ${ws.name}:`, err instanceof Error ? err.message : err);
     }
   }
+  startAlertScheduler();
   console.log(`\n🚀 WonderTech BI API running at http://localhost:${PORT}`);
   console.log(`   Default Login: admin@wondertech.bi / admin123`);
 });

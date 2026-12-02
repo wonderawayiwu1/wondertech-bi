@@ -20,7 +20,12 @@ import type {
   AIAuditLogEntry,
   AIGovernanceSettings,
   AgentApiKey,
-  WebSearchSettings
+  WebSearchSettings,
+  PrepStep,
+  AlertRule,
+  AlertEvent,
+  RlsRule,
+  CloudConnectorSource
 } from '@wondertech/shared';
 
 export interface StoredUser extends User {
@@ -54,6 +59,11 @@ export interface MetadataState {
   dashboards: Dashboard[];
   shareLinks: StoredShareLink[];
   agentSessions: AgentSession[];
+  prepSteps: PrepStep[];
+  alertRules: AlertRule[];
+  alertEvents: AlertEvent[];
+  rlsRules: RlsRule[];
+  cloudSources: CloudConnectorSource[];
 }
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -654,7 +664,12 @@ function createInitialState(): MetadataState {
     questions,
     dashboards,
     shareLinks: [],
-    agentSessions: []
+    agentSessions: [],
+    prepSteps: [],
+    alertRules: [],
+    alertEvents: [],
+    rlsRules: [],
+    cloudSources: []
   };
 }
 
@@ -694,7 +709,12 @@ class MetadataStore {
           'questions',
           'dashboards',
           'shareLinks',
-          'agentSessions'
+          'agentSessions',
+          'prepSteps',
+          'alertRules',
+          'alertEvents',
+          'rlsRules',
+          'cloudSources'
         ] as const) {
           if (!Array.isArray(this.state[key])) (this.state as unknown as Record<string, unknown[]>)[key] = [];
         }

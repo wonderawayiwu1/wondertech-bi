@@ -20,7 +20,8 @@ import {
   BookOpen,
   Calculator,
   Sparkles,
-  Terminal
+  Terminal,
+  Zap
 } from 'lucide-react';
 import type {
   BrandingSettings,
@@ -43,6 +44,7 @@ import { AgentAutopilotPage } from './pages/AgentAutopilotPage';
 import { AskAIPage } from './pages/AskAIPage';
 import { WonderBotCanvasPage, type SavedBotVisual } from './pages/WonderBotCanvasPage';
 import { SqlDaxWorkbenchPage } from './pages/SqlDaxWorkbenchPage';
+import { EnterpriseAutomationPage } from './pages/EnterpriseAutomationPage';
 import { GovernanceAndEmbedPage } from './pages/GovernanceAndEmbedPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { PublicSharePage } from './pages/PublicSharePage';
@@ -53,6 +55,7 @@ type NavTab =
   | 'autopilot'
   | 'bot_canvas'
   | 'workbench'
+  | 'automation'
   | 'ask'
   | 'data'
   | 'model'
@@ -303,6 +306,7 @@ export function App() {
       badge: botVisuals.length > 0 ? String(botVisuals.length) : undefined
     },
     { id: 'workbench', label: 'SQL & DAX Studio', icon: <Terminal className="w-4 h-4" />, badge: 'SQL/DAX' },
+    { id: 'automation', label: 'AI Visuals & Alerts', icon: <Zap className="w-4 h-4" />, badge: 'RLS' },
     { id: 'ask', label: 'Ask Anything Feed', icon: <MessageSquareText className="w-4 h-4" /> },
     { id: 'data', label: 'Data Hub & Upload', icon: <Database className="w-4 h-4" /> },
     { id: 'model', label: 'Data Studio (Model)', icon: <GitBranch className="w-4 h-4" /> },
@@ -653,6 +657,9 @@ export function App() {
                 )}
                 {nav === 'workbench' && (
                   <SqlDaxWorkbenchPage workspaceId={activeWorkspaceId} darkMode={darkMode} />
+                )}
+                {nav === 'automation' && (
+                  <EnterpriseAutomationPage workspaceId={activeWorkspaceId} darkMode={darkMode} />
                 )}
                 {nav === 'ask' && <AskAIPage workspaceId={activeWorkspaceId} darkMode={darkMode} />}
                 {nav === 'data' && <DataSourcesPage workspaceId={activeWorkspaceId} />}

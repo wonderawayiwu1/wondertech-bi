@@ -11,9 +11,11 @@ import {
   Table as TableIcon,
   Plus,
   RefreshCw,
-  Merge
+  Merge,
+  Cloud,
+  Play
 } from 'lucide-react';
-import type { TableSchema, CleaningSuggestion, QueryResult } from '@wondertech/shared';
+import type { TableSchema, CleaningSuggestion, QueryResult, PrepStep, CloudConnectorSource, CloudConnectorKind } from '@wondertech/shared';
 import { apiFetch } from '../api';
 
 interface DataSourcesPageProps {
@@ -29,7 +31,17 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
   const [appendTargetName, setAppendTargetName] = useState('merged_dataset');
   const [uploading, setUploading] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
-  const [tab, setTab] = useState<'files' | 'prep' | 'external' | 'benchmark'>('files');
+  const [tab, setTab] = useState<'files' | 'prep' | 'cloud' | 'external' | 'benchmark'>('files');
+  const [prepSteps, setPrepSteps] = useState<PrepStep[]>([]);
+  const [cloudSources, setCloudSources] = useState<CloudConnectorSource[]>([]);
+  const [cloudForm, setCloudForm] = useState({
+    name: 'Monthly Google Sheet',
+    kind: 'google_sheets' as CloudConnectorKind,
+    url: '',
+    tableName: 'cloud_sheet',
+    authHeader: ''
+  });
+  const [cloudBusy, setCloudBusy] = useState(false);
 
   // External DB form
   const [extForm, setExtForm] = useState({
@@ -61,6 +73,8 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
     }
     const sug = await apiFetch<CleaningSuggestion[]>(`/api/v1/workspaces/${workspaceId}/cleaning-suggestions`);
     setSuggestions(sug);
+    apiFetch<PrepStep[]>(`/api/v1/workspaces/${workspaceId}/prep/steps`).then(setPrepSteps).catch(() => {});
+    apiFetch<CloudConnectorSource[]>(`/api/v1/workspaces/${workspaceId}/cloud-sources`).then(setCloudSources).catch(() => {});
   };
 
   useEffect(() => {
@@ -207,8 +221,8 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
             Upload &amp; merge 10+ CSV/Excel/Parquet/JSON files, connect live SQL databases, or clean datasets in DuckDB (10M+ row capable).
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          {(['files', 'prep', 'external', 'benchmark'] as const).map((t) => (
+        <div className="flex flex-wrap items-center gap-2">
+          {(['files', 'prep', 'cloud', 'external', 'benchmark'] as const).map((t) => (
             <button
               key={t}
               onClick={() => setTab(t)}
@@ -219,7 +233,8 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
               }`}
             >
               {t === 'files' && 'Multi-File Upload'}
-              {t === 'prep' && 'Power Query Prep'}
+              {t === 'prep' && `Power Query Prep${prepSteps.length > 0 ? ` (${prepSteps.length})` : ''}`}
+              {t === 'cloud' && 'Cloud & SaaS Sync'}
               {t === 'external' && 'Live SQL DBs'}
               {t === 'benchmark' && '10M-Row Engine Test'}
             </button>
@@ -514,6 +529,230 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
                 Run Custom SQL Transform
               </button>
             </div>
+          </div>
+
+          {/* #1. Replayable Power Query Applied Steps Pipeline */}
+          <div className="md:col-span-2 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold flex items-center gap-2">
+                  <Play className="w-4 h-4 text-emerald-500" /> Replayable Applied Steps Pipeline ({prepSteps.length})
+                </h3>
+                <p className="text-[11px] text-slate-400">
+                  Every Power Query transform is saved here. When a client sends next month&apos;s raw CSV/Excel, upload it and click <strong>Replay All Steps</strong> to re-apply all cleaning automatically.
+                </p>
+              </div>
+              {prepSteps.length > 0 && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setStatusMsg('Replaying all enabled Applied Steps in DuckDB...');
+                    const res = await apiFetch<{ total: number; succeeded: number; failed: number }>(
+                      `/api/v1/workspaces/${workspaceId}/prep/steps/replay`,
+                      { method: 'POST' }
+                    );
+                    await loadAll();
+                    setStatusMsg(`Replayed ${res.succeeded}/${res.total} Applied Steps (${res.failed} failed).`);
+                  }}
+                  className="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" /> Replay All Steps
+                </button>
+              )}
+            </div>
+            {prepSteps.length === 0 ? (
+              <div className="text-xs text-slate-400 py-2">
+                No Applied Steps recorded yet. Run any Rename, Trim, Dedupe, Fill NULL, Calculated Column, or Merge transform above to build your replayable pipeline.
+              </div>
+            ) : (
+              <div className="space-y-1.5 max-h-48 overflow-auto">
+                {prepSteps.map((st, idx) => (
+                  <div
+                    key={st.id}
+                    className="px-3 py-2 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <label className="flex items-center gap-2 cursor-pointer min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={st.enabled}
+                        onChange={async (e) => {
+                          await apiFetch(`/api/v1/workspaces/${workspaceId}/prep/steps/${st.id}`, {
+                            method: 'PUT',
+                            body: JSON.stringify({ enabled: e.target.checked })
+                          });
+                          await loadAll();
+                        }}
+                        className="accent-blue-600"
+                      />
+                      <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-500 font-bold">
+                        #{idx + 1}
+                      </span>
+                      <span className={`font-semibold truncate ${st.enabled ? '' : 'line-through opacity-50'}`}>
+                        {st.label}
+                      </span>
+                      {st.lastStatus && (
+                        <span
+                          className={`text-[10px] px-1.5 py-0.5 rounded-full font-bold ${
+                            st.lastStatus === 'ok'
+                              ? 'bg-emerald-500/15 text-emerald-500'
+                              : 'bg-rose-500/15 text-rose-500'
+                          }`}
+                        >
+                          {st.lastStatus}
+                        </span>
+                      )}
+                    </label>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await apiFetch(`/api/v1/workspaces/${workspaceId}/prep/steps/${st.id}`, { method: 'DELETE' });
+                        await loadAll();
+                      }}
+                      className="text-slate-400 hover:text-rose-500 cursor-pointer shrink-0"
+                      title="Delete step"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* #8. Cloud & SaaS Zero-ETL Connectors */}
+      {tab === 'cloud' && (
+        <div className="grid md:grid-cols-2 gap-4">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setCloudBusy(true);
+              setStatusMsg(`Syncing ${cloudForm.name} into DuckDB...`);
+              try {
+                const res = await apiFetch<{ synced: { tableName: string; rowCount: number } }>(
+                  `/api/v1/workspaces/${workspaceId}/cloud-sources`,
+                  { method: 'POST', body: JSON.stringify(cloudForm) }
+                );
+                setStatusMsg(`Synced "${res.synced.tableName}" (${res.synced.rowCount.toLocaleString()} rows) into DuckDB!`);
+                setCloudForm({ ...cloudForm, url: '' });
+                await loadAll();
+              } catch (err) {
+                setStatusMsg(`Cloud sync failed: ${err instanceof Error ? err.message : String(err)}`);
+              } finally {
+                setCloudBusy(false);
+              }
+            }}
+            className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-5 space-y-3 text-xs"
+          >
+            <h3 className="text-sm font-bold flex items-center gap-2">
+              <Cloud className="w-4 h-4 text-sky-500" /> Connect Cloud / SaaS Data Source (Zero-ETL)
+            </h3>
+            <p className="text-[11px] text-slate-400">
+              Sync live Google Sheets (public or share link), REST API JSON endpoints, hosted CSV URLs, or S3 / Cloudflare R2 Parquet files straight into DuckDB.
+            </p>
+            <div className="grid sm:grid-cols-2 gap-2">
+              <select
+                value={cloudForm.kind}
+                onChange={(e) => setCloudForm({ ...cloudForm, kind: e.target.value as CloudConnectorKind })}
+                className="px-2.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-300 dark:border-slate-700"
+              >
+                <option value="google_sheets">Google Sheets URL</option>
+                <option value="rest_json">REST API / JSON URL</option>
+                <option value="csv_url">Hosted CSV URL</option>
+                <option value="s3_parquet">S3 / R2 Parquet URL</option>
+              </select>
+              <input
+                required
+                value={cloudForm.tableName}
+                onChange={(e) => setCloudForm({ ...cloudForm, tableName: e.target.value })}
+                placeholder="Target DuckDB table name"
+                className="px-2.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-300 dark:border-slate-700"
+              />
+              <input
+                required
+                value={cloudForm.name}
+                onChange={(e) => setCloudForm({ ...cloudForm, name: e.target.value })}
+                placeholder="Connection label"
+                className="sm:col-span-2 px-2.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-300 dark:border-slate-700"
+              />
+              <input
+                required
+                value={cloudForm.url}
+                onChange={(e) => setCloudForm({ ...cloudForm, url: e.target.value })}
+                placeholder="https://docs.google.com/spreadsheets/d/... or https://api.example.com/v1/sales"
+                className="sm:col-span-2 px-2.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 font-mono"
+              />
+              <input
+                type="password"
+                value={cloudForm.authHeader}
+                onChange={(e) => setCloudForm({ ...cloudForm, authHeader: e.target.value })}
+                placeholder="Optional Authorization header (e.g. Bearer sk_...)"
+                className="sm:col-span-2 px-2.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 font-mono"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={cloudBusy}
+              className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              <Cloud className="w-4 h-4" /> {cloudBusy ? 'Syncing...' : 'Connect & Sync Now'}
+            </button>
+          </form>
+
+          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-5 space-y-3 text-xs">
+            <h3 className="text-sm font-bold">Saved Cloud Sources ({cloudSources.length})</h3>
+            {cloudSources.length === 0 ? (
+              <div className="text-slate-400 py-6 text-center">No cloud sources connected yet.</div>
+            ) : (
+              <div className="space-y-2">
+                {cloudSources.map((src) => (
+                  <div
+                    key={src.id}
+                    className="p-3 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-bold truncate">
+                        {src.name}{' '}
+                        <span className="ml-1 px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-500 text-[10px] uppercase">
+                          {src.kind.replace('_', ' ')}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-400 truncate">
+                        Table: <strong>{src.tableName}</strong> · {(src.rowCount ?? 0).toLocaleString()} rows
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          setStatusMsg(`Re-syncing "${src.name}"...`);
+                          const res = await apiFetch<{ synced: { rowCount: number } }>(
+                            `/api/v1/workspaces/${workspaceId}/cloud-sources/${src.id}/sync`,
+                            { method: 'POST' }
+                          );
+                          await loadAll();
+                          setStatusMsg(`Re-synced "${src.name}" (${res.synced.rowCount.toLocaleString()} rows).`);
+                        }}
+                        className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer inline-flex items-center gap-1"
+                      >
+                        <RefreshCw className="w-3 h-3" /> Sync
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await apiFetch(`/api/v1/workspaces/${workspaceId}/cloud-sources/${src.id}`, { method: 'DELETE' });
+                          await loadAll();
+                        }}
+                        className="p-1 text-slate-400 hover:text-rose-500 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}

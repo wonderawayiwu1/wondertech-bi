@@ -22,9 +22,13 @@ import {
   Home,
   Table2,
   ChevronRight,
-  RotateCcw
+  RotateCcw,
+  Bookmark,
+  Presentation,
+  Palette,
+  GripVertical
 } from 'lucide-react';
-import type { Dashboard, SavedQuestion, QueryResult, ShareLink, AISummaryResponse } from '@wondertech/shared';
+import type { Dashboard, DashboardBookmark, SavedQuestion, QueryResult, ShareLink, AISummaryResponse, ChartType, ColorPaletteId } from '@wondertech/shared';
 import { apiFetch, apiDownloadBlob } from '../api';
 import { VisualRenderer } from '../visuals/VisualRenderer';
 
@@ -85,6 +89,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
   const [focusCard, setFocusCard] = useState<{ title: string; question: SavedQuestion; result: QueryResult } | null>(null);
   const [addCardOpen, setAddCardOpen] = useState(false);
+  const [dragCardId, setDragCardId] = useState<string | null>(null);
+  const [formatCardId, setFormatCardId] = useState<string | null>(null);
 
   const loadList = async () => {
     const list = await apiFetch<Dashboard[]>(`/api/v1/workspaces/${workspaceId}/dashboards`);
@@ -345,6 +351,114 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     }
   };
 
+  const reorderCards = async (fromId: string, toId: string) => {
+    if (!dashboard || fromId === toId) return;
+    const nextPages = [...dashboard.pages];
+    const cards = [...nextPages[activePageIdx].cards];
+    const fromIdx = cards.findIndex((c) => c.id === fromId);
+    const toIdx = cards.findIndex((c) => c.id === toId);
+    if (fromIdx < 0 || toIdx < 0) return;
+    const [moved] = cards.splice(fromIdx, 1);
+    cards.splice(toIdx, 0, moved);
+    nextPages[activePageIdx] = { ...nextPages[activePageIdx], cards };
+    const updated = await apiFetch<Dashboard>(`/api/v1/workspaces/${workspaceId}/dashboards/${dashboard.id}`, {
+      method: 'PUT',
+      body: JSON.stringify({ pages: nextPages })
+    });
+    setDashboard(updated);
+  };
+
+  const updateCardFormat = async (
+    cardId: string,
+    patch: { title?: string; chartType?: ChartType; palette?: ColorPaletteId; bgColor?: string; borderColor?: string }
+  ) => {
+    if (!dashboard) return;
+    const nextPages = [...dashboard.pages];
+    nextPages[activePageIdx] = {
+      ...nextPages[activePageIdx],
+      cards: nextPages[activePageIdx].cards.map((c) => {
+        if (c.id !== cardId) return c;
+        const prevOverride = c.overrideChartConfig || {};
+        return {
+          ...c,
+          title: patch.title !== undefined ? patch.title : c.title,
+          overrideChartConfig: {
+            ...prevOverride,
+            ...(patch.chartType ? { chartType: patch.chartType } : {}),
+            ...(patch.palette ? { palette: patch.palette } : {}),
+            format: {
+              ...(prevOverride.format || {}),
+              ...(patch.bgColor !== undefined ? { bgColor: patch.bgColor } : {}),
+              ...(patch.borderColor !== undefined ? { borderColor: patch.borderColor } : {})
+            }
+          }
+        };
+      })
+    };
+    const updated = await apiFetch<Dashboard>(`/api/v1/workspaces/${workspaceId}/dashboards/${dashboard.id}`, {
+      method: 'PUT',
+      body: JSON.stringify({ pages: nextPages })
+    });
+    setDashboard(updated);
+  };
+
+  const saveBookmark = async () => {
+    if (!dashboard) return;
+    const name = prompt('Bookmark name (saves current tab, slicers, cross-filter & What-If):', `${activePage?.name || 'View'} Snapshot`);
+    if (!name?.trim()) return;
+    const bm: DashboardBookmark = {
+      id: `bm_${Date.now()}`,
+      name: name.trim(),
+      pageIndex: activePageIdx,
+      filters: { ...selectedFilters },
+      crossFilter,
+      whatIfPct,
+      createdAt: new Date().toISOString()
+    };
+    const nextBookmarks = [...(dashboard.bookmarks || []), bm];
+    const updated = await apiFetch<Dashboard>(`/api/v1/workspaces/${workspaceId}/dashboards/${dashboard.id}`, {
+      method: 'PUT',
+      body: JSON.stringify({ bookmarks: nextBookmarks })
+    });
+    setDashboard(updated);
+  };
+
+  const applyBookmark = (bm: DashboardBookmark) => {
+    if (!dashboard) return;
+    const targetPage = dashboard.pages[bm.pageIndex] || dashboard.pages[0];
+    setActivePageIdx(bm.pageIndex);
+    if (targetPage) {
+      setFiltersByPage((prev) => ({ ...prev, [targetPage.id]: { ...(bm.filters || {}) } }));
+    }
+    setCrossFilter(bm.crossFilter || null);
+    setWhatIfPct(bm.whatIfPct || 0);
+  };
+
+  const deleteBookmark = async (bmId: string) => {
+    if (!dashboard) return;
+    const nextBookmarks = (dashboard.bookmarks || []).filter((b) => b.id !== bmId);
+    const updated = await apiFetch<Dashboard>(`/api/v1/workspaces/${workspaceId}/dashboards/${dashboard.id}`, {
+      method: 'PUT',
+      body: JSON.stringify({ bookmarks: nextBookmarks })
+    });
+    setDashboard(updated);
+  };
+
+  const exportPptx = async () => {
+    if (!dashboard) return;
+    setDeliverMsg('Generating PowerPoint (.pptx) executive slide deck...');
+    try {
+      await apiDownloadBlob(
+        `/api/v1/workspaces/${workspaceId}/dashboards/${dashboard.id}/export/pptx`,
+        `${dashboard.name.replace(/\s+/g, '_')}_Deck.pptx`,
+        { method: 'POST' }
+      );
+      setDeliverMsg('Downloaded PowerPoint (.pptx) Executive Slide Deck!');
+    } catch (err) {
+      setDeliverMsg(`PPTX export error: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
   const exportExcel = async () => {
     if (!dashboard) return;
     await apiDownloadBlob(
@@ -516,6 +630,29 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             >
               + Tab
             </button>
+            <div className="ml-auto flex items-center gap-1.5 shrink-0">
+              {(dashboard.bookmarks || []).map((bm) => (
+                <span
+                  key={bm.id}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#EEF6FC] dark:bg-sky-500/15 border border-[#509EE3]/30 text-[11px] font-bold text-[#2C6FA8] dark:text-sky-300"
+                >
+                  <button type="button" onClick={() => applyBookmark(bm)} className="inline-flex items-center gap-1 cursor-pointer hover:underline">
+                    <Bookmark className="w-3 h-3" /> {bm.name}
+                  </button>
+                  <button type="button" onClick={() => deleteBookmark(bm.id)} className="text-slate-400 hover:text-rose-500 cursor-pointer ml-0.5">
+                    ×
+                  </button>
+                </span>
+              ))}
+              <button
+                type="button"
+                onClick={saveBookmark}
+                title="Save current page & filters as a Power BI Bookmark"
+                className="px-2.5 py-1 rounded-lg border border-[#D8E0EA] dark:border-slate-700 hover:border-[#509EE3] text-[11px] font-semibold text-[#4C5773] dark:text-slate-300 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+              >
+                <Bookmark className="w-3 h-3 text-[#509EE3]" /> + Bookmark
+              </button>
+            </div>
           </div>
 
           {/* Report page banner with Home navigation (Power BI page header + home button) */}
@@ -784,23 +921,56 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
                 const isCompact = q?.chartConfig.chartType === 'kpi' || q?.chartConfig.chartType === 'gauge';
 
+                const cardFormat = card.overrideChartConfig?.format || {};
+
                 return (
                   <div
                     key={card.id}
-                    className={`${colSpanClass} rounded-2xl border border-[#E8EDF3] dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-col shadow-2xs hover:border-[#509EE3]/50 transition print-card`}
+                    draggable
+                    onDragStart={() => setDragCardId(card.id)}
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={() => {
+                      if (dragCardId && dragCardId !== card.id) {
+                        reorderCards(dragCardId, card.id);
+                      }
+                      setDragCardId(null);
+                    }}
+                    onDragEnd={() => setDragCardId(null)}
+                    style={{
+                      ...(cardFormat.bgColor ? { backgroundColor: cardFormat.bgColor } : {}),
+                      ...(cardFormat.borderColor ? { borderColor: cardFormat.borderColor } : {})
+                    }}
+                    className={`${colSpanClass} rounded-2xl border border-[#E8EDF3] dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-col shadow-2xs hover:border-[#509EE3]/50 transition print-card ${
+                      dragCardId === card.id ? 'opacity-60 ring-2 ring-[#509EE3]' : ''
+                    }`}
                   >
                     <div className="flex items-start justify-between gap-2 mb-2">
-                      <div className="min-w-0">
-                        <h3 className="text-sm font-bold text-[#22242B] dark:text-white truncate">
-                          {card.title || q?.chartConfig.title || q?.name || 'Visual'}
-                        </h3>
-                        {(q?.chartConfig.subtitle || q?.description) && (
-                          <p className="text-[11px] text-[#7C8391] dark:text-slate-400 truncate">
-                            {q?.chartConfig.subtitle || q?.description}
-                          </p>
-                        )}
+                      <div className="flex items-start gap-1.5 min-w-0">
+                        <GripVertical className="w-4 h-4 text-slate-300 dark:text-slate-600 shrink-0 mt-0.5 cursor-grab no-print" />
+                        <div className="min-w-0">
+                          <h3 className="text-sm font-bold text-[#22242B] dark:text-white truncate">
+                            {card.title || q?.chartConfig.title || q?.name || 'Visual'}
+                          </h3>
+                          {(q?.chartConfig.subtitle || q?.description) && (
+                            <p className="text-[11px] text-[#7C8391] dark:text-slate-400 truncate">
+                              {q?.chartConfig.subtitle || q?.description}
+                            </p>
+                          )}
+                        </div>
                       </div>
                       <div className="flex items-center gap-1 shrink-0 no-print">
+                        <button
+                          type="button"
+                          onClick={() => setFormatCardId((prev) => (prev === card.id ? null : card.id))}
+                          title="Format Visual (Power BI Style)"
+                          className={`p-1 rounded border cursor-pointer ${
+                            formatCardId === card.id
+                              ? 'border-[#509EE3] bg-[#EEF6FC] text-[#509EE3]'
+                              : 'border-[#E2E8F0] dark:border-slate-700 text-[#696E7B] hover:text-[#509EE3]'
+                          }`}
+                        >
+                          <Palette className="w-3 h-3" />
+                        </button>
                         <button
                           onClick={() => cycleCardWidth(card.id)}
                           title="Resize width"
@@ -826,6 +996,67 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                         </button>
                       </div>
                     </div>
+
+                    {formatCardId === card.id && q && (
+                      <div className="mb-3 p-3 rounded-xl bg-[#F7F9FC] dark:bg-slate-950 border border-[#509EE3]/30 grid sm:grid-cols-4 gap-2 text-[11px] no-print">
+                        <label className="space-y-1">
+                          <span className="font-bold text-[#696E7B]">Visual Type</span>
+                          <select
+                            value={card.overrideChartConfig?.chartType || q.chartConfig.chartType}
+                            onChange={(e) => updateCardFormat(card.id, { chartType: e.target.value as ChartType })}
+                            className="w-full px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-[#D8E0EA] dark:border-slate-700"
+                          >
+                            {(['bar', 'bar_horizontal', 'bar_stacked', 'line', 'area', 'combo', 'donut', 'pie', 'treemap', 'map', 'decomp_tree', 'small_multiples', 'kpi', 'multi_kpi', 'cards', 'table'] as ChartType[]).map((ct) => (
+                              <option key={ct} value={ct}>{ct}</option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="space-y-1">
+                          <span className="font-bold text-[#696E7B]">Palette</span>
+                          <select
+                            value={card.overrideChartConfig?.palette || q.chartConfig.palette}
+                            onChange={(e) => updateCardFormat(card.id, { palette: e.target.value as ColorPaletteId })}
+                            className="w-full px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-[#D8E0EA] dark:border-slate-700"
+                          >
+                            {(['powerbi', 'metabase', 'tableau', 'emerald', 'midnight', 'sunset', 'corporate'] as ColorPaletteId[]).map((pal) => (
+                              <option key={pal} value={pal}>{pal}</option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="space-y-1">
+                          <span className="font-bold text-[#696E7B]">Card Background</span>
+                          <div className="flex items-center gap-1">
+                            <input
+                              type="color"
+                              value={cardFormat.bgColor || '#ffffff'}
+                              onChange={(e) => updateCardFormat(card.id, { bgColor: e.target.value })}
+                              className="h-7 w-10 rounded cursor-pointer"
+                            />
+                            {cardFormat.bgColor && (
+                              <button type="button" onClick={() => updateCardFormat(card.id, { bgColor: '' })} className="text-[10px] text-rose-500 cursor-pointer">
+                                Reset
+                              </button>
+                            )}
+                          </div>
+                        </label>
+                        <label className="space-y-1">
+                          <span className="font-bold text-[#696E7B]">Border Accent</span>
+                          <div className="flex items-center gap-1">
+                            <input
+                              type="color"
+                              value={cardFormat.borderColor || '#509EE3'}
+                              onChange={(e) => updateCardFormat(card.id, { borderColor: e.target.value })}
+                              className="h-7 w-10 rounded cursor-pointer"
+                            />
+                            {cardFormat.borderColor && (
+                              <button type="button" onClick={() => updateCardFormat(card.id, { borderColor: '' })} className="text-[10px] text-rose-500 cursor-pointer">
+                                Reset
+                              </button>
+                            )}
+                          </div>
+                        </label>
+                      </div>
+                    )}
 
                     <div className="flex-1 overflow-hidden">
                       {q && res ? (
@@ -954,6 +1185,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                     className="w-full py-2 rounded-xl bg-[#88BF4D] hover:bg-[#76ad3c] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <FileSpreadsheet className="w-3.5 h-3.5" /> Download Multi-Sheet Excel (.xlsx)
+                  </button>
+                  <button
+                    onClick={exportPptx}
+                    className="w-full py-2 rounded-xl bg-[#D97706] hover:bg-[#b45309] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Presentation className="w-3.5 h-3.5" /> Export PowerPoint Deck (.pptx)
                   </button>
                 </div>
               </div>

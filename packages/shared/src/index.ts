@@ -392,7 +392,15 @@ export type ChartType =
   /** One card per row: compact strip (party + seats) or large record cards (winner / runner-up). */
   | 'cards'
   /** Filled (choropleth) map: one region per row, coloured by value or category (e.g. majority alliance). */
-  | 'map';
+  | 'map'
+  /** Power BI Decomposition Tree: interactive root-to-leaf breakdown across dimensions. */
+  | 'decomp_tree'
+  /** Power BI Key Influencers: statistical driver analysis showing what increases/decreases a metric. */
+  | 'key_influencers'
+  /** Tableau Small Multiples (Trellis): synchronized mini-charts split by a facet dimension. */
+  | 'small_multiples'
+  /** Auto Cohort Retention Matrix: Month 0 -> Month N retention heatmap table. */
+  | 'cohort';
 
 export type ColorPaletteId =
   | 'metabase'
@@ -452,6 +460,15 @@ export interface ChartConfig {
   colorField?: string;
   /** Fixed colours per category value, e.g. { NDA: '#F97316', 'I.N.D.I.A.': '#2563EB' }. */
   categoryColors?: Record<string, string>;
+  /** Power BI Format Visual overrides (card background, border, accent, axis bounds, facet field). */
+  format?: {
+    bgColor?: string;
+    borderColor?: string;
+    accentColor?: string;
+    yMin?: number;
+    yMax?: number;
+    smallMultipleField?: string;
+  };
   analytics?: AnalyticsOverlayConfig;
 }
 
@@ -530,6 +547,16 @@ export interface DashboardPage {
   cards: DashboardCard[];
 }
 
+export interface DashboardBookmark {
+  id: string;
+  name: string;
+  pageIndex: number;
+  filters: Record<string, string>;
+  crossFilter?: { col: string; val: string } | null;
+  whatIfPct?: number;
+  createdAt: string;
+}
+
 export interface Dashboard {
   id: string;
   workspaceId: string;
@@ -538,6 +565,7 @@ export interface Dashboard {
   description?: string;
   clientSubtitle?: string;
   palette: ColorPaletteId;
+  bookmarks?: DashboardBookmark[];
   pages: DashboardPage[];
   executiveSummary?: string;
   recommendations?: string[];
@@ -651,6 +679,79 @@ export interface AISummaryResponse {
   headline: string;
   bullets: string[];
   providerUsed: string;
+}
+
+export interface PrepStep {
+  id: string;
+  workspaceId: string;
+  tableName?: string;
+  label: string;
+  op: Record<string, unknown>;
+  enabled: boolean;
+  createdAt: string;
+  lastRunAt?: string;
+  lastStatus?: 'ok' | 'error';
+  lastError?: string;
+}
+
+export interface AlertRule {
+  id: string;
+  workspaceId: string;
+  name: string;
+  sql: string;
+  operator: '>' | '<' | '>=' | '<=' | '=';
+  threshold: number;
+  schedule: 'manual' | 'hourly' | 'daily' | 'weekly';
+  webhookUrl?: string;
+  emailTo?: string;
+  enabled: boolean;
+  createdAt: string;
+  lastCheckedAt?: string;
+  lastValue?: number | null;
+  lastTriggeredAt?: string;
+  status?: 'ok' | 'triggered' | 'error';
+  lastMessage?: string;
+}
+
+export interface AlertEvent {
+  id: string;
+  workspaceId: string;
+  ruleId: string;
+  ruleName: string;
+  value: number | null;
+  threshold: number;
+  operator: string;
+  triggered: boolean;
+  message: string;
+  createdAt: string;
+}
+
+export interface RlsRule {
+  id: string;
+  workspaceId: string;
+  name: string;
+  tableName: string;
+  columnName: string;
+  values: string[];
+  appliesToRoles: UserRole[];
+  appliesToEmails: string[];
+  active: boolean;
+  createdAt: string;
+}
+
+export type CloudConnectorKind = 'google_sheets' | 'rest_json' | 'csv_url' | 's3_parquet';
+
+export interface CloudConnectorSource {
+  id: string;
+  workspaceId: string;
+  name: string;
+  kind: CloudConnectorKind;
+  url: string;
+  tableName: string;
+  authHeader?: string;
+  lastSyncedAt?: string;
+  rowCount?: number;
+  createdAt: string;
 }
 
 export interface SemanticSearchHit {

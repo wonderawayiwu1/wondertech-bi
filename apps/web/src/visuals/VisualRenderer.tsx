@@ -407,6 +407,32 @@ const VisualRendererCore: React.FC<VisualRendererProps> = ({
     );
   }
 
+  if (config.chartType === 'decomp_tree') {
+    return (
+      <div>
+        {renderVisualFilterBar()}
+        <DecompositionTreeVisual config={config} rows={displayRows} columns={columns} palette={palette} />
+      </div>
+    );
+  }
+
+  if (config.chartType === 'key_influencers') {
+    return <KeyInfluencersVisual config={config} rows={displayRows} palette={palette} />;
+  }
+
+  if (config.chartType === 'small_multiples') {
+    return (
+      <div>
+        {renderVisualFilterBar()}
+        <SmallMultiplesVisual config={config} rows={displayRows} columns={columns} palette={palette} darkMode={darkMode} />
+      </div>
+    );
+  }
+
+  if (config.chartType === 'cohort') {
+    return <CohortRetentionVisual rows={displayRows} columns={columns} />;
+  }
+
   if (config.chartType === 'table' || config.chartType === 'pivot') {
     return (
       <div>
@@ -2061,6 +2087,378 @@ const DataGridVisual: React.FC<{
           )}
         </div>
       </div>
+    </div>
+  );
+};
+
+// ============================================================================
+// #3. Power BI Decomposition Tree (Interactive Root-to-Leaf AI Split)
+// ============================================================================
+
+const DecompositionTreeVisual: React.FC<{
+  config: ChartConfig;
+  rows: Record<string, unknown>[];
+  columns: { name: string; type: string }[];
+  palette: string[];
+}> = ({ config, rows, columns, palette }) => {
+  const numCols = columns.filter((c) => isNumericCol(c, rows) && !isIdName(c.name)).map((c) => c.name);
+  const dimCols = columns.filter((c) => !isNumericCol(c, rows) && !isIdName(c.name)).map((c) => c.name);
+  const metricCol = (config.yFields || []).find((f) => numCols.includes(f)) || numCols[0] || '';
+  const [levels, setLevels] = useState<string[]>(() => (dimCols[0] ? [dimCols[0]] : []));
+  const [selectedPath, setSelectedPath] = useState<Record<number, string>>({});
+
+  const totalMetric = useMemo(
+    () => (metricCol ? rows.reduce((acc, r) => acc + toNum(r[metricCol]), 0) : rows.length),
+    [rows, metricCol]
+  );
+
+  const remainingDims = dimCols.filter((d) => !levels.includes(d));
+
+  const addBestSplit = () => {
+    if (remainingDims.length === 0) return;
+    let bestDim = remainingDims[0];
+    let bestSpread = -1;
+    for (const d of remainingDims) {
+      const grp = new Map<string, number>();
+      for (const r of rows) {
+        const k = String(r[d] ?? 'Unknown');
+        grp.set(k, (grp.get(k) || 0) + (metricCol ? toNum(r[metricCol]) : 1));
+      }
+      const vals = [...grp.values()];
+      const spread = vals.length > 1 ? Math.max(...vals) - Math.min(...vals) : 0;
+      if (spread > bestSpread) {
+        bestSpread = spread;
+        bestDim = d;
+      }
+    }
+    setLevels((prev) => [...prev, bestDim]);
+  };
+
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <span className="font-bold text-[#696E7B]">Drill Levels:</span>
+        {remainingDims.length > 0 && (
+          <>
+            <select
+              value=""
+              onChange={(e) => e.target.value && setLevels((prev) => [...prev, e.target.value])}
+              className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-[#D8E0EA] dark:border-slate-700 text-xs cursor-pointer"
+            >
+              <option value="">+ Add Split Dimension...</option>
+              {remainingDims.map((d) => (
+                <option key={d} value={d}>
+                  {labelOf(d)}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={addBestSplit}
+              className="px-2.5 py-1 rounded-lg bg-[#509EE3] hover:bg-[#3d8bd0] text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+            >
+              <Sparkles className="w-3 h-3" /> AI Auto-Split
+            </button>
+          </>
+        )}
+        {levels.length > 1 && (
+          <button
+            type="button"
+            onClick={() => {
+              setLevels(levels.slice(0, 1));
+              setSelectedPath({});
+            }}
+            className="text-[11px] text-rose-500 font-semibold hover:underline cursor-pointer"
+          >
+            Reset Tree
+          </button>
+        )}
+      </div>
+
+      <div className="flex gap-3 overflow-x-auto pb-2">
+        <div className="min-w-[180px] shrink-0 rounded-xl border-2 border-[#509EE3] bg-[#EEF6FC]/60 dark:bg-sky-500/10 p-3.5 flex flex-col justify-center">
+          <div className="text-[10px] font-bold uppercase text-[#509EE3]">Root Total</div>
+          <div className="text-xl font-extrabold tabular-nums text-[#22242B] dark:text-white mt-0.5">
+            {formatMetricValue(totalMetric, config.numberFormat, config.currencySymbol)}
+          </div>
+          <div className="text-[11px] text-[#696E7B] dark:text-slate-400">{metricCol ? labelOf(metricCol) : 'Records'}</div>
+        </div>
+
+        {levels.map((dim, lvlIdx) => {
+          let scoped = rows;
+          for (let p = 0; p < lvlIdx; p++) {
+            const picked = selectedPath[p];
+            if (picked) scoped = scoped.filter((r) => String(r[levels[p]] ?? 'Unknown') === picked);
+          }
+          const totals = new Map<string, number>();
+          for (const r of scoped) {
+            const k = String(r[dim] ?? 'Unknown');
+            totals.set(k, (totals.get(k) || 0) + (metricCol ? toNum(r[metricCol]) : 1));
+          }
+          const sorted = [...totals.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10);
+          const parentSum = Math.max(1, sorted.reduce((a, [, v]) => a + Math.abs(v), 0));
+          const maxNode = Math.max(1, ...sorted.map(([, v]) => Math.abs(v)));
+          const activeVal = selectedPath[lvlIdx] || sorted[0]?.[0];
+          const color = palette[lvlIdx % palette.length];
+
+          return (
+            <div key={dim} className="min-w-[235px] shrink-0 rounded-xl border border-[#E8EDF3] dark:border-slate-800 bg-white dark:bg-slate-900 p-3 space-y-1.5">
+              <div className="flex items-center justify-between text-[11px] font-extrabold uppercase text-[#696E7B] pb-1 border-b border-[#F0F3F6] dark:border-slate-800">
+                <span>{labelOf(dim)}</span>
+                <button
+                  type="button"
+                  onClick={() => setLevels((prev) => prev.filter((_, i) => i !== lvlIdx))}
+                  className="text-slate-400 hover:text-rose-500 cursor-pointer"
+                  title="Remove level"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+              {sorted.map(([name, val]) => {
+                const pct = Math.round((Math.abs(val) / parentSum) * 1000) / 10;
+                const barW = Math.round((Math.abs(val) / maxNode) * 100);
+                const isSelected = activeVal === name;
+                return (
+                  <button
+                    key={name}
+                    type="button"
+                    onClick={() => setSelectedPath((prev) => ({ ...prev, [lvlIdx]: name }))}
+                    className={`w-full text-left p-2 rounded-lg border transition cursor-pointer ${
+                      isSelected
+                        ? 'border-[#509EE3] bg-[#EEF6FC]/70 dark:bg-sky-500/15'
+                        : 'border-transparent hover:bg-[#F9FBFC] dark:hover:bg-slate-800/70'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between text-xs gap-2">
+                      <span className="font-semibold text-[#22242B] dark:text-slate-100 truncate">{name}</span>
+                      <span className="font-bold tabular-nums text-[#22242B] dark:text-white shrink-0">
+                        {formatMetricValue(val, 'compact', config.currencySymbol)}
+                      </span>
+                    </div>
+                    <div className="mt-1 flex items-center gap-2">
+                      <div className="flex-1 h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                        <div className="h-full rounded-full" style={{ width: `${barW}%`, background: color }} />
+                      </div>
+                      <span className="text-[10px] font-semibold text-slate-400 tabular-nums w-10 text-right">{pct}%</span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+};
+
+// ============================================================================
+// #3. Power BI Key Influencers Visual (Statistical Driver Cards + Lift Bars)
+// ============================================================================
+
+const KeyInfluencersVisual: React.FC<{
+  config: ChartConfig;
+  rows: Record<string, unknown>[];
+  palette: string[];
+}> = ({ config, rows, palette }) => {
+  const [selectedIdx, setSelectedIdx] = useState(0);
+  const active = rows[selectedIdx] || rows[0];
+  if (!active) return null;
+
+  const groupAvg = toNum(active.group_avg);
+  const overallAvg = toNum(active.overall_avg);
+  const maxBar = Math.max(Math.abs(groupAvg), Math.abs(overallAvg), 1);
+
+  return (
+    <div className="grid md:grid-cols-12 gap-4">
+      <div className="md:col-span-7 space-y-2 max-h-[420px] overflow-y-auto pr-1">
+        {rows.map((r, idx) => {
+          const delta = toNum(r.impact_delta);
+          const lift = toNum(r.lift_ratio);
+          const isPos = delta >= 0;
+          return (
+            <button
+              key={idx}
+              type="button"
+              onClick={() => setSelectedIdx(idx)}
+              className={`w-full text-left p-3 rounded-xl border flex items-center justify-between gap-3 transition cursor-pointer ${
+                idx === selectedIdx
+                  ? 'border-[#509EE3] bg-[#EEF6FC]/70 dark:bg-sky-500/15'
+                  : 'border-[#E8EDF3] dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-[#509EE3]/60'
+              }`}
+            >
+              <div className="min-w-0">
+                <div className="text-xs font-extrabold text-[#22242B] dark:text-white truncate">
+                  {String(r.influencer ?? '')}
+                </div>
+                <div className="text-[11px] text-[#696E7B] dark:text-slate-400">
+                  Group avg: <strong>{formatMetricValue(r.group_avg, config.numberFormat, config.currencySymbol)}</strong> · {String(r.sample_count ?? '')} records
+                </div>
+              </div>
+              <div
+                className={`px-3 py-1.5 rounded-full text-xs font-extrabold tabular-nums shrink-0 ${
+                  isPos ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400' : 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                }`}
+              >
+                {lift > 0 ? `${lift}x` : `${isPos ? '+' : ''}${delta}`}
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="md:col-span-5 rounded-xl border border-[#E8EDF3] dark:border-slate-800 bg-[#F9FBFC] dark:bg-slate-950 p-4 flex flex-col justify-center space-y-4">
+        <div>
+          <div className="text-[10.5px] font-bold uppercase text-[#509EE3]">Selected Driver Impact</div>
+          <div className="text-sm font-extrabold text-[#22242B] dark:text-white mt-0.5">{String(active.influencer ?? '')}</div>
+          <div className="text-xs text-[#696E7B] dark:text-slate-400 mt-1">
+            Shifts average by{' '}
+            <strong className={toNum(active.impact_delta) >= 0 ? 'text-emerald-600' : 'text-rose-600'}>
+              {toNum(active.impact_delta) >= 0 ? '+' : ''}
+              {formatMetricValue(active.impact_delta, config.numberFormat, config.currencySymbol)}
+            </strong>{' '}
+            compared to the overall mean.
+          </div>
+        </div>
+        <div className="space-y-3 text-xs">
+          <div>
+            <div className="flex justify-between font-bold mb-1">
+              <span>{String(active.factor_value ?? 'Selected')}</span>
+              <span className="tabular-nums">{formatMetricValue(groupAvg, config.numberFormat, config.currencySymbol)}</span>
+            </div>
+            <div className="h-5 rounded-lg bg-slate-200 dark:bg-slate-800 overflow-hidden">
+              <div className="h-full rounded-lg" style={{ width: `${Math.round((Math.abs(groupAvg) / maxBar) * 100)}%`, background: palette[0] }} />
+            </div>
+          </div>
+          <div>
+            <div className="flex justify-between font-semibold text-[#696E7B] mb-1">
+              <span>Overall Average</span>
+              <span className="tabular-nums">{formatMetricValue(overallAvg, config.numberFormat, config.currencySymbol)}</span>
+            </div>
+            <div className="h-5 rounded-lg bg-slate-200 dark:bg-slate-800 overflow-hidden">
+              <div className="h-full rounded-lg bg-slate-400" style={{ width: `${Math.round((Math.abs(overallAvg) / maxBar) * 100)}%` }} />
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+// ============================================================================
+// #7. Tableau Small Multiples (Synchronized Trellis Grid)
+// ============================================================================
+
+const SmallMultiplesVisual: React.FC<{
+  config: ChartConfig;
+  rows: Record<string, unknown>[];
+  columns: { name: string; type: string }[];
+  palette: string[];
+  darkMode: boolean;
+}> = ({ config, rows, columns, palette, darkMode }) => {
+  const textCols = columns.filter((c) => !isNumericCol(c, rows) && !isIdName(c.name)).map((c) => c.name);
+  const numCols = columns.filter((c) => isNumericCol(c, rows) && !isIdName(c.name)).map((c) => c.name);
+  const facetCol = config.format?.smallMultipleField || config.seriesField || textCols[1] || textCols[0] || '';
+  const xCol = textCols.find((c) => c !== facetCol) || textCols[0] || columns[0]?.name || '';
+  const yCol = (config.yFields || []).find((f) => numCols.includes(f)) || numCols[0] || '';
+
+  const groups = useMemo(() => {
+    const map = new Map<string, Record<string, unknown>[]>();
+    for (const r of rows) {
+      const k = String(r[facetCol] ?? 'Other');
+      if (!map.has(k)) map.set(k, []);
+      map.get(k)!.push(r);
+    }
+    return [...map.entries()].slice(0, 12);
+  }, [rows, facetCol]);
+
+  const sharedMax = useMemo(
+    () => Math.max(1, ...rows.map((r) => toNum(r[yCol]))),
+    [rows, yCol]
+  );
+
+  return (
+    <div className="grid sm:grid-cols-2 xl:grid-cols-3 gap-3">
+      {groups.map(([facetVal, grpRows], idx) => (
+        <div
+          key={facetVal}
+          className="rounded-xl border border-[#E8EDF3] dark:border-slate-800 bg-white dark:bg-slate-900 p-3 space-y-2"
+        >
+          <div className="flex items-center justify-between text-xs font-extrabold text-[#22242B] dark:text-white border-b border-[#F0F3F6] dark:border-slate-800 pb-1.5">
+            <span className="truncate">{facetVal}</span>
+            <span className="text-[10px] text-slate-400">{grpRows.length} pts</span>
+          </div>
+          <div className="space-y-1.5 max-h-48 overflow-y-auto">
+            {grpRows.slice(0, 8).map((r, rIdx) => {
+              const val = toNum(r[yCol]);
+              const pct = Math.min(100, Math.round((Math.abs(val) / sharedMax) * 100));
+              return (
+                <div key={rIdx} className="text-[11px]">
+                  <div className="flex justify-between gap-2">
+                    <span className={`truncate ${darkMode ? 'text-slate-300' : 'text-[#4C5773]'}`}>{String(r[xCol] ?? '')}</span>
+                    <span className="font-bold tabular-nums shrink-0">{formatMetricValue(val, 'compact', config.currencySymbol)}</span>
+                  </div>
+                  <div className="h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden mt-0.5">
+                    <div className="h-full rounded-full" style={{ width: `${pct}%`, background: palette[idx % palette.length] }} />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+};
+
+// ============================================================================
+// #7. Auto Cohort Retention Heatmap Matrix (Month 0 -> Month 6)
+// ============================================================================
+
+const CohortRetentionVisual: React.FC<{
+  rows: Record<string, unknown>[];
+  columns: { name: string; type: string }[];
+}> = ({ rows, columns }) => {
+  const monthCols = columns.map((c) => c.name).filter((n) => /^m\d+$/i.test(n));
+  return (
+    <div className="overflow-x-auto rounded-xl border border-[#E8EDF3] dark:border-slate-800">
+      <table className="w-full text-xs text-center border-collapse">
+        <thead className="bg-[#F9FBFC] dark:bg-slate-800/90 text-[#4C5773] dark:text-slate-300">
+          <tr>
+            <th className="px-3 py-2 text-left font-bold">Cohort</th>
+            <th className="px-3 py-2 font-bold">Users</th>
+            {monthCols.map((mc) => (
+              <th key={mc} className="px-2.5 py-2 font-bold uppercase">
+                {mc}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-[#F0F3F6] dark:divide-slate-800">
+          {rows.map((r, i) => (
+            <tr key={i}>
+              <td className="px-3 py-2 text-left font-bold text-[#22242B] dark:text-white whitespace-nowrap">{String(r.cohort ?? '')}</td>
+              <td className="px-3 py-2 font-semibold tabular-nums text-[#696E7B] dark:text-slate-300">{toNum(r.cohort_size).toLocaleString()}</td>
+              {monthCols.map((mc) => {
+                const pct = toNum(r[mc]);
+                const alpha = Math.min(0.92, Math.max(0.06, pct / 100));
+                return (
+                  <td
+                    key={mc}
+                    className="px-2.5 py-2 font-bold tabular-nums"
+                    style={{
+                      backgroundColor: pct > 0 ? `rgba(37, 99, 235, ${alpha})` : 'transparent',
+                      color: pct >= 45 ? '#ffffff' : undefined
+                    }}
+                  >
+                    {pct > 0 ? `${pct}%` : '—'}
+                  </td>
+                );
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 };
