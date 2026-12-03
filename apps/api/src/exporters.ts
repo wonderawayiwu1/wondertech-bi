@@ -218,12 +218,13 @@ async function buildCubeAndSlicers(workspaceId: string, dashboard: Dashboard): P
       }
     }
 
-    // Include ALL additive numeric measures (including postal_votes etc., excluding real zip/postal_code/lat/lng/id/year)
+    // Include ALL additive numeric measures based on real DuckDB SQL numeric types (excluding only true IDs/zip/postal_code/lat/lng/year)
     const numCols = fact.columns
       .filter(
         (c) =>
           (c.isMeasure && measureAggregation(c.name) === 'SUM') ||
-          (c.semanticType === 'numeric' && !/(^id$|_id$|^sn$|^sno$|zip|postcode|postal_code|lat|lng|lon|year)/i.test(c.name))
+          (/(INT|DOUBLE|FLOAT|DECIMAL|NUMERIC|REAL|HUGEINT|BIGINT)/i.test(c.type) &&
+            !/(^id$|_id$|^sn$|^sno$|^sr_?no$|zip|zipcode|postcode|postal_?code|lat$|latitude|lng|lon$|longitude|^year$)/i.test(c.name))
       )
       .slice(0, 12);
     const metricSelects = [

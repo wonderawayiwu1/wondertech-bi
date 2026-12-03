@@ -198,7 +198,7 @@ export async function listTables(workspaceId: string): Promise<string[]> {
 // ============================================================================
 
 const NON_MEASURE_NAME =
-  /(^id$|_id$|^id_|^s_?no$|^sn$|^sr_?no$|^serial|_no$|^no$|uuid|guid|_key$|_code$|code_|zip|postal|prefix|lat$|latitude|^lat_|_lat_|lng|lon$|longitude|^long$|phone|year|month|^day|week|quarter|_num$|number|sequential|sequence|seq$|index|rank|order_item_id|item_id|version|age_group|name_lenght|name_length|description_lenght|description_length|photos_qty)/i;
+  /(^id$|_id$|^id_|^s_?no$|^sn$|^sr_?no$|^serial|_no$|^no$|uuid|guid|_key$|_code$|code_|zip|postal_?code|postcode|prefix|lat$|latitude|^lat_|_lat_|lng|lon$|longitude|^long$|phone|year|month|^day|week|quarter|_num$|number|sequential|sequence|seq$|index|rank|order_item_id|item_id|version|age_group|name_lenght|name_length|description_lenght|description_length|photos_qty)/i;
 const MEASURE_HINT =
   /(revenue|sales|amount|price|value|total|cost|profit|margin|qty|quantity|units|freight|payment|spend|income|budget|fee|tax|discount|weight|volume|score|rating|count)/i;
 const NUMERIC_TYPE = /(INT|DOUBLE|FLOAT|DECIMAL|NUMERIC|REAL|HUGEINT|BIGINT)/i;
