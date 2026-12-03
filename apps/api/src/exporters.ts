@@ -582,7 +582,15 @@ export async function generateOfflineInteractiveHtml(
       .modal { padding: 8px; }
       .modal-inner { width: 96vw; height: 90vh; padding: 14px; border-radius: 14px; }
     }
-    @media print { .toolbar, .slicer-bar, .card-actions { display: none !important; } body { background: #fff; color: #000; } .card { break-inside: avoid; } }
+    @media print {
+      @page { margin: 12mm; }
+      .toolbar, .slicer-bar, .card-actions, .tabs, .hero-home-btn { display: none !important; }
+      html, body { height: auto !important; overflow: visible !important; background: #fff !important; color: #0f172a !important; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+      *, *::before, *::after { animation: none !important; transition: none !important; }
+      .container { padding: 0 !important; max-width: none !important; }
+      .card, .exec-box, .hero-banner { break-inside: avoid !important; page-break-inside: avoid !important; box-shadow: none !important; }
+      .tbl-wrap { max-height: none !important; overflow: visible !important; }
+    }
   </style>
 </head>
 <body>
