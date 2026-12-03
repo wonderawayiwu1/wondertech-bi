@@ -262,6 +262,8 @@ export async function generateOfflineInteractiveHtml(
   const { totalSourceRows, cubeMode, cubeRows, slicerOptions } = await buildCubeAndSlicers(workspaceId, dashboard);
 
   const cardData: Record<string, OfflineCardPayload> = {};
+  const sliceDeadline = Date.now() + 7000; // Hard 7s budget so HTML download is ALWAYS fast!
+
   for (const page of dashboard.pages) {
     const pageSlicers = page.slicers || [];
     for (const card of page.cards) {
@@ -271,22 +273,31 @@ export async function generateOfflineInteractiveHtml(
         try {
           const res = await runRawSql(workspaceId, q.sql, { maxRows: 2000 });
           const bySlicer: Record<string, Record<string, Record<string, unknown>[]>> = {};
+          const colNamesLower = new Set(res.columns.map((c) => c.name.toLowerCase()));
 
-          // Pre-compute EXACT DuckDB results for every slicer on this page (up to 65 values per slicer, e.g. all states/regions/departments/months)
-          // so filtered SQL KPIs (WHERE ...), window functions, and multi-hop joins are 100% exact offline!
+          // Pre-compute EXACT DuckDB results for page slicers in parallel batches (skip if card already has the exact slicer column in its rows and is a table!)
           for (const sl of pageSlicers) {
+            if (Date.now() > sliceDeadline) break;
             const vals = slicerOptions[sl.column] || [];
-            if (vals.length > 0 && vals.length <= 65) {
+            const alreadyHasCol = colNamesLower.has(sl.column.toLowerCase()) && (q.chartConfig.chartType === 'table' || q.chartConfig.chartType === 'pivot');
+            if (!alreadyHasCol && vals.length > 0 && vals.length <= 50) {
               const sliceMap: Record<string, Record<string, unknown>[]> = {};
-              for (const val of vals) {
-                try {
-                  const sRes = await runDashboardFilteredSql(workspaceId, q.sql, [
-                    { table: sl.table, column: sl.column, values: [val] }
-                  ]);
-                  sliceMap[val] = sRes.rows.slice(0, 200);
-                } catch {
-                  // skip if this card's table is unrelated to this slicer
-                }
+              const batchSize = 8;
+              for (let i = 0; i < vals.length; i += batchSize) {
+                if (Date.now() > sliceDeadline) break;
+                const batch = vals.slice(i, i + batchSize);
+                await Promise.all(
+                  batch.map(async (val) => {
+                    try {
+                      const sRes = await runDashboardFilteredSql(workspaceId, q.sql, [
+                        { table: sl.table, column: sl.column, values: [val] }
+                      ]);
+                      sliceMap[val] = sRes.rows.slice(0, 80);
+                    } catch {
+                      // skip if card table is unrelated
+                    }
+                  })
+                );
               }
               if (Object.keys(sliceMap).length > 0) {
                 bySlicer[sl.column] = sliceMap;
