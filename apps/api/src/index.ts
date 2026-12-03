@@ -63,6 +63,7 @@ import {
 import { testExternalConnection, importExternalTablesToDuckDB } from './connectors.js';
 import {
   compileVisualQuery,
+  compileVisualCountQuery,
   runDashboardFilteredSql,
   explainSpikeOrDrop,
   applyDataPrepTransform,
@@ -463,9 +464,17 @@ app.get('/api/v1/workspaces/:workspaceId/tables', { preHandler: requireAuth }, a
 
 app.get('/api/v1/workspaces/:workspaceId/tables/:table/preview', { preHandler: requireAuth }, async (request) => {
   const { workspaceId, table } = request.params as { workspaceId: string; table: string };
-  const { limit } = request.query as { limit?: string };
-  const lim = Math.min(1000, Math.max(10, Number(limit || 100)));
-  return runRawSql(workspaceId, `SELECT * FROM ${quoteIdent(table)} LIMIT ${lim}`, { maxRows: lim });
+  const { limit, offset } = request.query as { limit?: string; offset?: string };
+  const lim = Math.min(1000, Math.max(10, Number(limit || 50)));
+  const off = Math.max(0, Math.floor(Number(offset || 0)));
+  const [res, cntRes] = await Promise.all([
+    runRawSql(workspaceId, `SELECT * FROM ${quoteIdent(table)} LIMIT ${lim} OFFSET ${off}`, { maxRows: lim }),
+    runRawSql(workspaceId, `SELECT COUNT(*) AS cnt FROM ${quoteIdent(table)}`, { maxRows: 1 })
+  ]);
+  return {
+    ...res,
+    totalSourceRows: Number(cntRes.rows[0]?.cnt ?? res.rowCount)
+  };
 });
 
 app.delete('/api/v1/workspaces/:workspaceId/tables/:table', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
@@ -883,6 +892,18 @@ app.post('/api/v1/workspaces/:workspaceId/query/visual', { preHandler: requireAu
   const { workspaceId } = request.params as { workspaceId: string };
   const ast = request.body as VisualQueryAST;
   const sql = compileVisualQuery(workspaceId, ast);
+  const isRawBrowse = (!ast.dimensions || ast.dimensions.length === 0) && (!ast.metrics || ast.metrics.length === 0);
+  if (isRawBrowse) {
+    const countSql = compileVisualCountQuery(workspaceId, ast);
+    const [res, cntRes] = await Promise.all([
+      runRawSql(workspaceId, sql, { maxRows: Math.min(5000, ast.limit || 1000) }),
+      runRawSql(workspaceId, countSql, { maxRows: 1 })
+    ]);
+    return {
+      ...res,
+      totalSourceRows: Number(cntRes.rows[0]?.cnt ?? res.rowCount)
+    };
+  }
   return runRawSql(workspaceId, sql);
 });
 

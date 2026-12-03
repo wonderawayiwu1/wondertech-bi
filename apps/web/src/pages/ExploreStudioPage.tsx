@@ -93,9 +93,13 @@ export const ExploreStudioPage: React.FC<ExploreStudioPageProps> = ({
     metrics: [],
     filters: [],
     orderBy: [],
-    limit: 100,
+    limit: 50,
+    offset: 0,
     topN: { enabled: false, n: 10, groupOthers: true }
   });
+  const [serverPage, setServerPage] = useState(1);
+  const [serverPageSize, setServerPageSize] = useState(50);
+  const [jumpPageInput, setJumpPageInput] = useState('');
 
   const [sqlText, setSqlText] = useState('');
   const [nlSqlPrompt, setNlSqlPrompt] = useState('');
@@ -169,9 +173,11 @@ export const ExploreStudioPage: React.FC<ExploreStudioPageProps> = ({
             metrics: [],
             filters: [],
             orderBy: [],
-            limit: 100,
+            limit: serverPageSize,
+            offset: 0,
             topN: { enabled: false, n: 10, groupOthers: true }
           };
+          setServerPage(1);
           setAst(initAst);
           const pretty = initial.name.replace(/_/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase());
           setChartConfig((prev) => ({ ...prev, title: pretty, chartType: 'bar' }));
@@ -230,6 +236,7 @@ export const ExploreStudioPage: React.FC<ExploreStudioPageProps> = ({
   const runVisualAst = async (overrideAst?: VisualQueryAST, switchChart?: boolean) => {
     const targetAst = overrideAst || ast;
     if (!targetAst.baseTable) return;
+    if (!overrideAst) setServerPage(1);
     setRunning(true);
     setError('');
     setSqlFix(null);
@@ -426,8 +433,10 @@ export const ExploreStudioPage: React.FC<ExploreStudioPageProps> = ({
                   metrics: [],
                   filters: [],
                   orderBy: [],
-                  limit: 100
+                  limit: serverPageSize,
+                  offset: 0
                 };
+                setServerPage(1);
                 setAst(nextAst);
                 setChartConfig((prev) => ({
                   ...prev,
@@ -1092,15 +1101,113 @@ export const ExploreStudioPage: React.FC<ExploreStudioPageProps> = ({
           </div>
         )}
 
-        <div className="flex-1 p-5 overflow-auto">
+        <div className="flex-1 p-5 overflow-auto space-y-3">
           {result ? (
-            <VisualRenderer
-              config={activeConfigForRender}
-              rows={result.rows}
-              columns={result.columns}
-              darkMode={darkMode}
-              height="auto"
-            />
+            <>
+              <VisualRenderer
+                config={activeConfigForRender}
+                rows={result.rows}
+                columns={result.columns}
+                darkMode={darkMode}
+                height="auto"
+              />
+              {viewMode === 'table' && (result.totalSourceRows ?? 0) > 0 && ast.dimensions.length === 0 && ast.metrics.length === 0 && (() => {
+                const totalRows = result.totalSourceRows ?? result.rowCount;
+                const totalPages = Math.max(1, Math.ceil(totalRows / serverPageSize));
+                const startRow = totalRows === 0 ? 0 : (serverPage - 1) * serverPageSize + 1;
+                const endRow = Math.min(totalRows, (serverPage - 1) * serverPageSize + result.rows.length);
+                const goToServerPage = (nextPage: number, nextSize = serverPageSize) => {
+                  const maxP = Math.max(1, Math.ceil(totalRows / nextSize));
+                  const clamped = Math.min(maxP, Math.max(1, nextPage));
+                  setServerPage(clamped);
+                  setServerPageSize(nextSize);
+                  const nextAst: VisualQueryAST = {
+                    ...ast,
+                    limit: nextSize,
+                    offset: (clamped - 1) * nextSize
+                  };
+                  setAst(nextAst);
+                  void runVisualAst(nextAst, false);
+                };
+                return (
+                  <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-2.5 rounded-xl border border-[#E8EDF3] dark:border-slate-800 bg-[#F9FBFC] dark:bg-slate-900/70 text-xs">
+                    <div className="flex items-center gap-3 flex-wrap text-[#4C5773] dark:text-slate-300">
+                      <span>
+                        Showing <strong>{startRow.toLocaleString()}–{endRow.toLocaleString()}</strong> of{' '}
+                        <strong className="text-[#22242B] dark:text-white">{totalRows.toLocaleString()}</strong> total rows (DuckDB live pagination)
+                      </span>
+                      <label className="inline-flex items-center gap-1.5 text-[11px]">
+                        <span className="text-[#696E7B]">Rows / page:</span>
+                        <select
+                          value={serverPageSize}
+                          onChange={(e) => goToServerPage(1, Number(e.target.value))}
+                          className="px-2 py-0.5 rounded-lg bg-white dark:bg-slate-950 border border-[#D8E0EA] dark:border-slate-700 font-semibold text-[#22242B] dark:text-white cursor-pointer"
+                        >
+                          {[25, 50, 100, 250, 500].map((sz) => (
+                            <option key={sz} value={sz}>{sz}</option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <button
+                        type="button"
+                        disabled={running || serverPage <= 1}
+                        onClick={() => goToServerPage(1)}
+                        className="px-2.5 py-1 rounded-lg border border-[#D8E0EA] dark:border-slate-700 bg-white dark:bg-slate-950 font-semibold disabled:opacity-40 hover:border-[#509EE3] cursor-pointer"
+                      >
+                        « First
+                      </button>
+                      <button
+                        type="button"
+                        disabled={running || serverPage <= 1}
+                        onClick={() => goToServerPage(serverPage - 1)}
+                        className="px-2.5 py-1 rounded-lg border border-[#D8E0EA] dark:border-slate-700 bg-white dark:bg-slate-950 font-semibold disabled:opacity-40 hover:border-[#509EE3] cursor-pointer"
+                      >
+                        ‹ Prev
+                      </button>
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          const n = Number(jumpPageInput);
+                          if (Number.isFinite(n) && n >= 1) goToServerPage(n);
+                          setJumpPageInput('');
+                        }}
+                        className="inline-flex items-center gap-1 px-2 text-[11px]"
+                      >
+                        <span>Page</span>
+                        <input
+                          type="number"
+                          min={1}
+                          max={totalPages}
+                          value={jumpPageInput}
+                          onChange={(e) => setJumpPageInput(e.target.value)}
+                          placeholder={String(serverPage)}
+                          className="w-16 px-1.5 py-0.5 rounded-md bg-white dark:bg-slate-950 border border-[#D8E0EA] dark:border-slate-700 text-center font-bold tabular-nums"
+                        />
+                        <span>of <strong>{totalPages.toLocaleString()}</strong></span>
+                      </form>
+                      <button
+                        type="button"
+                        disabled={running || serverPage >= totalPages}
+                        onClick={() => goToServerPage(serverPage + 1)}
+                        className="px-2.5 py-1 rounded-lg border border-[#D8E0EA] dark:border-slate-700 bg-white dark:bg-slate-950 font-semibold disabled:opacity-40 hover:border-[#509EE3] cursor-pointer"
+                      >
+                        Next ›
+                      </button>
+                      <button
+                        type="button"
+                        disabled={running || serverPage >= totalPages}
+                        onClick={() => goToServerPage(totalPages)}
+                        className="px-2.5 py-1 rounded-lg border border-[#D8E0EA] dark:border-slate-700 bg-white dark:bg-slate-950 font-semibold disabled:opacity-40 hover:border-[#509EE3] cursor-pointer"
+                      >
+                        Last »
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
+            </>
           ) : (
             <div className="h-[400px] flex items-center justify-center text-xs text-[#8D93A5]">
               {running ? 'Running DuckDB query...' : 'Select a dataset or ask WonderBot on the right to begin.'}
@@ -1155,7 +1262,11 @@ export const ExploreStudioPage: React.FC<ExploreStudioPageProps> = ({
         <div className="flex items-center gap-3 text-[11.5px] text-[#696E7B] dark:text-slate-400">
           {result && (
             <>
-              <span className="font-medium">Showing {result.rowCount.toLocaleString()} rows</span>
+              <span className="font-medium">
+                {result.totalSourceRows && result.totalSourceRows > result.rowCount
+                  ? `Showing ${((serverPage - 1) * serverPageSize + 1).toLocaleString()}–${Math.min(result.totalSourceRows, (serverPage - 1) * serverPageSize + result.rows.length).toLocaleString()} of ${result.totalSourceRows.toLocaleString()} rows`
+                  : `Showing ${result.rowCount.toLocaleString()} rows`}
+              </span>
               <span className="inline-flex items-center gap-0.5">
                 ⚡ {result.executionMs}ms
               </span>

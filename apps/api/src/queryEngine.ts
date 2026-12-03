@@ -219,7 +219,23 @@ export function compileVisualQuery(workspaceId: string, ast: VisualQueryAST): st
   }
 
   const limitSql = ast.limit ? `LIMIT ${ast.limit}` : 'LIMIT 1000';
-  return `${baseQuery}${orderSql ? `${orderSql}\n` : ''}${limitSql}`;
+  const offsetSql = ast.offset && ast.offset > 0 ? ` OFFSET ${Math.floor(ast.offset)}` : '';
+  return `${baseQuery}${orderSql ? `${orderSql}\n` : ''}${limitSql}${offsetSql}`;
+}
+
+export function compileVisualCountQuery(workspaceId: string, ast: VisualQueryAST): string {
+  const rels = store.data.relationships.filter((r) => r.workspaceId === workspaceId && isUsableRelationship(r));
+  const neededTables = new Set<string>([ast.baseTable]);
+  for (const f of ast.filters) neededTables.add(f.table);
+  const joins = findJoinPlan(ast.baseTable, neededTables, rels);
+  const joinSql = joins
+    .map(
+      (j) =>
+        `${j.joinType} JOIN ${quoteIdent(j.toTable)} ON ${quoteIdent(j.fromTable)}.${quoteIdent(j.fromColumn)} = ${quoteIdent(j.toTable)}.${quoteIdent(j.toColumn)}`
+    )
+    .join('\n');
+  const whereSql = ast.filters.length > 0 ? `\nWHERE ${ast.filters.map(buildFilterExpr).join(' AND ')}` : '';
+  return `SELECT COUNT(*) AS cnt FROM ${quoteIdent(ast.baseTable)}${joinSql ? `\n${joinSql}` : ''}${whereSql}`;
 }
 
 export interface DashboardFilter {

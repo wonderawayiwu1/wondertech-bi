@@ -344,6 +344,7 @@ export interface VisualQueryAST {
   filters: QueryFilter[];
   orderBy: QueryOrder[];
   limit?: number;
+  offset?: number;
   topN?: {
     enabled: boolean;
     n: number;

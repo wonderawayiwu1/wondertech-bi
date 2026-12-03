@@ -42,6 +42,9 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
   const [tables, setTables] = useState<TableSchema[]>([]);
   const [selectedTable, setSelectedTable] = useState<string>('');
   const [preview, setPreview] = useState<QueryResult | null>(null);
+  const [previewPage, setPreviewPage] = useState(1);
+  const [previewPageSize, setPreviewPageSize] = useState(50);
+  const [previewJump, setPreviewJump] = useState('');
   const [suggestions, setSuggestions] = useState<CleaningSuggestion[]>([]);
   const [uploadMode, setUploadMode] = useState<'separate' | 'append'>('separate');
   const [appendTargetName, setAppendTargetName] = useState('merged_dataset');
@@ -179,9 +182,10 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
     apiFetch<typeof aiSuggestions>(`/api/v1/workspaces/${workspaceId}/prep/ai-suggestions`).then(setAiSuggestions).catch(() => {});
   };
 
-  const refreshPreviewNow = (tblName: string) => {
+  const refreshPreviewNow = (tblName: string, page = previewPage, size = previewPageSize) => {
     if (!tblName) return;
-    apiFetch<QueryResult>(`/api/v1/workspaces/${workspaceId}/tables/${encodeURIComponent(tblName)}/preview?limit=100`)
+    const off = Math.max(0, (page - 1) * size);
+    apiFetch<QueryResult>(`/api/v1/workspaces/${workspaceId}/tables/${encodeURIComponent(tblName)}/preview?limit=${size}&offset=${off}`)
       .then(setPreview)
       .catch(() => {});
   };
@@ -270,17 +274,24 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
   }, [workspaceId]);
 
   useEffect(() => {
+    setPreviewPage(1);
+  }, [workspaceId, selectedTable]);
+
+  useEffect(() => {
     if (!selectedTable) {
       setPreview(null);
       return;
     }
-    apiFetch<QueryResult>(`/api/v1/workspaces/${workspaceId}/tables/${encodeURIComponent(selectedTable)}/preview?limit=60`)
+    const off = Math.max(0, (previewPage - 1) * previewPageSize);
+    apiFetch<QueryResult>(
+      `/api/v1/workspaces/${workspaceId}/tables/${encodeURIComponent(selectedTable)}/preview?limit=${previewPageSize}&offset=${off}`
+    )
       .then(setPreview)
       .catch((err) => {
         setPreview(null);
         setStatusMsg(`Preview failed: ${err instanceof Error ? err.message : String(err)}`);
       });
-  }, [workspaceId, selectedTable, tables.length]);
+  }, [workspaceId, selectedTable, tables.length, previewPage, previewPageSize]);
 
   const handleFiles = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
@@ -2263,7 +2274,7 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
                           {preview.rows.map((r, i) => (
                             <tr key={i} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
                               <td className="px-2.5 py-1.5 text-[10.5px] text-slate-400 border-r border-slate-100 dark:border-slate-800 text-center tabular-nums">
-                                {i + 1}
+                                {((previewPage - 1) * previewPageSize + i + 1).toLocaleString()}
                               </td>
                               {preview.columns.map((col) => (
                                 <td
@@ -2286,6 +2297,94 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
                         </tbody>
                       </table>
                     </div>
+
+                    {/* Full-Dataset Server-Side DuckDB Pagination Bar (supports 200M+ rows) */}
+                    {(() => {
+                      const totalRows = preview.totalSourceRows ?? activeSchema.rowCount ?? preview.rowCount;
+                      const totalPages = Math.max(1, Math.ceil(totalRows / previewPageSize));
+                      const startRow = totalRows === 0 ? 0 : (previewPage - 1) * previewPageSize + 1;
+                      const endRow = Math.min(totalRows, (previewPage - 1) * previewPageSize + preview.rows.length);
+                      return (
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-[11.5px] text-slate-600 dark:text-slate-300">
+                          <div className="flex items-center gap-3 flex-wrap">
+                            <span>
+                              Showing <strong>{startRow.toLocaleString()}–{endRow.toLocaleString()}</strong> of{' '}
+                              <strong className="text-slate-900 dark:text-white">{totalRows.toLocaleString()}</strong> rows
+                            </span>
+                            <label className="inline-flex items-center gap-1.5">
+                              <span className="text-slate-400">Rows/page:</span>
+                              <select
+                                value={previewPageSize}
+                                onChange={(e) => {
+                                  setPreviewPageSize(Number(e.target.value));
+                                  setPreviewPage(1);
+                                }}
+                                className="px-2 py-0.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 font-semibold cursor-pointer"
+                              >
+                                {[25, 50, 100, 250, 500].map((sz) => (
+                                  <option key={sz} value={sz}>{sz}</option>
+                                ))}
+                              </select>
+                            </label>
+                          </div>
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <button
+                              type="button"
+                              disabled={previewPage <= 1}
+                              onClick={() => setPreviewPage(1)}
+                              className="px-2 py-0.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-semibold disabled:opacity-40 hover:border-indigo-400 cursor-pointer"
+                            >
+                              « First
+                            </button>
+                            <button
+                              type="button"
+                              disabled={previewPage <= 1}
+                              onClick={() => setPreviewPage((p) => Math.max(1, p - 1))}
+                              className="px-2 py-0.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-semibold disabled:opacity-40 hover:border-indigo-400 cursor-pointer"
+                            >
+                              ‹ Prev
+                            </button>
+                            <form
+                              onSubmit={(e) => {
+                                e.preventDefault();
+                                const n = Number(previewJump);
+                                if (Number.isFinite(n) && n >= 1) setPreviewPage(Math.min(totalPages, Math.floor(n)));
+                                setPreviewJump('');
+                              }}
+                              className="inline-flex items-center gap-1 px-1"
+                            >
+                              <span>Page</span>
+                              <input
+                                type="number"
+                                min={1}
+                                max={totalPages}
+                                value={previewJump}
+                                onChange={(e) => setPreviewJump(e.target.value)}
+                                placeholder={String(previewPage)}
+                                className="w-16 px-1.5 py-0.5 rounded-md bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-center font-bold tabular-nums"
+                              />
+                              <span>of <strong>{totalPages.toLocaleString()}</strong></span>
+                            </form>
+                            <button
+                              type="button"
+                              disabled={previewPage >= totalPages}
+                              onClick={() => setPreviewPage((p) => Math.min(totalPages, p + 1))}
+                              className="px-2 py-0.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-semibold disabled:opacity-40 hover:border-indigo-400 cursor-pointer"
+                            >
+                              Next ›
+                            </button>
+                            <button
+                              type="button"
+                              disabled={previewPage >= totalPages}
+                              onClick={() => setPreviewPage(totalPages)}
+                              className="px-2 py-0.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 font-semibold disabled:opacity-40 hover:border-indigo-400 cursor-pointer"
+                            >
+                              Last »
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
                 );
               })()}
