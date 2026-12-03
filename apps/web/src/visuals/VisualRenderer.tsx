@@ -191,7 +191,7 @@ export const VisualRenderer: React.FC<VisualRendererProps> = (props) => {
       : [];
   const config: ChartConfig = {
     ...(props.config || ({} as ChartConfig)),
-    palette: props.config?.palette || 'metabase',
+    palette: props.config?.palette || 'powerbi',
     numberFormat: props.config?.numberFormat || 'number',
     chartType: props.config?.chartType || 'bar',
     yFields: Array.isArray(props.config?.yFields) ? props.config.yFields : []

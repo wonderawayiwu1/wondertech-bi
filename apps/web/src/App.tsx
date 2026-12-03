@@ -250,7 +250,7 @@ export function App() {
           chartType: 'table',
           title: hit.title,
           yFields: [],
-          palette: 'metabase',
+          palette: 'powerbi',
           numberFormat: 'number'
         }
       });

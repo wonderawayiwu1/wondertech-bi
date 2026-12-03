@@ -115,7 +115,7 @@ export const ExploreStudioPage: React.FC<ExploreStudioPageProps> = ({
     chartType: 'bar',
     title: '',
     yFields: [],
-    palette: 'metabase',
+    palette: 'powerbi',
     numberFormat: 'number',
     currencySymbol: '$',
     showLegend: true,
@@ -1029,8 +1029,8 @@ export const ExploreStudioPage: React.FC<ExploreStudioPageProps> = ({
                 onChange={(e) => setChartConfig({ ...chartConfig, palette: e.target.value as ColorPaletteId })}
                 className="w-full px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-[#D8E0EA] dark:border-slate-700"
               >
-                <option value="metabase">Metabase Classic</option>
                 <option value="powerbi">Power BI Corporate</option>
+                <option value="metabase">Metabase Classic</option>
                 <option value="tableau">Tableau 10</option>
                 <option value="emerald">Finance Emerald</option>
                 <option value="midnight">Midnight</option>
@@ -1366,7 +1366,7 @@ export const ExploreStudioPage: React.FC<ExploreStudioPageProps> = ({
                     title: `Drivers by ${explainResult.dimensionUsed}`,
                     xField: 'label',
                     yFields: ['contribution'],
-                    palette: 'metabase',
+                    palette: 'powerbi',
                     numberFormat: chartConfig.numberFormat,
                     currencySymbol: '$'
                   }}

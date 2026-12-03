@@ -455,7 +455,7 @@ function inferBestChartConfig(
       xField: dimCols[0],
       yFields: [base],
       secondaryYField: pctCols[0],
-      palette: 'metabase',
+      palette: 'powerbi',
       numberFormat: 'number',
       currencySymbol: '$',
       showLegend: true,
@@ -475,7 +475,7 @@ function inferBestChartConfig(
     yFields: numericCols.length > 0 ? numericCols.slice(0, 2) : [columns[columns.length - 1]?.name].filter(Boolean),
     secondaryYField: chartType === 'combo' && numericCols.length >= 2 ? numericCols[1] : undefined,
     seriesField: dimCols.length >= 2 ? dimCols[1] : undefined,
-    palette: 'metabase',
+    palette: 'powerbi',
     numberFormat: isPercent ? 'percent' : isCurrency ? 'currency' : 'number',
     currencySymbol: '$',
     showLegend: true,
@@ -686,7 +686,7 @@ function buildDeterministicAnalysisPlan(
         chartType: 'kpi',
         title,
         yFields: [alias],
-        palette: idx === 0 ? 'powerbi' : 'emerald',
+        palette: 'powerbi',
         numberFormat: fmtFor(m),
         currencySymbol: '$'
       },
@@ -705,7 +705,7 @@ function buildDeterministicAnalysisPlan(
       chartType: 'kpi',
       title: 'Total Records',
       yFields: ['record_count'],
-      palette: 'tableau',
+      palette: 'powerbi',
       numberFormat: 'integer'
     },
     pageName: 'Executive Overview',
@@ -769,7 +769,7 @@ function buildDeterministicAnalysisPlan(
         title,
         xField: dim.col,
         yFields: [primaryMetric.name],
-        palette: idx % 2 === 0 ? 'powerbi' : 'tableau',
+        palette: 'powerbi',
         numberFormat: fmtFor(primaryMetric),
         currencySymbol: '$',
         showLegend: true,
@@ -798,7 +798,7 @@ function buildDeterministicAnalysisPlan(
         xField: d1.col,
         seriesField: d2.col,
         yFields: [primaryMetric.name],
-        palette: 'tableau',
+        palette: 'powerbi',
         numberFormat: fmtFor(primaryMetric),
         currencySymbol: '$'
       },
@@ -2088,7 +2088,7 @@ export async function askAnythingAI(req: AskAIRequest, userEmail?: string): Prom
       thinkingSteps: ['Checked active workspace — no tables uploaded yet.'],
       sql: 'SELECT 1 AS status',
       result: { sql: 'SELECT 1 AS status', columns: [{ name: 'status', type: 'INTEGER' }], rows: [], rowCount: 0, executionMs: 0 },
-      chartConfig: { chartType: 'table', title: 'Upload Dataset to Begin', yFields: [], palette: 'metabase', numberFormat: 'number' },
+      chartConfig: { chartType: 'table', title: 'Upload Dataset to Begin', yFields: [], palette: 'powerbi', numberFormat: 'number' },
       followUpSuggestions: [],
       providerUsed: 'WonderBot Guardrail'
     };
@@ -2211,7 +2211,7 @@ export async function askAnythingAI(req: AskAIRequest, userEmail?: string): Prom
           chartType: 'table',
           title: 'Automated Data Cleaning Report',
           yFields: [],
-          palette: 'metabase',
+          palette: 'powerbi',
           numberFormat: 'number'
         },
         followUpSuggestions: ['Audit my data quality again', 'Show me a summary of the cleaned tables'],
@@ -2264,7 +2264,7 @@ export async function askAnythingAI(req: AskAIRequest, userEmail?: string): Prom
         chartType: 'table',
         title: `Data Quality Audit (${suggestions.length} issue${suggestions.length === 1 ? '' : 's'})`,
         yFields: [],
-        palette: 'metabase',
+        palette: 'powerbi',
         numberFormat: 'number'
       },
       followUpSuggestions:

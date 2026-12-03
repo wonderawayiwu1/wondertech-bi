@@ -154,7 +154,7 @@ function createInitialState(): MetadataState {
         title: 'Net Profit',
         subtitle: 'After COGS & discounts',
         yFields: ['total_profit'],
-        palette: 'emerald',
+        palette: 'powerbi',
         numberFormat: 'currency',
         currencySymbol: '$',
         kpiDeltaPercent: 14.2,
@@ -177,7 +177,7 @@ function createInitialState(): MetadataState {
         title: 'Total Orders',
         subtitle: 'Across 4 regions',
         yFields: ['total_orders'],
-        palette: 'tableau',
+        palette: 'powerbi',
         numberFormat: 'compact',
         kpiDeltaPercent: 11.7,
         kpiComparisonText: 'vs prior year'
@@ -199,7 +199,7 @@ function createInitialState(): MetadataState {
         subtitle: 'Target: 32%',
         yFields: ['margin_pct'],
         targetValue: 32,
-        palette: 'emerald',
+        palette: 'powerbi',
         numberFormat: 'percent'
       },
       createdAt: now,
@@ -278,7 +278,7 @@ function createInitialState(): MetadataState {
         xField: 'sub_category',
         seriesField: 'category',
         yFields: ['revenue'],
-        palette: 'tableau',
+        palette: 'powerbi',
         numberFormat: 'currency',
         currencySymbol: '$'
       },
@@ -299,7 +299,7 @@ function createInitialState(): MetadataState {
         subtitle: 'Category contribution to total net profit',
         xField: 'category',
         yFields: ['profit'],
-        palette: 'emerald',
+        palette: 'powerbi',
         numberFormat: 'currency',
         currencySymbol: '$'
       },
@@ -342,7 +342,7 @@ function createInitialState(): MetadataState {
         subtitle: 'Channel volume breakdown',
         xField: 'stage',
         yFields: ['orders'],
-        palette: 'sunset',
+        palette: 'powerbi',
         numberFormat: 'integer'
       },
       createdAt: now,
@@ -363,7 +363,7 @@ function createInitialState(): MetadataState {
         xField: 'region',
         seriesField: 'category',
         yFields: ['revenue'],
-        palette: 'tableau',
+        palette: 'powerbi',
         numberFormat: 'currency',
         currencySymbol: '$'
       },
