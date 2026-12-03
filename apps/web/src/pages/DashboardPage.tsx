@@ -858,64 +858,104 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         <>
           {/* Multi-Page Report Tabs are integrated cleanly into the Unified Command Bar above */}
 
-          {/* Sleek Executive Report Header Banner */}
-          {activePage && dashboard.pages.length > 1 && (
-            <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-slate-900 via-slate-900 to-indigo-950 border border-slate-800/80 px-6 py-5 flex flex-wrap items-center justify-between gap-4 shadow-sm print-card wt-fade-up">
-              <div className="pointer-events-none absolute -right-16 -top-16 w-64 h-64 rounded-full bg-indigo-500/15 blur-3xl" />
-              <div className="min-w-0 relative z-10">
-                <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/10 border border-white/10 text-[10.5px] font-semibold uppercase tracking-widest text-indigo-200 mb-2">
-                  {activePage.name}
-                </div>
-                <div className="font-display text-xl md:text-2xl font-extrabold tracking-tight text-white leading-snug">
-                  {dashboard.name}
-                </div>
-                {activePage.description && (
-                  <div className="text-[13px] text-slate-300/95 mt-1.5 max-w-2xl leading-relaxed line-clamp-2 font-normal">
-                    {activePage.description}
+          {/* Light, Luminous Animated Executive Page Hero Banner (Universal) */}
+          {activePage && dashboard.pages.length > 1 && (() => {
+            const pLower = activePage.name.toLowerCase();
+            const HeroIcon =
+              activePage.kind === 'landing'
+                ? Compass
+                : activePage.kind === 'details' || /detail|grid|table/.test(pLower)
+                  ? Table2
+                  : /demographic|map|geo|region/.test(pLower)
+                    ? Globe2
+                    : /landscape|state/.test(pLower)
+                      ? MapPin
+                      : /constituency|target|deep|profile/.test(pLower)
+                        ? Target
+                        : /overview|summary|executive/.test(pLower)
+                          ? PieChart
+                          : BarChart3;
+            const heroTheme = CARD_THEMES[activePageIdx % CARD_THEMES.length];
+
+            return (
+              <div className="wt-fade-up wt-card-sheen group relative overflow-hidden rounded-2xl bg-gradient-to-br from-white via-slate-50/75 to-indigo-50/55 dark:from-slate-900 dark:via-slate-900 dark:to-indigo-950/60 border border-slate-200/85 dark:border-slate-800 px-6 py-5 md:px-7 md:py-6 flex flex-wrap items-center justify-between gap-5 shadow-2xs hover:shadow-md hover:border-indigo-200/90 dark:hover:border-indigo-500/40 transition-all duration-300 print-card">
+                {/* Soft pastel ambient glows */}
+                <div className={`pointer-events-none absolute -left-12 -top-12 w-48 h-48 rounded-full ${heroTheme.glow} blur-3xl opacity-80`} />
+                <div className="pointer-events-none absolute -right-14 -bottom-14 w-56 h-56 rounded-full bg-sky-400/10 blur-3xl opacity-80" />
+
+                {/* Left: Animated Standalone Icon + Crisp Light Typography */}
+                <div className="relative z-10 flex items-start gap-4 min-w-0 flex-1">
+                  <div className="wt-icon-float shrink-0 mt-1 hidden sm:flex items-center justify-center">
+                    <HeroIcon
+                      className={`w-10 h-10 stroke-[1.75] ${heroTheme.iconColor} ${heroTheme.iconDrop} transition-transform duration-300 group-hover:scale-110 group-hover:-rotate-6`}
+                    />
                   </div>
-                )}
-              </div>
-              <div className="flex items-center gap-2.5 shrink-0 no-print flex-wrap justify-end relative z-10">
-                {activePage.slicers.slice(0, 2).map((sl) => {
-                  const opts = slicerValues[sl.column] || [];
-                  const key = `${sl.table}.${sl.column}`;
-                  const cur = selectedFilters[key] || selectedFilters[sl.column] || (sl.defaultFirst && opts[0] ? opts[0] : 'ALL');
-                  return (
-                    <div key={sl.id} className="flex flex-col bg-white/10 backdrop-blur-xs border border-white/15 rounded-xl px-3 py-1.5 min-w-[165px]">
-                      <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-300">
-                        {sl.label}
-                      </span>
-                      <select
-                        value={cur}
-                        onChange={(e) => setSelectedFilters((prev) => ({ ...prev, [key]: e.target.value }))}
-                        className="bg-transparent text-xs md:text-sm font-semibold text-white focus:outline-none cursor-pointer mt-0.5"
-                      >
-                        {!sl.defaultFirst && (
-                          <option value="ALL" className="bg-slate-900 text-white">
-                            All {sl.label} ({opts.length})
-                          </option>
-                        )}
-                        {opts.map((o) => (
-                          <option key={o} value={o} className="bg-slate-900 text-white">
-                            {o}
-                          </option>
-                        ))}
-                      </select>
+                  <div className="min-w-0">
+                    <div className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[10.5px] font-bold uppercase tracking-widest mb-2 ${heroTheme.pill}`}>
+                      <span className="w-1.5 h-1.5 rounded-full bg-current animate-pulse" />
+                      <span>{activePage.name}</span>
                     </div>
-                  );
-                })}
-                {landingIdx >= 0 && activePageIdx !== landingIdx && (
-                  <button
-                    onClick={() => goToPage(landingIdx)}
-                    title="Back to Landing Hub"
-                    className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-all duration-200 cursor-pointer"
-                  >
-                    <Home className="w-3.5 h-3.5" /> Home
-                  </button>
-                )}
+                    <h2 className="font-display text-xl md:text-[25px] font-extrabold tracking-tight text-slate-900 dark:text-white leading-tight">
+                      {dashboard.name}
+                    </h2>
+                    {activePage.description && (
+                      <p className="text-[13.5px] text-slate-600 dark:text-slate-300 mt-1.5 max-w-2xl leading-[1.6] font-normal">
+                        {activePage.description}
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                {/* Right: Clean Light Slicer Controls + Elevated Home Pill */}
+                <div className="relative z-10 flex items-center gap-2.5 shrink-0 no-print flex-wrap justify-end">
+                  {activePage.slicers.slice(0, 2).map((sl) => {
+                    const opts = slicerValues[sl.column] || [];
+                    const key = `${sl.table}.${sl.column}`;
+                    const cur = selectedFilters[key] || selectedFilters[sl.column] || (sl.defaultFirst && opts[0] ? opts[0] : 'ALL');
+                    return (
+                      <div
+                        key={sl.id}
+                        className="flex flex-col bg-white/95 dark:bg-slate-900/90 border border-slate-200/90 dark:border-slate-700 hover:border-indigo-300 dark:hover:border-indigo-500/50 rounded-xl px-3.5 py-2 min-w-[180px] shadow-2xs transition-all"
+                      >
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400 flex items-center gap-1">
+                          <Sliders className="w-3 h-3" /> {sl.label}
+                        </span>
+                        <div className="relative flex items-center mt-0.5">
+                          <select
+                            value={cur}
+                            onChange={(e) => setSelectedFilters((prev) => ({ ...prev, [key]: e.target.value }))}
+                            className="appearance-none w-full bg-transparent text-[13px] font-semibold text-slate-800 dark:text-white pr-6 focus:outline-none cursor-pointer"
+                          >
+                            {!sl.defaultFirst && (
+                              <option value="ALL" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white">
+                                All {sl.label} ({opts.length})
+                              </option>
+                            )}
+                            {opts.map((o) => (
+                              <option key={o} value={o} className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white">
+                                {o}
+                              </option>
+                            ))}
+                          </select>
+                          <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none absolute right-0" />
+                        </div>
+                      </div>
+                    );
+                  })}
+                  {landingIdx >= 0 && activePageIdx !== landingIdx && (
+                    <button
+                      onClick={() => goToPage(landingIdx)}
+                      title="Back to Landing Hub"
+                      className="px-4 py-2.5 rounded-xl bg-white dark:bg-slate-900 hover:bg-indigo-600 dark:hover:bg-indigo-500 border border-slate-200/90 dark:border-slate-700 hover:border-indigo-600 text-slate-700 dark:text-slate-200 hover:text-white text-[12.5px] font-semibold inline-flex items-center gap-1.5 shadow-2xs hover:shadow-md hover:shadow-indigo-500/20 hover:-translate-y-0.5 transition-all duration-200 cursor-pointer group/home"
+                    >
+                      <Home className="w-4 h-4 text-indigo-600 dark:text-indigo-400 group-hover/home:text-white transition-colors" />
+                      <span>Home</span>
+                    </button>
+                  )}
+                </div>
               </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* Landing Page: Executive Center-Aligned Navigation Hub */}
           {activePage?.kind === 'landing' && (
