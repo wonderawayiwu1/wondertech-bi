@@ -77,6 +77,7 @@ import {
   buildDashboardAndInterpretStage45,
   askAnythingAI,
   getStarterPromptsForWorkspace,
+  getSuggestedAutopilotBriefs,
   generateSqlWithAI,
   getDynamicPowerQuerySuggestions,
   executeNaturalLanguageTransform,
@@ -1010,6 +1011,11 @@ app.get('/api/v1/workspaces/:workspaceId/agent/sessions', { preHandler: requireA
   return store.data.agentSessions.filter((s) => s.workspaceId === workspaceId);
 });
 
+app.get('/api/v1/workspaces/:workspaceId/agent/suggested-briefs', { preHandler: requireAuth }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  return getSuggestedAutopilotBriefs(workspaceId);
+});
+
 app.delete('/api/v1/workspaces/:workspaceId/agent/sessions/:sessionId', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
   const { workspaceId, sessionId } = request.params as { workspaceId: string; sessionId: string };
   store.data.agentSessions = store.data.agentSessions.filter((s) => !(s.workspaceId === workspaceId && s.id === sessionId));
@@ -1027,7 +1033,12 @@ app.delete('/api/v1/workspaces/:workspaceId/agent/sessions', { preHandler: requi
 app.post('/api/v1/workspaces/:workspaceId/agent/start', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
   const { workspaceId } = request.params as { workspaceId: string };
   const { clientBrief } = request.body as { clientBrief: string };
-  return startAgentSession(workspaceId, clientBrief || 'Perform a full executive sales, margin, and trend analysis.');
+  let effectiveBrief = (clientBrief || '').trim();
+  if (!effectiveBrief) {
+    const suggested = await getSuggestedAutopilotBriefs(workspaceId);
+    effectiveBrief = suggested.defaultBrief || 'Perform a full executive analysis of the uploaded dataset with key metrics, breakdowns, trends, and 3 actionable recommendations.';
+  }
+  return startAgentSession(workspaceId, effectiveBrief);
 });
 
 app.post('/api/v1/agent/:sessionId/stage1-approve', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {

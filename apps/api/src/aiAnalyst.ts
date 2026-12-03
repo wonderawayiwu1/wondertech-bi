@@ -1729,6 +1729,175 @@ export async function getStarterPromptsForWorkspace(workspaceId: string): Promis
   return prompts.slice(0, 4);
 }
 
+export interface SuggestedAutopilotBrief {
+  label: string;
+  tag: string;
+  brief: string;
+}
+
+export interface SuggestedAutopilotResponse {
+  hasData: boolean;
+  tableCount: number;
+  totalRows: number;
+  contextSummary: string;
+  defaultDashboardName: string;
+  defaultBrief: string;
+  suggestions: SuggestedAutopilotBrief[];
+}
+
+export async function getSuggestedAutopilotBriefs(workspaceId: string): Promise<SuggestedAutopilotResponse> {
+  const workspace = store.data.workspaces.find((w) => w.id === workspaceId);
+  const problemStatement = (workspace?.problemStatement || '').trim();
+  const schemas = await getAllTableSchemas(workspaceId);
+  const totalRows = schemas.reduce((sum, t) => sum + (t.rowCount || 0), 0);
+  const projectTitle = workspace?.name?.trim() || (schemas[0] ? prettyName(schemas[0].name) : 'Analytics Project');
+  const defaultDashboardName = `${projectTitle} — Executive Intelligence Report`;
+
+  if (schemas.length === 0) {
+    const suggestions: SuggestedAutopilotBrief[] = [];
+    if (problemStatement) {
+      suggestions.push({
+        label: 'Project Problem Statement',
+        tag: 'Saved Brief',
+        brief: problemStatement
+      });
+    }
+    return {
+      hasData: false,
+      tableCount: 0,
+      totalRows: 0,
+      contextSummary: problemStatement
+        ? 'Using your saved Project Problem Statement (upload data in Data Hub to unlock schema-aware suggestions)'
+        : 'Upload a dataset in Data Hub or set a Project Problem Statement in My Projects to generate tailored briefs',
+      defaultDashboardName,
+      defaultBrief: problemStatement,
+      suggestions
+    };
+  }
+
+  const rels = store.data.relationships.filter((r) => r.workspaceId === workspaceId && isUsableRelationship(r));
+  const info = findFactAndDims(schemas, rels);
+  const fact = info?.fact || schemas[0];
+
+  // Collect real measures across fact table (and fallback to all tables)
+  const rawMeasures = (info?.numCols || []).filter(
+    (c) => !/(^|_)id$|_key$|zip|postal|code$|year$|month$|day$/i.test(c.name)
+  );
+  const fallbackMeasures = schemas
+    .flatMap((t) => t.columns)
+    .filter((c) => (c.isMeasure || c.semanticType === 'numeric') && !/(^|_)id$|_key$|zip|postal|code$/i.test(c.name));
+  const measureNames: string[] = [];
+  for (const c of [...rawMeasures, ...fallbackMeasures]) {
+    const p = prettyName(c.name);
+    if (!measureNames.includes(p)) measureNames.push(p);
+    if (measureNames.length >= 4) break;
+  }
+
+  // Collect real categorical dimensions
+  const rawDims: string[] = [];
+  for (const jd of info?.joinedDims || []) {
+    if (!rawDims.includes(jd.col)) rawDims.push(jd.col);
+  }
+  for (const cc of info?.catCols || []) {
+    if (!rawDims.includes(cc.name)) rawDims.push(cc.name);
+  }
+  for (const t of schemas) {
+    for (const c of t.columns) {
+      if ((c.semanticType === 'categorical' || c.semanticType === 'text') && c.distinctCount >= 2 && c.distinctCount <= 250) {
+        if (!rawDims.includes(c.name)) rawDims.push(c.name);
+      }
+    }
+  }
+
+  const geoCol = rawDims.find((c) => /state|region|country|city|province|territory|constituency|location|district|zone|market/i.test(c));
+  const statusCol = rawDims.find((c) =>
+    /status|grade|risk|tier|stage|outcome|result|alliance|party|churn|default|rating|priority|verif|type|category|purpose/i.test(c)
+  );
+  const otherDims = rawDims.filter((c) => c !== geoCol && c !== statusCol);
+  const dim1 = statusCol || otherDims[0] || geoCol;
+  const dim2 = otherDims.find((c) => c !== dim1) || rawDims.find((c) => c !== dim1);
+  const dim3 = otherDims.find((c) => c !== dim1 && c !== dim2) || rawDims.find((c) => c !== dim1 && c !== dim2);
+  const dateCol = info?.dateCols?.[0]?.col || schemas.flatMap((t) => t.columns).find((c) => c.semanticType === 'date')?.name;
+
+  const m1 = measureNames[0] || 'record volume';
+  const m2 = measureNames[1];
+  const m3 = measureNames[2];
+  const measureList = [m1, m2, m3].filter(Boolean).join(', ');
+  const factLabel = prettyName(fact.name);
+
+  const suggestions: SuggestedAutopilotBrief[] = [];
+
+  if (problemStatement) {
+    suggestions.push({
+      label: 'Project Problem Statement',
+      tag: 'Saved Brief',
+      brief: problemStatement
+    });
+  }
+
+  // 1. Executive Overview grounded in exact columns
+  const overviewParts: string[] = [
+    `Build a comprehensive ${projectTitle} executive dashboard from ${factLabel} (${totalRows.toLocaleString()} records) analyzing ${measureList}`
+  ];
+  if (dim1 && dim2) {
+    overviewParts.push(`broken down by ${prettyName(dim1)} and ${prettyName(dim2)}`);
+  } else if (dim1) {
+    overviewParts.push(`broken down by ${prettyName(dim1)}`);
+  }
+  if (geoCol && geoCol !== dim1 && geoCol !== dim2) {
+    overviewParts.push(`with geographic distribution across ${prettyName(geoCol)}`);
+  }
+  if (dateCol) {
+    overviewParts.push(`monthly trends & anomalies over ${prettyName(dateCol)}`);
+  }
+  overviewParts.push('and recommend 3 prioritized executive actions.');
+  suggestions.push({
+    label: 'Executive Overview',
+    tag: 'Auto from Data',
+    brief: `${overviewParts.join(', ')}.`.replace(/\.\.$/, '.')
+  });
+
+  // 2. Segment / Risk / Performance Deep-Dive
+  const segLabel = statusCol ? `${prettyName(statusCol)} & Segment Deep-Dive` : 'Segment & Concentration Deep-Dive';
+  const segParts: string[] = [
+    `Perform a deep-dive comparison of ${measureList} across ${dim1 ? prettyName(dim1) : factLabel}`
+  ];
+  if (dim2) segParts.push(`cross-tabulated with ${prettyName(dim2)}`);
+  if (dim3) segParts.push(`and ${prettyName(dim3)}`);
+  segParts.push('identifying top performers, underperforming segments, concentration risks, and a drill-through detail grid.');
+  suggestions.push({
+    label: segLabel,
+    tag: 'Deep-Dive',
+    brief: segParts.join(', ')
+  });
+
+  // 3. Trend & Forecast OR Multi-Table Drivers
+  if (dateCol) {
+    suggestions.push({
+      label: 'Trend, Anomalies & Forecast',
+      tag: 'Time-Series',
+      brief: `Analyze time-series momentum, seasonality, and period-over-period shifts in ${measureList} using ${prettyName(dateCol)}${dim1 ? ` segmented by ${prettyName(dim1)}` : ''}${geoCol ? ` and ${prettyName(geoCol)}` : ''}. Highlight statistical outliers, key growth/risk drivers, and forecast next-period outlook with 3 concrete strategic recommendations.`
+    });
+  } else {
+    const tableList = schemas.slice(0, 4).map((t) => prettyName(t.name)).join(', ');
+    suggestions.push({
+      label: 'Key Drivers & Action Plan',
+      tag: 'Diagnostic',
+      brief: `Evaluate key drivers and distribution of ${measureList} across ${tableList}${geoCol ? ` with ${prettyName(geoCol)} regional comparison` : ''}${dim2 ? ` and ${prettyName(dim2)} ranking` : ''}. Surface anomalies, top/bottom outliers, and an executive 30/60/90-day action plan.`
+    });
+  }
+
+  return {
+    hasData: true,
+    tableCount: schemas.length,
+    totalRows,
+    contextSummary: `Tailored to ${schemas.length} table${schemas.length === 1 ? '' : 's'} (${totalRows.toLocaleString()} rows) · ${factLabel}${problemStatement ? ' + Saved Problem Statement' : ''}`,
+    defaultDashboardName,
+    defaultBrief: problemStatement || suggestions[0]?.brief || '',
+    suggestions
+  };
+}
+
 export async function askAnythingAI(req: AskAIRequest, userEmail?: string): Promise<AskAIResponse> {
   const startedAt = performance.now();
   const schemas = await getAllTableSchemas(req.workspaceId);

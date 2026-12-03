@@ -26,10 +26,21 @@ interface AgentAutopilotPageProps {
   onOpenDashboard: (dashboardId: string) => void;
 }
 
-const SAMPLE_BRIEFS = [
-  'Analyze overall revenue, order volume, top product categories, regional/state breakdown, monthly trend with anomalies, and recommend 3 executive actions.',
-  'Evaluate customer & seller performance, payment/price distribution, and build an executive financial & operational dashboard.'
-];
+interface SuggestedBrief {
+  label: string;
+  tag: string;
+  brief: string;
+}
+
+interface SuggestedBriefsResponse {
+  hasData: boolean;
+  tableCount: number;
+  totalRows: number;
+  contextSummary: string;
+  defaultDashboardName: string;
+  defaultBrief: string;
+  suggestions: SuggestedBrief[];
+}
 
 export const AgentAutopilotPage: React.FC<AgentAutopilotPageProps> = ({
   workspaceId,
@@ -37,24 +48,66 @@ export const AgentAutopilotPage: React.FC<AgentAutopilotPageProps> = ({
   initialBrief,
   onOpenDashboard
 }) => {
-  const [brief, setBrief] = useState(initialBrief || SAMPLE_BRIEFS[0]);
-  const [dashboardName, setDashboardName] = useState('Executive Client Intelligence Report');
+  const [brief, setBrief] = useState(initialBrief || '');
+  const [dashboardName, setDashboardName] = useState('Executive Intelligence Report');
+  const [suggestedBriefs, setSuggestedBriefs] = useState<SuggestedBrief[]>([]);
+  const [defaultBriefFromData, setDefaultBriefFromData] = useState('');
+  const [contextSummary, setContextSummary] = useState('');
+  const [loadingSuggestions, setLoadingSuggestions] = useState(true);
   const [session, setSession] = useState<AgentSession | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
-  // Auto-restore the latest saved Autopilot session for this workspace so refreshing NEVER loses progress!
+  // Load workspace-specific dynamic brief suggestions (grounded in real DuckDB tables + saved Problem Statement)
+  // AND auto-restore the latest saved Autopilot session for this workspace.
   useEffect(() => {
-    if (initialBrief) return;
     let cancelled = false;
-    apiFetch<AgentSession[]>(`/api/v1/workspaces/${workspaceId}/agent/sessions`)
-      .then((list) => {
+    setLoadingSuggestions(true);
+
+    const loadContext = async () => {
+      try {
+        const [sessionsRes, suggRes] = await Promise.allSettled([
+          initialBrief
+            ? Promise.resolve([] as AgentSession[])
+            : apiFetch<AgentSession[]>(`/api/v1/workspaces/${workspaceId}/agent/sessions`),
+          apiFetch<SuggestedBriefsResponse>(`/api/v1/workspaces/${workspaceId}/agent/suggested-briefs`)
+        ]);
         if (cancelled) return;
-        const latest = list[0] || null;
-        setSession(latest);
-        if (latest?.clientBrief) setBrief(latest.clientBrief);
-      })
-      .catch(() => {});
+
+        const latest = sessionsRes.status === 'fulfilled' ? sessionsRes.value[0] || null : null;
+        if (!initialBrief) {
+          setSession(latest);
+        }
+
+        const sugg = suggRes.status === 'fulfilled' ? suggRes.value : null;
+        if (sugg) {
+          setSuggestedBriefs(sugg.suggestions || []);
+          setContextSummary(sugg.contextSummary || '');
+          setDefaultBriefFromData(sugg.defaultBrief || '');
+          if (!initialBrief && sugg.defaultDashboardName) {
+            setDashboardName(sugg.defaultDashboardName);
+          }
+        } else {
+          setSuggestedBriefs([]);
+          setContextSummary('');
+          setDefaultBriefFromData('');
+        }
+
+        if (!initialBrief) {
+          if (latest?.clientBrief) {
+            setBrief(latest.clientBrief);
+          } else if (sugg?.defaultBrief) {
+            setBrief(sugg.defaultBrief);
+          } else {
+            setBrief('');
+          }
+        }
+      } finally {
+        if (!cancelled) setLoadingSuggestions(false);
+      }
+    };
+
+    void loadContext();
     return () => {
       cancelled = true;
     };
@@ -74,6 +127,7 @@ export const AgentAutopilotPage: React.FC<AgentAutopilotPageProps> = ({
       // ignore
     }
     setSession(null);
+    if (defaultBriefFromData) setBrief(defaultBriefFromData);
     swalToast('Autopilot session cleared', 'info');
   };
 
@@ -235,34 +289,69 @@ export const AgentAutopilotPage: React.FC<AgentAutopilotPageProps> = ({
       {!session && (
         <div className="rounded-2xl border border-[#E8EDF3] dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4 shadow-2xs">
           <div>
-            <label className="text-xs font-bold uppercase tracking-wider text-[#509EE3]">
-              Client Project Requirements / Brief
-            </label>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="text-xs font-bold uppercase tracking-wider text-[#509EE3]">
+                Client Project Requirements / Brief
+              </label>
+              {contextSummary && (
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 px-2.5 py-0.5 rounded-full">
+                  <Sparkles className="w-3 h-3 shrink-0" /> {contextSummary}
+                </span>
+              )}
+            </div>
             <textarea
               rows={4}
               value={brief}
               onChange={(e) => setBrief(e.target.value)}
+              placeholder={
+                loadingSuggestions
+                  ? 'Analyzing your uploaded dataset schema & problem statement...'
+                  : 'Describe what you want WonderBot to analyze, or pick one of the tailored dataset briefs below...'
+              }
               className="mt-2 w-full p-3.5 rounded-xl bg-[#F9FBFC] dark:bg-slate-950 border border-[#D8E0EA] dark:border-slate-700 text-sm text-[#22242B] dark:text-white focus:outline-none focus:border-[#509EE3]"
             />
-            <div className="mt-2 flex flex-wrap gap-2">
-              {SAMPLE_BRIEFS.map((sb, i) => (
-                <button
-                  key={i}
-                  onClick={() => setBrief(sb)}
-                  className="text-[11px] px-3 py-1 rounded-full border border-[#E2E8F0] dark:border-slate-700 bg-[#F9FBFC] dark:bg-slate-800 hover:border-[#509EE3] text-[#4C5773] dark:text-slate-300 cursor-pointer"
-                >
-                  Sample Brief #{i + 1}
-                </button>
-              ))}
+            <div className="mt-2.5 flex flex-wrap items-center gap-2">
+              {loadingSuggestions ? (
+                <span className="text-[11px] text-[#696E7B] dark:text-slate-400">
+                  Generating tailored briefs from your dataset...
+                </span>
+              ) : suggestedBriefs.length > 0 ? (
+                suggestedBriefs.map((sb, i) => {
+                  const isSelected = brief.trim() === sb.brief.trim();
+                  return (
+                    <button
+                      key={`${sb.label}-${i}`}
+                      type="button"
+                      onClick={() => setBrief(sb.brief)}
+                      title={sb.brief}
+                      className={`text-[11px] px-3 py-1.5 rounded-full border inline-flex items-center gap-1.5 transition cursor-pointer ${
+                        isSelected
+                          ? 'border-[#509EE3] bg-[#EEF6FC] dark:bg-sky-500/15 text-[#2C6FA8] dark:text-sky-300 font-bold'
+                          : 'border-[#E2E8F0] dark:border-slate-700 bg-[#F9FBFC] dark:bg-slate-800 hover:border-[#509EE3] text-[#4C5773] dark:text-slate-300 font-medium'
+                      }`}
+                    >
+                      <Sparkles className="w-3 h-3 text-[#509EE3]" />
+                      <span>{sb.label}</span>
+                      <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-white/80 dark:bg-slate-900/70 text-[#696E7B] dark:text-slate-400 border border-[#E2E8F0] dark:border-slate-700">
+                        {sb.tag}
+                      </span>
+                    </button>
+                  );
+                })
+              ) : (
+                <span className="text-[11px] text-amber-700 dark:text-amber-300">
+                  Upload a dataset in Data Hub (or add a Problem Statement in My Projects) to get dataset-tailored AI brief suggestions.
+                </span>
+              )}
             </div>
           </div>
-          <div className="flex items-center justify-between pt-2">
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
             <span className="text-xs text-[#696E7B] dark:text-slate-400">
-              Uses your configured AI provider (Groq / NVIDIA NIM / OpenRouter) or the Built-In Smart Semantic Analyst.
+              Uses your configured AI provider (NVIDIA NIM / Groq / OpenRouter) or the Built-In Smart Semantic Analyst.
             </span>
             <button
               onClick={startPipeline}
-              disabled={busy}
+              disabled={busy || !brief.trim()}
               className="px-5 py-2.5 rounded-xl bg-[#509EE3] hover:bg-[#3d8bd0] text-white text-xs font-bold inline-flex items-center gap-2 shadow-2xs cursor-pointer disabled:opacity-50"
             >
               <Play className="w-4 h-4" /> {busy ? 'Auditing Tables in DuckDB...' : 'Start Supervised AI Analysis'}
