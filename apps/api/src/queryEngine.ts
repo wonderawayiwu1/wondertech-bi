@@ -249,9 +249,46 @@ function topLevelMatches(sql: string, re: RegExp): RegExpMatchArray[] {
   return top.length > 0 ? top : all.slice(0, 1);
 }
 
-/** Detect whether a SQL query computes MTD/MoM/as-of-latest-date metrics using MAX or LAG. */
-function isMtdOrMomQuery(sql: string): boolean {
-  return /\b(MAX\s*\(|LAG\s*\(|mtd|mom|month_to_date|prev_month|prior_month)\b/i.test(sql);
+/**
+ * Detect whether a SQL query computes MTD/QTD/YTD/MoM/YoY/as-of-latest-period metrics. Such queries
+ * must see every row up to the selected period (so "previous month" exists), not only that month.
+ * Identifier words are split on "_" too, so aliases like mom_loan_change or mtd_total are detected.
+ */
+export function isMtdOrMomQuery(sql: string): boolean {
+  if (/\b(MAX\s*\(|LAG\s*\(|LEAD\s*\()/i.test(sql)) return true;
+  // "latest period first" ranking: ROW_NUMBER() OVER (ORDER BY <period> DESC)
+  if (/ROW_NUMBER\s*\(\s*\)\s*OVER\s*\(\s*ORDER\s+BY\s+[^)]*\bDESC\b/i.test(sql)) return true;
+  return /(^|[^a-z])(mtd|qtd|ytd|mom|qoq|yoy|month_to_date|year_to_date|prev_month|prior_month|previous_month|prev_year|prior_year)([^a-z]|$)/i.test(sql);
+}
+
+/**
+ * Period-over-period KPIs (MoM / QoQ / YoY) must report the relative % change,
+ * ROUND(100.0 * (curr - prev) / NULLIF(prev, 0), 2) — never a raw difference (e.g. 279) or a
+ * percentage-point difference of two rates. Rewrites the common "latest minus previous ranked period"
+ * shape, for any dataset:
+ *   SELECT (SELECT v FROM t WHERE rn = 1) - (SELECT v FROM t WHERE rn = 2) AS alias
+ *   SELECT ROUND(((SELECT v ... rn = 1) - (SELECT v ... rn = 2)) * 100, 2) AS alias
+ * Returns the original SQL when it does not match.
+ */
+export function normalizePeriodChangeSql(sql: string): { sql: string; changed: boolean; alias?: string } {
+  const sub = (n: number) => String.raw`\(\s*SELECT\s+("?\w+"?)\s+FROM\s+("?\w+"?)\s+WHERE\s+("?\w+"?)\s*=\s*` + n + String.raw`\s*\)`;
+  const pair = new RegExp(sub(1) + String.raw`\s*-\s*` + sub(2), 'i');
+  const m = sql.match(pair);
+  if (!m || m[1] !== m[4] || m[2] !== m[5] || m[3] !== m[6]) return { sql, changed: false };
+  const curr = `(SELECT ${m[1]} FROM ${m[2]} WHERE ${m[3]} = 1)`;
+  const prev = `(SELECT ${m[1]} FROM ${m[2]} WHERE ${m[3]} = 2)`;
+  // The final top-level SELECT expression: "SELECT <expr> AS <alias>" at the end of the statement
+  const finalSel = /SELECT\s+([\s\S]+?)\s+AS\s+("?)(\w+)\2\s*;?\s*$/i;
+  const tailStart = sql.lastIndexOf(m[0]);
+  const head = sql.slice(0, sql.lastIndexOf('SELECT', tailStart));
+  const tail = sql.slice(head.length);
+  const fm = tail.match(finalSel);
+  if (!fm || !fm[1].includes(m[0])) return { sql, changed: false };
+  // Already a relative change (divides by the previous period)? leave it alone.
+  if (/NULLIF\s*\(|\/\s*\(\s*SELECT/i.test(fm[1])) return { sql, changed: false };
+  const alias = /(_pct|_percent|_pct_change)$/i.test(fm[3]) ? fm[3] : `${fm[3]}_pct`;
+  const rewritten = `${head}SELECT ROUND(100.0 * (${curr} - ${prev}) / NULLIF(${prev}, 0), 2) AS ${alias}`;
+  return { sql: rewritten, changed: true, alias };
 }
 
 /** Build a predicate for a single table column, supporting virtual `__month__:<dateCol>` slicers. */
@@ -563,6 +600,11 @@ function getWsHistory(workspaceId: string): WorkspaceHistoryState {
 
 async function createDuckSnapshot(workspaceId: string, tableName: string, snapName: string): Promise<boolean> {
   try {
+    // Big-data guardrail: never clone 2M-200M row tables/views for Undo snapshots (protects disk & speed!)
+    const cntRes = await runRawSql(workspaceId, `SELECT COUNT(*) AS cnt FROM main.${quoteIdent(tableName)}`, { maxRows: 1 });
+    if (Number(cntRes.rows[0]?.cnt ?? 0) > 2_000_000) {
+      return false;
+    }
     await executeStatement(workspaceId, `CREATE SCHEMA IF NOT EXISTS _wt_hist`);
     await executeStatement(
       workspaceId,

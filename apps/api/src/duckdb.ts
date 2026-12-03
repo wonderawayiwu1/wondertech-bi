@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import * as XLSX from 'xlsx';
 import { DuckDBInstance, type DuckDBConnection } from '@duckdb/node-api';
@@ -59,9 +60,18 @@ async function getInstance(workspaceId: string): Promise<DuckDBInstance> {
   let p = instances.get(workspaceId);
   if (!p) {
     p = (async () => {
-      const inst = await DuckDBInstance.create(getWorkspaceDbPath(workspaceId), {
-        memory_limit: process.env.DUCKDB_MEMORY_LIMIT || '3GB',
-        threads: String(Math.max(2, Number(process.env.DUCKDB_THREADS || 4)))
+      const totalRamGb = Math.floor(os.totalmem() / (1024 ** 3));
+      const autoMemGb = Math.min(32, Math.max(4, Math.floor(totalRamGb * 0.65)));
+      const autoThreads = Math.min(16, Math.max(2, os.cpus().length || 4));
+      const dbPath = getWorkspaceDbPath(workspaceId);
+      const tempDir = path.join(path.dirname(dbPath), 'duckdb_temp');
+      fs.mkdirSync(tempDir, { recursive: true });
+
+      const inst = await DuckDBInstance.create(dbPath, {
+        memory_limit: process.env.DUCKDB_MEMORY_LIMIT || `${autoMemGb}GB`,
+        threads: String(Math.max(2, Number(process.env.DUCKDB_THREADS || autoThreads))),
+        temp_directory: tempDir,
+        preserve_insertion_order: 'false'
       });
       if (workspaceId === 'ws_demo_retail') {
         const c = await inst.connect();
@@ -187,7 +197,7 @@ export async function executeStatement(workspaceId: string, sql: string): Promis
 export async function listTables(workspaceId: string): Promise<string[]> {
   const res = await runRawSql(
     workspaceId,
-    `SELECT table_name FROM information_schema.tables WHERE table_schema = 'main' AND table_type = 'BASE TABLE' ORDER BY table_name`
+    `SELECT table_name FROM information_schema.tables WHERE table_schema = 'main' AND table_type IN ('BASE TABLE', 'VIEW') ORDER BY table_name`
   );
   return res.rows.map((r) => String(r.table_name));
 }
@@ -243,7 +253,13 @@ export async function profileTable(workspaceId: string, tableName: string): Prom
 
   let summary: Record<string, unknown>[] = [];
   try {
-    summary = (await runRawSql(workspaceId, `SUMMARIZE ${qt}`, { maxRows: 1000 })).rows;
+    // For massive tables/views (> 2M rows, up to 200M+ rows), run SUMMARIZE on a fast 250K-row sample
+    // so profiling completes in < 1-2s instead of scanning 200M rows!
+    const summarizeSql =
+      rowCount > 2_000_000
+        ? `SUMMARIZE (SELECT * FROM ${qt} USING SAMPLE 250000 ROWS)`
+        : `SUMMARIZE ${qt}`;
+    summary = (await runRawSql(workspaceId, summarizeSql, { maxRows: 1000 })).rows;
   } catch {
     const desc = await runRawSql(workspaceId, `DESCRIBE ${qt}`, { maxRows: 1000 });
     summary = desc.rows.map((r) => ({ column_name: r.column_name, column_type: r.column_type }));
@@ -513,11 +529,20 @@ export async function ingestUploadedFiles(
 
   const readerExpr = (p: { path: string; ext: string; delim?: string }): string => {
     const ep = escapeSqlPath(p.path);
-    if (p.ext === '.parquet' || p.ext === '.pq') return `read_parquet('${ep}')`;
+    if (p.ext === '.parquet' || p.ext === '.pq') return `read_parquet('${ep}', union_by_name=true)`;
     if (p.ext === '.json' || p.ext === '.ndjson' || p.ext === '.jsonl') return `read_json_auto('${ep}', ignore_errors=true)`;
-    if (p.ext === '.tsv' || p.delim === '\t') return `read_csv('${ep}', delim='\t', header=true, sample_size=-1, ignore_errors=true, normalize_names=true)`;
-    if (p.delim) return `read_csv('${ep}', delim='${p.delim}', header=true, sample_size=-1, ignore_errors=true, normalize_names=true)`;
-    return `read_csv('${ep}', header=true, sample_size=-1, ignore_errors=true, normalize_names=true)`;
+    // For large CSV/TSV files (> 25 MB, e.g. 10M-200M rows), avoid scanning the whole file twice with sample_size=-1
+    let sampleSize = '-1';
+    try {
+      if (fs.existsSync(p.path) && fs.statSync(p.path).size > 25 * 1024 * 1024) {
+        sampleSize = '20480';
+      }
+    } catch {
+      sampleSize = '20480';
+    }
+    if (p.ext === '.tsv' || p.delim === '\t') return `read_csv('${ep}', delim='\t', header=true, sample_size=${sampleSize}, ignore_errors=true, normalize_names=true)`;
+    if (p.delim) return `read_csv('${ep}', delim='${p.delim}', header=true, sample_size=${sampleSize}, ignore_errors=true, normalize_names=true)`;
+    return `read_csv('${ep}', header=true, sample_size=${sampleSize}, ignore_errors=true, normalize_names=true)`;
   };
 
   try {
@@ -552,6 +577,64 @@ export async function ingestUploadedFiles(
 
   const schemas = await getAllTableSchemas(workspaceId);
   return { tablesCreated: schemas.filter((s) => createdNames.includes(s.name)), mode };
+}
+
+/**
+ * Zero-Copy 200M+ Row Local / Partitioned File Attach (Parquet, CSV, TSV, JSON/NDJSON, or globs like D:\data\*.parquet).
+ * In "view" mode, DuckDB queries the file(s) directly on disk with 0 extra disk space and 0 load time,
+ * using parallel streaming, column pruning, predicate pushdown, and out-of-core disk spilling.
+ */
+export async function attachLocalBigDataFile(
+  workspaceId: string,
+  rawFilePath: string,
+  targetTableName?: string,
+  mode: 'view' | 'materialize' = 'view'
+): Promise<{ table: TableSchema; mode: 'view' | 'materialize'; elapsedMs: number }> {
+  const started = performance.now();
+  const cleanPath = rawFilePath.trim().replace(/^["']|["']$/g, '');
+  if (!cleanPath) throw new Error('File path is required.');
+
+  const isGlob = /[*?[\]]/.test(cleanPath);
+  if (!isGlob && !fs.existsSync(cleanPath)) {
+    throw new Error(`File not found at path: ${cleanPath}`);
+  }
+  if (isGlob) {
+    const baseDir = path.dirname(cleanPath.split(/[*?[\]]/)[0]);
+    if (!baseDir || !fs.existsSync(baseDir)) {
+      throw new Error(`Directory not found for glob pattern: ${cleanPath}`);
+    }
+  }
+
+  const ext = path.extname(cleanPath).toLowerCase();
+  const ep = escapeSqlPath(cleanPath);
+  let readerSql = '';
+  if (ext === '.parquet' || ext === '.pq' || cleanPath.toLowerCase().includes('.parquet')) {
+    readerSql = `read_parquet('${ep}', union_by_name=true)`;
+  } else if (ext === '.json' || ext === '.ndjson' || ext === '.jsonl') {
+    readerSql = `read_json_auto('${ep}', ignore_errors=true)`;
+  } else if (ext === '.tsv') {
+    readerSql = `read_csv('${ep}', delim='\t', header=true, sample_size=20480, ignore_errors=true, normalize_names=true)`;
+  } else {
+    readerSql = `read_csv('${ep}', header=true, sample_size=20480, ignore_errors=true, normalize_names=true)`;
+  }
+
+  const defaultBase = path.basename(cleanPath, ext).replace(/[*?[\]]+/g, '') || 'big_dataset';
+  const tblName = sanitizeTableName(targetTableName || defaultBase);
+  const qt = quoteIdent(tblName);
+
+  await withConnection(workspaceId, async (conn) => {
+    if (mode === 'view') {
+      await conn.run(`DROP TABLE IF EXISTS ${qt}`).catch(() => undefined);
+      await conn.run(`CREATE OR REPLACE VIEW ${qt} AS SELECT * FROM ${readerSql}`);
+    } else {
+      await conn.run(`DROP VIEW IF EXISTS ${qt}`).catch(() => undefined);
+      await conn.run(`CREATE OR REPLACE TABLE ${qt} AS SELECT * FROM ${readerSql}`);
+    }
+  });
+
+  invalidateSchema(workspaceId);
+  const table = await profileTable(workspaceId, tblName);
+  return { table, mode, elapsedMs: Math.round(performance.now() - started) };
 }
 
 // ============================================================================

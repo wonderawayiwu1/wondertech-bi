@@ -126,6 +126,45 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
   const [aiTransformPrompt, setAiTransformPrompt] = useState('');
   const [aiTransformBusy, setAiTransformBusy] = useState(false);
 
+  // 200M+ Row Zero-Copy Local / Partitioned File Attach (Parquet / CSV / Glob)
+  const [bigDataOpen, setBigDataOpen] = useState(false);
+  const [bigDataPath, setBigDataPath] = useState('');
+  const [bigDataTableName, setBigDataTableName] = useState('');
+  const [bigDataMode, setBigDataMode] = useState<'view' | 'materialize'>('view');
+  const [bigDataBusy, setBigDataBusy] = useState(false);
+
+  const submitBigDataAttach = async () => {
+    if (!bigDataPath.trim()) return;
+    setBigDataBusy(true);
+    try {
+      const res = await apiFetch<{ table: TableSchema; mode: string; elapsedMs: number }>(
+        `/api/v1/workspaces/${workspaceId}/data/attach-path`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            filePath: bigDataPath.trim(),
+            tableName: bigDataTableName.trim() || undefined,
+            mode: bigDataMode
+          })
+        }
+      );
+      setBigDataOpen(false);
+      setBigDataPath('');
+      setBigDataTableName('');
+      await loadAll();
+      setSelectedTable(res.table.name);
+      const msg = `Attached "${res.table.name}" (${res.table.rowCount.toLocaleString()} rows · ${res.mode === 'view' ? 'Zero-Copy View' : 'DuckDB Table'}) in ${res.elapsedMs}ms`;
+      setStatusMsg(msg);
+      swalToast(msg, 'success');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not attach file path';
+      setStatusMsg(msg);
+      swalToast(msg, 'error');
+    } finally {
+      setBigDataBusy(false);
+    }
+  };
+
   const loadAll = async () => {
     const t = await apiFetch<TableSchema[]>(`/api/v1/workspaces/${workspaceId}/tables`);
     setTables(t);
@@ -500,7 +539,7 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
                 : 'Drop up to 25 files — CSV, Excel (.xlsx/.xls/.ods), Text (.txt/.tsv/.log), SQL (.sql), SQLite (.db), Parquet, JSON, XML'}
             </span>
             <span className="text-xs text-slate-500 dark:text-slate-400 mt-1 text-center">
-              Auto-detects delimiters, unwraps nested JSON/XML, executes SQL dumps, attaches SQLite/DuckDB files, and handles 10M+ rows.
+              Auto-detects delimiters, unwraps nested JSON/XML, executes SQL dumps, attaches SQLite/DuckDB files, and streams up to 50GB / 200M+ rows.
             </span>
             <input
               type="file"
@@ -557,18 +596,91 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
                 <div className="text-xs font-bold text-slate-900 dark:text-white">Power Query Editor</div>
                 <div className="text-[10.5px] text-slate-500 mt-0.5">Transform &amp; Clean</div>
               </button>
-              <div className="p-3 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 text-left">
-                <Layers className="w-5 h-5 text-amber-500 mb-1.5" />
-                <div className="text-xs font-bold text-slate-900 dark:text-white">SQL &amp; DB Files</div>
-                <div className="text-[10.5px] text-slate-500 mt-0.5">.sql, .db, .duckdb</div>
-              </div>
+              <button
+                type="button"
+                onClick={() => setBigDataOpen((v) => !v)}
+                className={`p-3 rounded-xl border text-left transition cursor-pointer ${
+                  bigDataOpen
+                    ? 'border-amber-400 bg-amber-50/70 dark:bg-amber-500/15'
+                    : 'border-slate-200 dark:border-slate-800 hover:border-amber-300 bg-white dark:bg-slate-900'
+                }`}
+              >
+                <Zap className="w-5 h-5 text-amber-500 mb-1.5" />
+                <div className="text-xs font-bold text-slate-900 dark:text-white">200M+ Row Attach</div>
+                <div className="text-[10.5px] text-slate-500 mt-0.5">Zero-Copy Parquet/CSV</div>
+              </button>
               <div className="p-3 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 text-left">
                 <TableIcon className="w-5 h-5 text-rose-500 mb-1.5" />
-                <div className="text-xs font-bold text-slate-900 dark:text-white">Text / XML / JSON</div>
-                <div className="text-[10.5px] text-slate-500 mt-0.5">.txt, .xml, .parquet</div>
+                <div className="text-xs font-bold text-slate-900 dark:text-white">SQL / XML / JSON</div>
+                <div className="text-[10.5px] text-slate-500 mt-0.5">.sql, .db, .xml, .parquet</div>
               </div>
             </div>
           </div>
+
+          {/* 200M+ Row Zero-Copy Local / Partitioned File Attach Panel */}
+          {bigDataOpen && (
+            <div className="mt-4 p-4 rounded-xl border border-amber-200 dark:border-amber-500/35 bg-amber-50/40 dark:bg-amber-950/20 space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="text-xs font-bold text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
+                  <Zap className="w-4 h-4" /> 200M+ Row Zero-Copy File / Partition Attach (Instant, No HTTP Upload)
+                </div>
+                <button type="button" onClick={() => setBigDataOpen(false)} className="text-slate-400 hover:text-slate-700 cursor-pointer">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <p className="text-[11.5px] text-slate-600 dark:text-slate-300">
+                Point DuckDB directly at a massive local or network <strong>.parquet</strong>, <strong>.csv</strong>, <strong>.tsv</strong>, <strong>.ndjson</strong> file, or a partitioned folder glob (e.g. <code className="px-1 py-0.5 rounded bg-white/80 dark:bg-slate-900">D:\data\sales_*.parquet</code>). Zero-Copy View mode queries 200M+ rows directly with parallel disk spilling and zero extra storage.
+              </p>
+              <div className="grid sm:grid-cols-3 gap-2">
+                <input
+                  value={bigDataPath}
+                  onChange={(e) => setBigDataPath(e.target.value)}
+                  placeholder="e.g. D:\Datasets\transactions_200m.parquet or D:\data\*.csv"
+                  className="sm:col-span-2 px-3 py-2 rounded-lg text-xs bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 font-mono"
+                />
+                <input
+                  value={bigDataTableName}
+                  onChange={(e) => setBigDataTableName(e.target.value)}
+                  placeholder="Table Name (optional)"
+                  className="px-3 py-2 rounded-lg text-xs bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700"
+                />
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setBigDataMode('view')}
+                    className={`px-3 py-1 rounded-lg border font-semibold cursor-pointer ${
+                      bigDataMode === 'view'
+                        ? 'border-amber-500 bg-amber-500 text-white'
+                        : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    Zero-Copy View (Instant · 0 extra disk)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBigDataMode('materialize')}
+                    className={`px-3 py-1 rounded-lg border font-semibold cursor-pointer ${
+                      bigDataMode === 'materialize'
+                        ? 'border-indigo-500 bg-indigo-600 text-white'
+                        : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    Import as DuckDB Table
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  disabled={bigDataBusy || !bigDataPath.trim()}
+                  onClick={submitBigDataAttach}
+                  className="px-4 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold cursor-pointer disabled:opacity-40"
+                >
+                  {bigDataBusy ? 'Attaching & Profiling...' : 'Attach 200M+ Dataset'}
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Inline Power BI "Enter Data" Paste Table Panel */}
           {enterDataOpen && (

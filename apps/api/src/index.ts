@@ -52,6 +52,7 @@ import {
   runRawSql,
   executeStatement,
   ingestUploadedFiles,
+  attachLocalBigDataFile,
   generateCleaningSuggestions,
   autoDetectRelationships,
   profileTable,
@@ -68,7 +69,8 @@ import {
   getPrepHistory,
   undoPrepStep,
   redoPrepStep,
-  restorePrepHistoryStep
+  restorePrepHistoryStep,
+  normalizePeriodChangeSql
 } from './queryEngine.js';
 import {
   startAgentSession,
@@ -120,7 +122,7 @@ await app.register(cors, {
 
 await app.register(multipart, {
   limits: {
-    fileSize: 1024 * 1024 * 1024, // Up to 1GB per file for 10M+ row CSV/Parquet files!
+    fileSize: 50 * 1024 * 1024 * 1024, // Up to 50GB per file for 100M-200M+ row Parquet/CSV files!
     files: 25 // Upload up to 25 files simultaneously!
   }
 });
@@ -575,11 +577,48 @@ app.post('/api/v1/workspaces/:workspaceId/data/enter', { preHandler: requireRole
   }
 });
 
-// Benchmark / Stress-Test Generator: Generate N rows (e.g., 1,000,000 rows) in DuckDB to prove speed!
+// Zero-Copy 200M+ Row Local / Partitioned File Attach (Parquet, CSV, TSV, JSON/NDJSON, or globs like D:\data\*.parquet)
+app.post('/api/v1/workspaces/:workspaceId/data/attach-path', { preHandler: requireRole(['admin', 'editor']) }, async (request, reply) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const { filePath, tableName, mode = 'view' } = (request.body || {}) as {
+    filePath?: string;
+    tableName?: string;
+    mode?: 'view' | 'materialize';
+  };
+  if (!filePath || !filePath.trim()) {
+    return reply.code(400).send({ error: 'Please provide a local file path or glob pattern (e.g. D:\\data\\sales_200m.parquet).' });
+  }
+  try {
+    const result = await attachLocalBigDataFile(workspaceId, filePath, tableName, mode === 'materialize' ? 'materialize' : 'view');
+    await revalidateWorkspaceRelationships(workspaceId).catch(() => undefined);
+    const detected = await autoDetectRelationships(workspaceId).catch(() => []);
+    if (detected.length > 0) {
+      const existing = store.data.relationships.filter((r) => r.workspaceId === workspaceId);
+      let added = 0;
+      for (const rel of detected) {
+        const dup = existing.some(
+          (e) =>
+            (e.fromTable === rel.fromTable && e.fromColumn === rel.fromColumn && e.toTable === rel.toTable && e.toColumn === rel.toColumn) ||
+            (e.fromTable === rel.toTable && e.fromColumn === rel.toColumn && e.toTable === rel.fromTable && e.toColumn === rel.fromColumn)
+        );
+        if (!dup) {
+          store.data.relationships.push({ ...rel, workspaceId });
+          added++;
+        }
+      }
+      if (added > 0) store.save();
+    }
+    return result;
+  } catch (err) {
+    return reply.code(400).send({ error: err instanceof Error ? err.message : 'Failed to attach file path' });
+  }
+});
+
+// Benchmark / Stress-Test Generator: Generate N rows (up to 200,000,000 rows) in DuckDB to prove speed!
 app.post('/api/v1/workspaces/:workspaceId/generate-benchmark', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
   const { workspaceId } = request.params as { workspaceId: string };
   const { rows = 1000000, tableName = 'benchmark_sales' } = (request.body || {}) as { rows?: number; tableName?: string };
-  const count = Math.min(10_000_000, Math.max(1000, Number(rows)));
+  const count = Math.min(200_000_000, Math.max(1000, Number(rows)));
   const cleanName = sanitizeTableName(tableName);
   const started = performance.now();
   await executeStatement(
@@ -1644,6 +1683,25 @@ app.setErrorHandler((err: Error & { statusCode?: number }, _request, reply) => {
   const code = err.statusCode && err.statusCode >= 400 ? err.statusCode : 500;
   reply.code(code).send({ error: err.message || 'Internal server error' });
 });
+
+// One-time repair of saved period-over-period KPIs (any workspace / dataset): MoM, QoQ and YoY
+// must be a % change, not a raw difference of the latest two periods.
+{
+  let migrated = 0;
+  for (const q of store.data.questions) {
+    const fix = normalizePeriodChangeSql(q.sql || '');
+    if (!fix.changed) continue;
+    q.sql = fix.sql;
+    q.chartConfig = { ...q.chartConfig, numberFormat: 'percent', yFields: fix.alias ? [fix.alias] : q.chartConfig.yFields };
+    q.aiInsight = undefined; // the old insight quoted the raw difference
+    q.updatedAt = new Date().toISOString();
+    migrated++;
+  }
+  if (migrated > 0) {
+    store.save();
+    console.log(`   Repaired ${migrated} period-over-period KPI(s) to % change.`);
+  }
+}
 
 app.listen({ port: PORT, host: HOST }).then(async () => {
   // Background: flag legacy fan-out relationships so they are never used for joins
