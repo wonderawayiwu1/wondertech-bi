@@ -593,11 +593,15 @@ export async function generateOfflineInteractiveHtml(
           for (const col of [xField, ...textCols]) {
             const tmpData = new Map();
             const tmpCnt = new Map();
+            let hitRows = 0;
             for (const r of rows) {
               const g = geoByNorm.get(normRegion(r[col]));
-              if (g) { tmpData.set(g, r); tmpCnt.set(g, (tmpCnt.get(g) || 0) + 1); }
+              if (g) { hitRows++; tmpData.set(g, r); tmpCnt.set(g, (tmpCnt.get(g) || 0) + 1); }
             }
-            if (tmpData.size > dataByGeo.size) { matchedCol = col; dataByGeo = tmpData; countByGeo = tmpCnt; }
+            // Only accept a column as a true map region column if at least 40% of rows match real polygons (prevents 4 constituency names matching 4 tiny states!)
+            if (hitRows >= Math.max(1, rows.length * 0.4) && tmpData.size > dataByGeo.size) {
+              matchedCol = col; dataByGeo = tmpData; countByGeo = tmpCnt;
+            }
           }
         }
 
@@ -775,9 +779,11 @@ export async function generateOfflineInteractiveHtml(
       CHARTS = [];
       const page = BUNDLE.dashboard.pages[ACTIVE_PAGE] || BUNDLE.dashboard.pages[0];
 
-      // Tabs
+      // Tabs + Bookmarks
       const tabsEl = document.getElementById('tabs');
       tabsEl.innerHTML = '';
+      const landingIdx = BUNDLE.dashboard.pages.findIndex(p => p.kind === 'landing');
+      const detailsIdx = BUNDLE.dashboard.pages.findIndex(p => p.kind === 'details');
       BUNDLE.dashboard.pages.forEach((p, idx) => {
         const b = document.createElement('button');
         b.className = 'tab' + (idx === ACTIVE_PAGE ? ' active' : '');
@@ -785,10 +791,60 @@ export async function generateOfflineInteractiveHtml(
         b.onclick = () => { ACTIVE_PAGE = idx; renderAll(); };
         tabsEl.appendChild(b);
       });
+      if ((BUNDLE.dashboard.bookmarks || []).length > 0) {
+        const bmWrap = document.createElement('div');
+        bmWrap.style.cssText = 'margin-left:auto;display:flex;gap:6px;flex-wrap:wrap;align-items:center;';
+        (BUNDLE.dashboard.bookmarks || []).forEach((bm) => {
+          const b = document.createElement('button');
+          b.className = 'pill';
+          b.textContent = '★ ' + bm.name;
+          b.onclick = () => {
+            ACTIVE_PAGE = bm.pageIndex || 0;
+            ACTIVE_FILTERS = Object.assign({}, bm.filters || {});
+            CROSS_FILTER = bm.crossFilter || null;
+            WHATIF_PCT = bm.whatIfPct || 0;
+            renderAll();
+          };
+          bmWrap.appendChild(b);
+        });
+        tabsEl.appendChild(bmWrap);
+      }
 
-      // Slicers + What-If
+      // Power BI Executive Page Banner + Home Button
+      let bannerEl = document.getElementById('page-banner');
+      if (!bannerEl) {
+        bannerEl = document.createElement('div');
+        bannerEl.id = 'page-banner';
+        tabsEl.parentNode.insertBefore(bannerEl, tabsEl.nextSibling);
+      }
+      if (BUNDLE.dashboard.pages.length > 1) {
+        bannerEl.style.cssText = 'background:linear-gradient(90deg,#0B1F6B,#1E3A8A);color:#fff;border-radius:16px;padding:16px 20px;margin-bottom:16px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;';
+        bannerEl.innerHTML = '<div><div style="font-size:18px;font-weight:800;text-transform:uppercase;">' + BUNDLE.dashboard.name + '</div><div style="font-size:14px;font-weight:800;color:#FDE68A;text-transform:uppercase;">' + page.name + '</div>' + (page.description ? '<div style="font-size:11.5px;color:#DBEAFE;margin-top:3px;">' + page.description + '</div>' : '') + '</div>';
+        if (landingIdx >= 0 && ACTIVE_PAGE !== landingIdx) {
+          const homeBtn = document.createElement('button');
+          homeBtn.textContent = '⌂ Home';
+          homeBtn.style.cssText = 'background:#F59E0B;color:#fff;border:none;border-radius:999px;padding:8px 16px;font-weight:800;font-size:12px;cursor:pointer;';
+          homeBtn.onclick = () => { ACTIVE_PAGE = landingIdx; renderAll(); };
+          bannerEl.appendChild(homeBtn);
+        }
+      } else {
+        bannerEl.style.display = 'none';
+      }
+
+      // Show Executive Summary on first / landing page
+      const execBox = document.getElementById('exec-box');
+      if (execBox) execBox.style.display = (BUNDLE.dashboard.executiveSummary && (ACTIVE_PAGE === 0 || page.kind === 'landing')) ? 'block' : 'none';
+
+      // Slicers + What-If + Show All Data (Details)
       const slicerEl = document.getElementById('slicer-bar');
       slicerEl.innerHTML = '';
+      if (page.kind === 'details') {
+        const showAll = document.createElement('button');
+        showAll.className = 'btn btn-primary';
+        showAll.textContent = '↺ Show All Data';
+        showAll.onclick = () => { ACTIVE_FILTERS = {}; CROSS_FILTER = null; WHATIF_PCT = 0; renderAll(); };
+        slicerEl.appendChild(showAll);
+      }
       for (const sl of (page.slicers || [])) {
         const grp = document.createElement('div');
         grp.className = 'slicer-group';
@@ -832,6 +888,9 @@ export async function generateOfflineInteractiveHtml(
         slicerEl.appendChild(rst);
       }
 
+      // Hide empty slicer bar when no slicers/controls exist
+      slicerEl.style.display = slicerEl.children.length > 0 ? 'flex' : 'none';
+
       // Cards Grid (including Landing Page Hub!)
       const gridEl = document.getElementById('grid');
       gridEl.innerHTML = '';
@@ -851,11 +910,28 @@ export async function generateOfflineInteractiveHtml(
         return;
       }
 
+      const LOCAL_FILTERS = window.__WTBI_LOCAL_FILTERS__ || (window.__WTBI_LOCAL_FILTERS__ = {});
+
       for (const card of page.cards) {
         const payload = BUNDLE.cardData[card.id];
         if (!payload) continue;
-        const rows = computeRowsForCard(payload);
+        const baseRows = computeRowsForCard(payload);
         const cfg = payload.chartConfig;
+
+        // Per-visual dynamic filter bar (works offline on every table, map, card, and chart!)
+        const cardLocal = LOCAL_FILTERS[card.id] || {};
+        const filterDims = [];
+        if (baseRows.length > 1 && cfg.chartType !== 'kpi' && cfg.chartType !== 'multi_kpi') {
+          const { textCols } = inferFields(cfg, baseRows);
+          for (const tc of textCols) {
+            const uniq = [...new Set(baseRows.map(r => String(r[tc] ?? '')).filter(Boolean))].sort();
+            if (uniq.length >= 2 && uniq.length <= 400) filterDims.push({ col: tc, vals: uniq });
+            if (filterDims.length >= 2) break;
+          }
+        }
+        const rows = baseRows.filter(r =>
+          Object.entries(cardLocal).every(([c, v]) => !v || v === 'ALL' || String(r[c] ?? '') === String(v))
+        );
 
         const el = document.createElement('div');
         el.className = 'card';
@@ -875,6 +951,35 @@ export async function generateOfflineInteractiveHtml(
         }
         head.appendChild(actions);
         el.appendChild(head);
+
+        if (filterDims.length > 0) {
+          const fBar = document.createElement('div');
+          fBar.style.cssText = 'display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px;padding:6px 10px;border-radius:10px;background:var(--surface2);border:1px solid var(--border);font-size:11px;';
+          fBar.innerHTML = '<strong style="color:var(--primary);">Filter:</strong>';
+          filterDims.forEach(d => {
+            const lbl = document.createElement('span');
+            lbl.style.opacity = '0.75';
+            lbl.textContent = d.col.replace(/_/g, ' ') + ':';
+            const sel = document.createElement('select');
+            sel.className = 'slicer-select';
+            sel.style.cssText = 'padding:3px 8px;font-size:11px;max-width:165px;';
+            sel.innerHTML = '<option value="ALL">All (' + d.vals.length + ')</option>' + d.vals.map(v => '<option value="' + v.replace(/"/g, '&quot;') + '"' + (cardLocal[d.col] === v ? ' selected' : '') + '>' + v + '</option>').join('');
+            sel.onchange = () => {
+              LOCAL_FILTERS[card.id] = Object.assign({}, cardLocal, { [d.col]: sel.value });
+              renderAll();
+            };
+            fBar.appendChild(lbl);
+            fBar.appendChild(sel);
+          });
+          if (Object.values(cardLocal).some(v => v && v !== 'ALL')) {
+            const clr = document.createElement('button');
+            clr.className = 'icon-btn';
+            clr.textContent = '× Reset';
+            clr.onclick = () => { LOCAL_FILTERS[card.id] = {}; renderAll(); };
+            fBar.appendChild(clr);
+          }
+          el.appendChild(fBar);
+        }
 
         let pendingChartBox = null;
         if (cfg.chartType === 'kpi') {
@@ -935,13 +1040,22 @@ export async function generateOfflineInteractiveHtml(
           search.placeholder = 'Search table rows...';
           const wrap = document.createElement('div');
           wrap.className = 'tbl-wrap';
+          const pager = document.createElement('div');
+          pager.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:8px;margin-top:8px;font-size:11px;color:var(--muted);flex-wrap:wrap;';
+          let pageSize = 25;
+          let pageNum = 0;
           const renderTbl = (qStr) => {
             const filtered = qStr ? rows.filter(r => Object.values(r).some(v => String(v ?? '').toLowerCase().includes(qStr.toLowerCase()))) : rows;
+            const effSize = pageSize <= 0 ? Math.max(1, filtered.length) : pageSize;
+            const totalPages = Math.max(1, Math.ceil(filtered.length / effSize));
+            if (pageNum >= totalPages) pageNum = totalPages - 1;
+            const start = pageNum * effSize;
+            const slice = filtered.slice(start, start + effSize);
             const cols = payload.columns.map(c => c.name);
             const maxByCol = {};
             cols.forEach(c => { maxByCol[c] = Math.max(...filtered.map(r => Math.abs(Number(r[c]) || 0)), 1); });
-            wrap.innerHTML = '<table><thead><tr>' + cols.map(c => '<th>' + c + '</th>').join('') + '</tr></thead><tbody>' +
-              filtered.slice(0, 100).map(r => '<tr>' + cols.map(c => {
+            wrap.innerHTML = '<table><thead><tr><th>#</th>' + cols.map(c => '<th>' + c.replace(/_/g, ' ') + '</th>').join('') + '</tr></thead><tbody>' +
+              slice.map((r, ri) => '<tr><td><strong>' + (start + ri + 1) + '</strong></td>' + cols.map(c => {
                 const v = r[c];
                 const isNum = typeof v === 'number';
                 if (isNum && cfg.inCellDataBars) {
@@ -950,11 +1064,30 @@ export async function generateOfflineInteractiveHtml(
                 }
                 return '<td>' + (isNum ? v.toLocaleString() : String(v ?? '')) + '</td>';
               }).join('') + '</tr>').join('') + '</tbody></table>';
+            pager.innerHTML = '<span>Showing <strong>' + (filtered.length ? start + 1 : 0) + '–' + Math.min(filtered.length, start + effSize) + '</strong> of <strong>' + filtered.length.toLocaleString() + '</strong> rows</span>';
+            const ctrls = document.createElement('div');
+            ctrls.style.cssText = 'display:flex;align-items:center;gap:6px;';
+            const szSel = document.createElement('select');
+            szSel.className = 'slicer-select';
+            szSel.style.cssText = 'padding:2px 6px;font-size:11px;';
+            szSel.innerHTML = '<option value="25"' + (pageSize === 25 ? ' selected' : '') + '>25/pg</option><option value="50"' + (pageSize === 50 ? ' selected' : '') + '>50/pg</option><option value="100"' + (pageSize === 100 ? ' selected' : '') + '>100/pg</option><option value="0"' + (pageSize === 0 ? ' selected' : '') + '>All</option>';
+            szSel.onchange = () => { pageSize = Number(szSel.value); pageNum = 0; renderTbl(search.value); };
+            ctrls.appendChild(szSel);
+            if (totalPages > 1) {
+              const prevB = document.createElement('button'); prevB.className = 'icon-btn'; prevB.textContent = '‹ Prev'; prevB.disabled = pageNum === 0;
+              prevB.onclick = () => { pageNum = Math.max(0, pageNum - 1); renderTbl(search.value); };
+              const info = document.createElement('span'); info.textContent = (pageNum + 1) + ' / ' + totalPages;
+              const nextB = document.createElement('button'); nextB.className = 'icon-btn'; nextB.textContent = 'Next ›'; nextB.disabled = pageNum >= totalPages - 1;
+              nextB.onclick = () => { pageNum = Math.min(totalPages - 1, pageNum + 1); renderTbl(search.value); };
+              ctrls.appendChild(prevB); ctrls.appendChild(info); ctrls.appendChild(nextB);
+            }
+            pager.appendChild(ctrls);
           };
-          search.oninput = () => renderTbl(search.value);
+          search.oninput = () => { pageNum = 0; renderTbl(search.value); };
           renderTbl('');
           el.appendChild(search);
           el.appendChild(wrap);
+          el.appendChild(pager);
         } else {
           const box = document.createElement('div');
           box.className = 'chart-box';
@@ -968,6 +1101,19 @@ export async function generateOfflineInteractiveHtml(
                 : '340px';
           el.appendChild(box);
           pendingChartBox = box;
+        }
+
+        if (card.drillFilter && detailsIdx >= 0 && ACTIVE_PAGE !== detailsIdx) {
+          const dBtn = document.createElement('button');
+          dBtn.className = 'icon-btn';
+          dBtn.style.cssText = 'margin-top:8px;align-self:flex-start;color:var(--primary);border-color:var(--primary);font-weight:700;';
+          dBtn.textContent = '↗ View Details (' + card.drillFilter.value + ')';
+          dBtn.onclick = () => {
+            ACTIVE_FILTERS = Object.assign({}, ACTIVE_FILTERS, { [card.drillFilter.column]: card.drillFilter.value });
+            ACTIVE_PAGE = detailsIdx;
+            renderAll();
+          };
+          el.appendChild(dBtn);
         }
 
         if (payload.aiInsight) {
