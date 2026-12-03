@@ -26,7 +26,8 @@ import type {
   WebSearchProviderId,
   AlertRule,
   RlsRule,
-  CloudConnectorSource
+  CloudConnectorSource,
+  User
 } from '@wondertech/shared';
 import { AI_PROVIDER_PRESETS, type AIProviderId } from '@wondertech/shared';
 import { normalizeAISettings, publicAISettings } from './aiProviders.js';
@@ -79,6 +80,7 @@ import {
   generateSqlWithAI,
   getDynamicPowerQuerySuggestions,
   executeNaturalLanguageTransform,
+  generateSeniorAnalystReport,
   debugSqlWithAI,
   summarizeDataWithAI,
   semanticSearchWorkspace,
@@ -310,35 +312,47 @@ app.post('/api/v1/search/web', { preHandler: requireAuth }, async (request, repl
 // Client Workspaces (Isolated per Freelance Client)
 // ============================================================================
 
-app.get('/api/v1/workspaces', { preHandler: requireAuth }, async () => {
+app.get('/api/v1/workspaces', { preHandler: requireAuth }, async (request) => {
+  const user = (request as unknown as { user?: User }).user;
+  const visible = store.data.workspaces.filter((ws) => {
+    if (!user || user.role === 'admin' || !ws.ownerId) return true;
+    return ws.ownerId === user.id;
+  });
   const out = [];
-  for (const ws of store.data.workspaces) {
+  for (const ws of visible) {
     let tableCount = 0;
     try {
       tableCount = (await listTables(ws.id)).length;
     } catch {
       tableCount = 0;
     }
+    const latestSession = store.data.agentSessions.find((s) => s.workspaceId === ws.id);
     out.push({
       ...ws,
+      problemStatement: ws.problemStatement || latestSession?.clientBrief || ws.description || '',
       tableCount,
       dashboardCount: store.data.dashboards.filter((d) => d.workspaceId === ws.id).length,
-      questionCount: store.data.questions.filter((q) => q.workspaceId === ws.id).length
+      questionCount: store.data.questions.filter((q) => q.workspaceId === ws.id).length,
+      chatSessionCount: store.data.chatSessions.filter((c) => c.workspaceId === ws.id).length,
+      seniorReportCount: store.data.seniorReports.filter((r) => r.workspaceId === ws.id).length
     });
   }
   return out;
 });
 
 app.post('/api/v1/workspaces', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
-  const body = request.body as { name: string; clientName: string; description?: string; industry?: string; brandColor?: string };
+  const user = (request as unknown as { user?: User }).user;
+  const body = request.body as { name: string; clientName: string; description?: string; problemStatement?: string; industry?: string; brandColor?: string };
   const now = new Date().toISOString();
   const ws = {
     id: newId('ws'),
     name: body.name || 'Untitled Project',
     clientName: body.clientName || 'Client',
-    description: body.description || '',
+    description: body.description || body.problemStatement || '',
+    problemStatement: body.problemStatement || body.description || '',
     industry: body.industry || 'General',
-    brandColor: body.brandColor || '#2563EB',
+    brandColor: body.brandColor || '#4F46E5',
+    ownerId: user?.id,
     createdAt: now,
     updatedAt: now
   };
@@ -354,6 +368,82 @@ app.delete('/api/v1/workspaces/:workspaceId', { preHandler: requireRole(['admin'
   store.data.dashboards = store.data.dashboards.filter((d) => d.workspaceId !== workspaceId);
   store.data.relationships = store.data.relationships.filter((r) => r.workspaceId !== workspaceId);
   store.data.measures = store.data.measures.filter((m) => m.workspaceId !== workspaceId);
+  store.data.agentSessions = store.data.agentSessions.filter((s) => s.workspaceId !== workspaceId);
+  store.data.chatSessions = store.data.chatSessions.filter((c) => c.workspaceId !== workspaceId);
+  store.data.seniorReports = store.data.seniorReports.filter((r) => r.workspaceId !== workspaceId);
+  store.save();
+  return { ok: true };
+});
+
+// ============================================================================
+// Account-Scoped Chat Sessions (ChatGPT-Style Previous Session History)
+// ============================================================================
+
+app.get('/api/v1/workspaces/:workspaceId/chat-sessions', { preHandler: requireAuth }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  return store.data.chatSessions
+    .filter((c) => c.workspaceId === workspaceId)
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+});
+
+app.post('/api/v1/workspaces/:workspaceId/chat-sessions', { preHandler: requireAuth }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const user = (request as unknown as { user?: User }).user;
+  const body = (request.body || {}) as {
+    id?: string;
+    title?: string;
+    messages?: { id: string; role: 'user' | 'assistant'; text: string; sql?: string; chartTitle?: string; timestamp: string }[];
+  };
+  const now = new Date().toISOString();
+  if (body.id) {
+    const existing = store.data.chatSessions.find((c) => c.id === body.id && c.workspaceId === workspaceId);
+    if (existing) {
+      if (body.title) existing.title = body.title;
+      if (Array.isArray(body.messages)) existing.messages = body.messages.slice(-50);
+      existing.updatedAt = now;
+      store.save();
+      return existing;
+    }
+  }
+  const created = {
+    id: body.id || newId('chat'),
+    workspaceId,
+    ownerId: user?.id,
+    title: body.title || 'New Analysis Chat',
+    messages: Array.isArray(body.messages) ? body.messages.slice(-50) : [],
+    createdAt: now,
+    updatedAt: now
+  };
+  store.data.chatSessions.unshift(created);
+  store.save();
+  return created;
+});
+
+app.delete('/api/v1/workspaces/:workspaceId/chat-sessions/:sessionId', { preHandler: requireAuth }, async (request) => {
+  const { workspaceId, sessionId } = request.params as { workspaceId: string; sessionId: string };
+  store.data.chatSessions = store.data.chatSessions.filter((c) => !(c.workspaceId === workspaceId && c.id === sessionId));
+  store.save();
+  return { ok: true };
+});
+
+// ============================================================================
+// Senior Data Analyst Deep Insights & Predictive Forecasting Reports
+// ============================================================================
+
+app.get('/api/v1/workspaces/:workspaceId/senior-reports', { preHandler: requireAuth }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  return store.data.seniorReports.filter((r) => r.workspaceId === workspaceId);
+});
+
+app.post('/api/v1/workspaces/:workspaceId/senior-reports/generate', { preHandler: requireAuth }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const body = (request.body || {}) as { dashboardId?: string; problemStatement?: string; title?: string };
+  return generateSeniorAnalystReport(workspaceId, body);
+});
+
+app.delete('/api/v1/workspaces/:workspaceId/senior-reports/:reportId', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
+  const { workspaceId, reportId } = request.params as { workspaceId: string; reportId: string };
+  store.data.seniorReports = store.data.seniorReports.filter((r) => !(r.workspaceId === workspaceId && r.id === reportId));
   store.save();
   return { ok: true };
 });

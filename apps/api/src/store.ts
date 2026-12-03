@@ -25,7 +25,9 @@ import type {
   AlertRule,
   AlertEvent,
   RlsRule,
-  CloudConnectorSource
+  CloudConnectorSource,
+  ChatSessionRecord,
+  SeniorAnalystReport
 } from '@wondertech/shared';
 
 export interface StoredUser extends User {
@@ -64,6 +66,8 @@ export interface MetadataState {
   alertEvents: AlertEvent[];
   rlsRules: RlsRule[];
   cloudSources: CloudConnectorSource[];
+  chatSessions: ChatSessionRecord[];
+  seniorReports: SeniorAnalystReport[];
 }
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -669,7 +673,9 @@ function createInitialState(): MetadataState {
     alertRules: [],
     alertEvents: [],
     rlsRules: [],
-    cloudSources: []
+    cloudSources: [],
+    chatSessions: [],
+    seniorReports: []
   };
 }
 
@@ -714,7 +720,9 @@ class MetadataStore {
           'alertRules',
           'alertEvents',
           'rlsRules',
-          'cloudSources'
+          'cloudSources',
+          'chatSessions',
+          'seniorReports'
         ] as const) {
           if (!Array.isArray(this.state[key])) (this.state as unknown as Record<string, unknown[]>)[key] = [];
         }

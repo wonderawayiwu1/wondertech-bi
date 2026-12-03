@@ -20,7 +20,8 @@ import {
   Calculator,
   Sparkles,
   Terminal,
-  Zap
+  Zap,
+  FolderKanban
 } from 'lucide-react';
 import type {
   BrandingSettings,
@@ -46,8 +47,10 @@ import { EnterpriseAutomationPage } from './pages/EnterpriseAutomationPage';
 import { GovernanceAndEmbedPage } from './pages/GovernanceAndEmbedPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { PublicSharePage } from './pages/PublicSharePage';
+import { ProjectsHubPage } from './pages/ProjectsHubPage';
 
 type NavTab =
+  | 'projects'
   | 'explore'
   | 'dashboards'
   | 'autopilot'
@@ -296,6 +299,12 @@ export function App() {
   }
 
   const navItems: { id: NavTab; label: string; icon: React.ReactNode; badge?: string }[] = [
+    {
+      id: 'projects',
+      label: 'My Projects',
+      icon: <FolderKanban className="w-4 h-4" />,
+      badge: workspaces.length > 0 ? String(workspaces.length) : undefined
+    },
     { id: 'explore', label: 'Explore & Datasets', icon: <BarChart3 className="w-4 h-4" /> },
     { id: 'dashboards', label: 'Dashboards & Deliver', icon: <LayoutDashboard className="w-4 h-4" /> },
     { id: 'autopilot', label: 'AI Autopilot', icon: <Bot className="w-4 h-4" />, badge: '5-Stage' },
@@ -611,7 +620,28 @@ export function App() {
         {/* Center Main Workspace Canvas */}
         <main className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden p-3 sm:p-5 lg:p-6 pb-20 sm:pb-6">
           <ErrorBoundary resetKey={`${activeWorkspaceId}_${nav}`}>
-            {activeWorkspaceId ? (
+            {nav === 'projects' ? (
+              <ProjectsHubPage
+                workspaces={workspaces}
+                activeWorkspaceId={activeWorkspaceId}
+                currentUser={user}
+                onSelectProject={(wsId, targetTab) => {
+                  setActiveWorkspaceId(wsId);
+                  setDrivenPayload(null);
+                  setJumpDashboardId(undefined);
+                  setNav(targetTab);
+                }}
+                onProjectCreated={(wsId) => {
+                  setActiveWorkspaceId(wsId);
+                  setDrivenPayload(null);
+                  setJumpDashboardId(undefined);
+                  setNav('data');
+                }}
+                onRefreshWorkspaces={async () => {
+                  await loadWorkspaces();
+                }}
+              />
+            ) : activeWorkspaceId ? (
               <>
                 {nav === 'explore' && (
                   <ExploreStudioPage

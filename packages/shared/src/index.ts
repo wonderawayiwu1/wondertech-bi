@@ -193,9 +193,13 @@ export interface Workspace {
   brandColor?: string;
   createdAt: string;
   updatedAt: string;
+  ownerId?: string;
+  problemStatement?: string;
   tableCount?: number;
   dashboardCount?: number;
   questionCount?: number;
+  chatSessionCount?: number;
+  seniorReportCount?: number;
 }
 
 export type ExternalDbType = 'postgres' | 'mysql' | 'sqlite';
@@ -794,6 +798,63 @@ export interface AgentApiKey {
   keyPrefix: string;
   workspaceId: string;
   scopes: ('read_schema' | 'run_sql' | 'manage_content')[];
+  createdAt: string;
+}
+
+// ============================================================================
+// Account-Scoped Chat Sessions & Senior Analyst Deep Intelligence Reports
+// ============================================================================
+
+export interface ChatSessionMessage {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  sql?: string;
+  chartTitle?: string;
+  timestamp: string;
+}
+
+export interface ChatSessionRecord {
+  id: string;
+  workspaceId: string;
+  ownerId?: string;
+  title: string;
+  messages: ChatSessionMessage[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SeniorAnalystForecast {
+  metric: string;
+  currentValue: string;
+  projectedNextPeriod: string;
+  growthRatePct: number;
+  conservative: string;
+  baseCase: string;
+  optimistic: string;
+  confidence: 'High' | 'Medium' | 'Directional';
+  methodology: string;
+  commentary: string;
+}
+
+export interface SeniorAnalystReport {
+  id: string;
+  workspaceId: string;
+  dashboardId?: string;
+  title: string;
+  problemStatement?: string;
+  executiveOverview: string;
+  keyFindings: { headline: string; detail: string; metricHighlight?: string; impact: 'High' | 'Medium' }[];
+  risksAndAnomalies: { title: string; detail: string; severity: 'High' | 'Medium' | 'Low' }[];
+  predictions: SeniorAnalystForecast[];
+  strategicRoadmap: {
+    horizon: '0–30 Days' | '30–90 Days' | '90+ Days';
+    action: string;
+    expectedImpact: string;
+    kpiToTrack: string;
+  }[];
+  dataCoverageSummary: string;
+  providerUsed: string;
   createdAt: string;
 }
 

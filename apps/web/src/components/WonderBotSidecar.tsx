@@ -9,7 +9,10 @@ import {
   Calculator,
   BookOpen,
   ExternalLink,
-  Globe
+  Globe,
+  History,
+  Plus,
+  Trash2
 } from 'lucide-react';
 import type {
   AskAIResponse,
@@ -18,7 +21,8 @@ import type {
   TableSchema,
   CalculatedMeasure,
   GlossaryTerm,
-  WebSearchResponse
+  WebSearchResponse,
+  ChatSessionRecord
 } from '@wondertech/shared';
 import { apiFetch } from '../api';
 
@@ -87,9 +91,21 @@ export const WonderBotSidecar: React.FC<WonderBotSidecarProps> = ({
   const [mentionItems, setMentionItems] = useState<{ label: string; kind: 'table' | 'metric' | 'glossary' }[]>([]);
   const [showMentions, setShowMentions] = useState(false);
   const [webMode, setWebMode] = useState(false);
+  const [sessions, setSessions] = useState<ChatSessionRecord[]>([]);
+  const [activeSessionId, setActiveSessionId] = useState<string>(() => `chat_${Date.now()}`);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
+  const loadChatSessions = () => {
+    apiFetch<ChatSessionRecord[]>(`/api/v1/workspaces/${workspaceId}/chat-sessions`)
+      .then(setSessions)
+      .catch(() => setSessions([]));
+  };
+
   useEffect(() => {
+    setActiveSessionId(`chat_${Date.now()}`);
+    setHistoryOpen(false);
+    loadChatSessions();
     try {
       const saved = localStorage.getItem(`wtbi_chat_${workspaceId}`);
       setTurns(saved ? (JSON.parse(saved) as ChatTurn[]) : []);
@@ -129,7 +145,31 @@ export const WonderBotSidecar: React.FC<WonderBotSidecarProps> = ({
     } catch {
       // ignore quota errors
     }
-  }, [turns, busy, workspaceId]);
+    // Sync chat session to backend vault so user can resume ANY past chat session like ChatGPT!
+    if (turns.length > 0 && !busy) {
+      const firstUser = turns.find((t) => t.role === 'user')?.text || 'Analysis Chat';
+      const title = firstUser.slice(0, 52);
+      apiFetch<ChatSessionRecord>(`/api/v1/workspaces/${workspaceId}/chat-sessions`, {
+        method: 'POST',
+        body: JSON.stringify({
+          id: activeSessionId,
+          title,
+          messages: turns.map((t) => ({
+            id: t.id,
+            role: t.role,
+            text: t.text,
+            sql: t.response?.sql,
+            chartTitle: t.response?.chartConfig?.title,
+            timestamp: new Date().toISOString()
+          }))
+        })
+      })
+        .then((savedRec) => {
+          setSessions((prev) => [savedRec, ...prev.filter((s) => s.id !== savedRec.id)]);
+        })
+        .catch(() => {});
+    }
+  }, [turns, busy, workspaceId, activeSessionId]);
 
   const sendPrompt = async (promptText?: string) => {
     const q = (promptText ?? input).trim();
@@ -230,13 +270,30 @@ export const WonderBotSidecar: React.FC<WonderBotSidecarProps> = ({
             <div className="text-[10.5px] text-slate-400 truncate">Analytics · Power Query · Auto-Model</div>
           </div>
         </div>
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-1 shrink-0 relative">
           <button
-            onClick={() => setTurns([])}
+            type="button"
+            onClick={() => setHistoryOpen((v) => !v)}
+            title="Previous Chat Sessions (ChatGPT-style history)"
+            className={`px-2 py-1 rounded-xl text-[11px] font-semibold inline-flex items-center gap-1 transition cursor-pointer ${
+              historyOpen
+                ? 'bg-indigo-50 dark:bg-indigo-500/20 text-indigo-600 dark:text-indigo-300'
+                : 'hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 hover:text-indigo-600'
+            }`}
+          >
+            <History className="w-3.5 h-3.5" />
+            {sessions.length > 0 && <span className="tabular-nums">{sessions.length}</span>}
+          </button>
+          <button
+            onClick={() => {
+              setActiveSessionId(`chat_${Date.now()}`);
+              setTurns([]);
+              setHistoryOpen(false);
+            }}
             title="Start new conversation"
             className="p-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 hover:text-indigo-600 transition cursor-pointer"
           >
-            <RotateCcw className="w-3.5 h-3.5" />
+            <Plus className="w-3.5 h-3.5" />
           </button>
           <button
             onClick={onClose}
@@ -245,6 +302,73 @@ export const WonderBotSidecar: React.FC<WonderBotSidecarProps> = ({
           >
             <X className="w-4 h-4" />
           </button>
+
+          {/* Previous Chat Sessions Popover */}
+          {historyOpen && (
+            <div className="absolute right-0 top-10 w-72 rounded-2xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl z-40 overflow-hidden wt-fade-up">
+              <div className="px-3.5 py-2.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Previous Chats</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveSessionId(`chat_${Date.now()}`);
+                    setTurns([]);
+                    setHistoryOpen(false);
+                  }}
+                  className="text-[11px] font-bold text-indigo-600 hover:underline cursor-pointer"
+                >
+                  + New Chat
+                </button>
+              </div>
+              <div className="max-h-64 overflow-y-auto p-1.5 space-y-1">
+                {sessions.length === 0 ? (
+                  <div className="px-3 py-5 text-center text-xs text-slate-400">No saved chat sessions in this project yet.</div>
+                ) : (
+                  sessions.map((s) => (
+                    <div
+                      key={s.id}
+                      className={`group flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl transition ${
+                        s.id === activeSessionId
+                          ? 'bg-indigo-50/80 dark:bg-indigo-500/15'
+                          : 'hover:bg-slate-50 dark:hover:bg-slate-800/80'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveSessionId(s.id);
+                          setTurns(
+                            s.messages.map((m) => ({
+                              id: m.id,
+                              role: m.role,
+                              text: m.text
+                            }))
+                          );
+                          setHistoryOpen(false);
+                        }}
+                        className="min-w-0 flex-1 text-left cursor-pointer"
+                      >
+                        <div className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">{s.title}</div>
+                        <div className="text-[10px] text-slate-400">
+                          {s.messages.length} msgs · {new Date(s.updatedAt).toLocaleDateString()}
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await apiFetch(`/api/v1/workspaces/${workspaceId}/chat-sessions/${s.id}`, { method: 'DELETE' }).catch(() => {});
+                          setSessions((prev) => prev.filter((x) => x.id !== s.id));
+                        }}
+                        className="p-1 rounded text-slate-300 hover:text-rose-500 opacity-0 group-hover:opacity-100 cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
         </div>
       </div>
 

@@ -48,6 +48,7 @@ import type { Dashboard, DashboardBookmark, SavedQuestion, QueryResult, ShareLin
 import { apiFetch, apiDownloadBlob } from '../api';
 import { swalConfirm, swalPrompt, swalToast } from '../lib/swal';
 import { VisualRenderer } from '../visuals/VisualRenderer';
+import { SeniorAnalystReportModal } from '../components/SeniorAnalystReportModal';
 
 interface DashboardPageProps {
   workspaceId: string;
@@ -206,6 +207,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const [createdShare, setCreatedShare] = useState<ShareLink | null>(null);
   const [copied, setCopied] = useState(false);
   const [deliverMsg, setDeliverMsg] = useState('');
+  const [seniorReportOpen, setSeniorReportOpen] = useState(false);
 
   const [focusCard, setFocusCard] = useState<{ cardId: string; title: string; question: SavedQuestion; result: QueryResult } | null>(null);
   const [addCardOpen, setAddCardOpen] = useState(false);
@@ -670,12 +672,20 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
           <div className="flex items-center gap-2 flex-wrap">
             {dashboard && (
-              <button
-                onClick={triggerDashboardAISummary}
-                className="px-3 py-1.5 rounded-xl border border-indigo-200/80 dark:border-indigo-500/30 bg-indigo-50/60 dark:bg-indigo-500/10 hover:bg-indigo-100/80 dark:hover:bg-indigo-500/20 text-[12px] font-semibold text-indigo-700 dark:text-indigo-300 inline-flex items-center gap-1.5 cursor-pointer transition-all"
-              >
-                <Sparkles className="w-3.5 h-3.5" /> AI Summary
-              </button>
+              <>
+                <button
+                  onClick={() => setSeniorReportOpen(true)}
+                  className="px-3 py-1.5 rounded-xl border border-emerald-200/90 dark:border-emerald-500/35 bg-emerald-50/70 dark:bg-emerald-500/15 hover:bg-emerald-600 hover:border-emerald-600 text-[12px] font-semibold text-emerald-800 dark:text-emerald-300 hover:text-white inline-flex items-center gap-1.5 cursor-pointer transition-all"
+                >
+                  <TrendingUp className="w-3.5 h-3.5" /> Senior Report &amp; Forecast
+                </button>
+                <button
+                  onClick={triggerDashboardAISummary}
+                  className="px-3 py-1.5 rounded-xl border border-indigo-200/80 dark:border-indigo-500/30 bg-indigo-50/60 dark:bg-indigo-500/10 hover:bg-indigo-100/80 dark:hover:bg-indigo-500/20 text-[12px] font-semibold text-indigo-700 dark:text-indigo-300 inline-flex items-center gap-1.5 cursor-pointer transition-all"
+                >
+                  <Sparkles className="w-3.5 h-3.5" /> Quick Summary
+                </button>
+              </>
             )}
 
             {/* Compact Saved Views / Bookmarks Dropdown (eliminates multi-row chip clutter) */}
@@ -1829,6 +1839,16 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Senior Data Analyst Deep Insights & Predictive Forecast Modal */}
+      {seniorReportOpen && (
+        <SeniorAnalystReportModal
+          workspaceId={workspaceId}
+          dashboardId={dashboard?.id}
+          dashboardName={dashboard?.name}
+          onClose={() => setSeniorReportOpen(false)}
+        />
       )}
 
       {/* Focus Mode Modal — Always Uses Active Switched Chart Type & Full-Scale Layout */}
