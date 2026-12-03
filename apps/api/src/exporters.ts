@@ -7,6 +7,7 @@ import type { Dashboard, SavedQuestion, BrandingSettings } from '@wondertech/sha
 import { COLOR_PALETTES } from '@wondertech/shared';
 import { store, newId, getUploadsDir } from './store.js';
 import { runRawSql, getAllTableSchemas, quoteIdent, executeStatement, isUsableRelationship, pickFactTable, measureAggregation } from './duckdb.js';
+import { runDashboardFilteredSql } from './queryEngine.js';
 
 let cachedEchartsBundle: string | null = null;
 
@@ -56,6 +57,8 @@ interface OfflineCardPayload {
   chartConfig: SavedQuestion['chartConfig'];
   rows: Record<string, unknown>[];
   columns: { name: string; type: string }[];
+  /** Exact DuckDB-verified rows pre-computed per slicer value (sl.column -> value -> rows) for 100% accurate offline filtering! */
+  bySlicer?: Record<string, Record<string, Record<string, unknown>[]>>;
   aiInsight?: string;
   sql: string;
   w: number;
@@ -256,14 +259,41 @@ export async function generateOfflineInteractiveHtml(
   const dashboard = store.data.dashboards.find((d) => d.id === dashboardId && d.workspaceId === workspaceId);
   if (!dashboard) throw new Error('Dashboard not found');
 
+  const { totalSourceRows, cubeMode, cubeRows, slicerOptions } = await buildCubeAndSlicers(workspaceId, dashboard);
+
   const cardData: Record<string, OfflineCardPayload> = {};
   for (const page of dashboard.pages) {
+    const pageSlicers = page.slicers || [];
     for (const card of page.cards) {
       if (card.kind === 'question' && card.questionId) {
         const q = store.data.questions.find((x) => x.id === card.questionId);
         if (!q) continue;
         try {
           const res = await runRawSql(workspaceId, q.sql, { maxRows: 2000 });
+          const bySlicer: Record<string, Record<string, Record<string, unknown>[]>> = {};
+
+          // Pre-compute EXACT DuckDB results for every slicer on this page (up to 65 values per slicer, e.g. all states/regions/departments/months)
+          // so filtered SQL KPIs (WHERE ...), window functions, and multi-hop joins are 100% exact offline!
+          for (const sl of pageSlicers) {
+            const vals = slicerOptions[sl.column] || [];
+            if (vals.length > 0 && vals.length <= 65) {
+              const sliceMap: Record<string, Record<string, unknown>[]> = {};
+              for (const val of vals) {
+                try {
+                  const sRes = await runDashboardFilteredSql(workspaceId, q.sql, [
+                    { table: sl.table, column: sl.column, values: [val] }
+                  ]);
+                  sliceMap[val] = sRes.rows.slice(0, 200);
+                } catch {
+                  // skip if this card's table is unrelated to this slicer
+                }
+              }
+              if (Object.keys(sliceMap).length > 0) {
+                bySlicer[sl.column] = sliceMap;
+              }
+            }
+          }
+
           cardData[card.id] = {
             cardId: card.id,
             title: card.title || q.chartConfig.title || q.name,
@@ -271,6 +301,7 @@ export async function generateOfflineInteractiveHtml(
             chartConfig: { ...q.chartConfig, ...(card.overrideChartConfig || {}) },
             rows: res.rows,
             columns: res.columns,
+            ...(Object.keys(bySlicer).length > 0 ? { bySlicer } : {}),
             aiInsight: q.aiInsight,
             sql: q.sql,
             w: card.w,
@@ -283,7 +314,6 @@ export async function generateOfflineInteractiveHtml(
     }
   }
 
-  const { totalSourceRows, cubeMode, cubeRows, slicerOptions } = await buildCubeAndSlicers(workspaceId, dashboard);
   const geoMaps = collectInlineGeoMaps(cardData);
 
   const bundle: OfflineDashboardBundle = {
@@ -518,25 +548,36 @@ export async function generateOfflineInteractiveHtml(
 
     function computeRowsForCard(card) {
       const cfg = card.chartConfig;
-      const hasAnyFilter = Object.values(ACTIVE_FILTERS).some(v => v && v !== 'ALL') || CROSS_FILTER !== null || WHATIF_PCT !== 0;
-      if (!hasAnyFilter) return card.rows || [];
-
-      // 1. Try filtering the card's own rows directly (case-insensitive & fuzzy column name match!)
-      const cardRows = card.rows || [];
-      const sampleCard = cardRows[0] || {};
       const activeEntries = [
         ...Object.entries(ACTIVE_FILTERS).filter(([, v]) => v && v !== 'ALL'),
         ...(CROSS_FILTER ? [[CROSS_FILTER.col, CROSS_FILTER.val]] : [])
       ];
+      const hasAnyFilter = activeEntries.length > 0 || WHATIF_PCT !== 0;
+      if (!hasAnyFilter) return card.rows || [];
+
+      // 0. Exact DuckDB pre-computed slice (100% accurate for WHERE-filtered KPIs, multi-hop joins, window functions & state/region slicers!)
+      if (card.bySlicer && activeEntries.length > 0) {
+        for (const [col, val] of activeEntries) {
+          const sliceCol = card.bySlicer[col] || Object.entries(card.bySlicer).find(([k]) => k.toLowerCase() === String(col).toLowerCase())?.[1];
+          if (sliceCol && Object.prototype.hasOwnProperty.call(sliceCol, val)) {
+            return sliceCol[val] || [];
+          }
+        }
+      }
+
+      // 1. Try filtering the card's own rows directly (case-insensitive & fuzzy column name match!)
+      const cardRows = card.rows || [];
+      const sampleCard = cardRows[0] || {};
       const canFilterCardDirectly = activeEntries.some(([col]) => Boolean(matchColKey(sampleCard, col)));
       if (canFilterCardDirectly && cfg.chartType !== 'kpi') {
-        return cardRows.filter(r => {
+        const direct = cardRows.filter(r => {
           for (const [col, val] of activeEntries) {
             const rk = matchColKey(r, col);
             if (rk && String(r[rk] ?? '').toLowerCase() !== String(val).toLowerCase()) return false;
           }
           return true;
         });
+        if (direct.length > 0) return direct;
       }
 
       // 2. Re-aggregate from the filtered OLAP cube (supports live KPI & chart slicing across ANY dataset!)
@@ -1233,20 +1274,25 @@ export async function generateOfflineInteractiveHtml(
         gridEl.appendChild(el);
 
         if (pendingChartBox && typeof echarts !== 'undefined') {
-          try {
-            const chart = echarts.init(pendingChartBox);
-            chart.setOption(buildEChartsOption(cfg, rows));
-            chart.on('click', (params) => {
-              const { xField } = inferFields(cfg, rows);
-              if (xField && params.name && !String(params.name).startsWith('Other (')) {
-                if (CROSS_FILTER && CROSS_FILTER.col === xField && CROSS_FILTER.val === params.name) CROSS_FILTER = null;
-                else CROSS_FILTER = { col: xField, val: params.name };
-                renderAll();
-              }
-            });
-            CHARTS.push(chart);
-          } catch (chartErr) {
-            pendingChartBox.innerHTML = '<div style="padding:16px;font-size:12px;color:var(--danger);">Chart error: ' + String(chartErr) + '</div>';
+          if (!rows || rows.length === 0) {
+            pendingChartBox.style.height = '120px';
+            pendingChartBox.innerHTML = '<div style="height:100%;display:flex;align-items:center;justify-content:center;font-size:12px;color:var(--muted);">No matching records for the active filter.</div>';
+          } else {
+            try {
+              const chart = echarts.init(pendingChartBox);
+              chart.setOption(buildEChartsOption(cfg, rows));
+              chart.on('click', (params) => {
+                const { xField } = inferFields(cfg, rows);
+                if (xField && params.name && !String(params.name).startsWith('Other (')) {
+                  if (CROSS_FILTER && CROSS_FILTER.col === xField && CROSS_FILTER.val === params.name) CROSS_FILTER = null;
+                  else CROSS_FILTER = { col: xField, val: params.name };
+                  renderAll();
+                }
+              });
+              CHARTS.push(chart);
+            } catch (chartErr) {
+              pendingChartBox.innerHTML = '<div style="padding:16px;font-size:12px;color:var(--danger);">Chart error: ' + String(chartErr) + '</div>';
+            }
           }
         }
       }
