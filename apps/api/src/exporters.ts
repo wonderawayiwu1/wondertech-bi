@@ -150,7 +150,7 @@ async function buildCubeAndSlicers(workspaceId: string, dashboard: Dashboard): P
     try {
       const res = await runRawSql(
         workspaceId,
-        `SELECT DISTINCT CAST(${quoteIdent(sl.column)} AS VARCHAR) AS v FROM ${quoteIdent(sl.table)} WHERE ${quoteIdent(sl.column)} IS NOT NULL ORDER BY 1 LIMIT 80`
+        `SELECT DISTINCT CAST(${quoteIdent(sl.column)} AS VARCHAR) AS v FROM ${quoteIdent(sl.table)} WHERE ${quoteIdent(sl.column)} IS NOT NULL ORDER BY 1 LIMIT 1000`
       );
       slicerOptions[sl.column] = res.rows.map((r) => String(r.v));
     } catch {
@@ -463,19 +463,39 @@ export async function generateOfflineInteractiveHtml(
       return n.toLocaleString(undefined, { maximumFractionDigits: 2 });
     }
 
+    function matchColKey(row, targetCol) {
+      if (!row || !targetCol) return null;
+      if (targetCol in row) return targetCol;
+      const norm = (s) => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
+      const t = norm(targetCol);
+      for (const k of Object.keys(row)) {
+        const nk = norm(k);
+        if (nk === t || nk.includes(t) || t.includes(nk)) return k;
+      }
+      return null;
+    }
+
     function getFilteredCube() {
       const mult = 1 + (WHATIF_PCT / 100);
       return (BUNDLE.cubeRows || []).filter(r => {
         for (const [col, val] of Object.entries(ACTIVE_FILTERS)) {
-          if (val && val !== 'ALL' && String(r[col] ?? '') !== String(val)) return false;
+          if (!val || val === 'ALL') continue;
+          const rk = matchColKey(r, col);
+          if (rk && String(r[rk] ?? '').toLowerCase() !== String(val).toLowerCase()) return false;
         }
-        if (CROSS_FILTER && String(r[CROSS_FILTER.col] ?? '') !== String(CROSS_FILTER.val)) return false;
+        if (CROSS_FILTER) {
+          const rk = matchColKey(r, CROSS_FILTER.col);
+          if (rk && String(r[rk] ?? '').toLowerCase() !== String(CROSS_FILTER.val).toLowerCase()) return false;
+        }
         return true;
       }).map(r => {
         if (WHATIF_PCT === 0) return r;
         const copy = { ...r };
-        if (typeof copy.revenue === 'number') copy.revenue = Math.round(copy.revenue * mult * 100) / 100;
-        if (typeof copy.profit === 'number') copy.profit = Math.round(copy.profit * mult * 100) / 100;
+        for (const k of Object.keys(copy)) {
+          if (typeof copy[k] === 'number' && !/(pct|percent|share|rate|count)/i.test(k)) {
+            copy[k] = Math.round(copy[k] * mult * 100) / 100;
+          }
+        }
         return copy;
       });
     }
@@ -483,67 +503,81 @@ export async function generateOfflineInteractiveHtml(
     function computeRowsForCard(card) {
       const cfg = card.chartConfig;
       const hasAnyFilter = Object.values(ACTIVE_FILTERS).some(v => v && v !== 'ALL') || CROSS_FILTER !== null || WHATIF_PCT !== 0;
-      const cube = getFilteredCube();
-      if (!hasAnyFilter || cube.length === 0) return card.rows || [];
+      if (!hasAnyFilter) return card.rows || [];
 
-      const xField = cfg.xField;
-      const yFields = cfg.yFields || [];
-      const sample = cube[0] || {};
-      const canUseCube = yFields.every(y => y in sample || y.replace(/^total_/, '') in sample);
-      if (!canUseCube) {
-        // Fallback: filter card's own rows directly if matching column exists
-        return (card.rows || []).filter(r => {
-          for (const [col, val] of Object.entries(ACTIVE_FILTERS)) {
-            if (val && val !== 'ALL' && col in r && String(r[col]) !== String(val)) return false;
+      // 1. Try filtering the card's own rows directly (case-insensitive & fuzzy column name match!)
+      const cardRows = card.rows || [];
+      const sampleCard = cardRows[0] || {};
+      const activeEntries = [
+        ...Object.entries(ACTIVE_FILTERS).filter(([, v]) => v && v !== 'ALL'),
+        ...(CROSS_FILTER ? [[CROSS_FILTER.col, CROSS_FILTER.val]] : [])
+      ];
+      const canFilterCardDirectly = activeEntries.some(([col]) => Boolean(matchColKey(sampleCard, col)));
+      if (canFilterCardDirectly && cfg.chartType !== 'kpi') {
+        return cardRows.filter(r => {
+          for (const [col, val] of activeEntries) {
+            const rk = matchColKey(r, col);
+            if (rk && String(r[rk] ?? '').toLowerCase() !== String(val).toLowerCase()) return false;
           }
-          if (CROSS_FILTER && CROSS_FILTER.col in r && String(r[CROSS_FILTER.col]) !== String(CROSS_FILTER.val)) return false;
           return true;
         });
       }
 
+      // 2. Re-aggregate from the filtered OLAP cube (supports live KPI & chart slicing across ANY dataset!)
+      const cube = getFilteredCube();
+      if (cube.length === 0) return cardRows;
+      const sample = cube[0] || {};
+      const { xField, yFields } = inferFields(cfg, cardRows);
+
+      const resolveCubeMetric = (y) => {
+        if (!y) return null;
+        if (y in sample && typeof sample[y] === 'number') return y;
+        const stripped = y.replace(/^(total_|sum_|avg_|count_|net_)/i, '');
+        if (stripped in sample && typeof sample[stripped] === 'number') return stripped;
+        const norm = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+        const ny = norm(stripped);
+        for (const k of Object.keys(sample)) {
+          if (typeof sample[k] === 'number' && (norm(k).includes(ny) || ny.includes(norm(k)))) return k;
+        }
+        return null;
+      };
+
       if (cfg.chartType === 'kpi' || cfg.chartType === 'gauge') {
+        const yName = yFields[0] || Object.keys(sampleCard)[0] || 'value';
         const out = {};
-        for (const y of yFields) {
-          const cubeKey = (y in sample) ? y : y.replace(/^total_/, '');
-          if (y === 'margin_pct' && 'profit' in sample && 'revenue' in sample) {
-            const p = cube.reduce((a, r) => a + (Number(r.profit) || 0), 0);
-            const rv = cube.reduce((a, r) => a + (Number(r.revenue) || 0), 0);
-            out[y] = rv > 0 ? Math.round((p / rv) * 1000) / 10 : 0;
-          } else {
-            out[y] = Math.round(cube.reduce((a, r) => a + (Number(r[cubeKey]) || 0), 0) * 100) / 100;
-          }
+        if (/candidates|records|orders|count|rows/i.test(yName) && 'record_count' in sample) {
+          out[yName] = cube.reduce((a, r) => a + (Number(r.record_count) || 1), 0);
+          return [out];
         }
-        return [out];
+        const ck = resolveCubeMetric(yName);
+        if (ck) {
+          out[yName] = Math.round(cube.reduce((a, r) => a + (Number(r[ck]) || 0), 0) * 100) / 100;
+          return [out];
+        }
+        return cardRows;
       }
 
-      if (xField && xField in sample) {
-        const seriesField = cfg.seriesField && (cfg.seriesField in sample) ? cfg.seriesField : null;
-        const map = new Map();
-        for (const r of cube) {
-          const k = seriesField ? (String(r[xField]) + '||' + String(r[seriesField])) : String(r[xField]);
-          if (!map.has(k)) {
-            const init = { [xField]: r[xField] };
-            if (seriesField) init[seriesField] = r[seriesField];
-            for (const y of yFields) init[y] = 0;
-            if (cfg.secondaryYField && cfg.secondaryYField in sample) init[cfg.secondaryYField] = 0;
-            map.set(k, init);
+      const cxField = matchColKey(sample, xField);
+      if (cxField) {
+        const mappedY = yFields.map(y => ({ y, ck: resolveCubeMetric(y) })).filter(m => m.ck);
+        if (mappedY.length > 0) {
+          const map = new Map();
+          for (const r of cube) {
+            const k = String(r[cxField] ?? 'Unknown');
+            if (!map.has(k)) {
+              const init = { [xField]: r[cxField] };
+              mappedY.forEach(m => { init[m.y] = 0; });
+              map.set(k, init);
+            }
+            const acc = map.get(k);
+            mappedY.forEach(m => { acc[m.y] = Math.round((acc[m.y] + (Number(r[m.ck]) || 0)) * 100) / 100; });
           }
-          const acc = map.get(k);
-          for (const y of yFields) {
-            const ck = (y in sample) ? y : y.replace(/^total_/, '');
-            acc[y] = Math.round((acc[y] + (Number(r[ck]) || 0)) * 100) / 100;
-          }
-          if (cfg.secondaryYField && cfg.secondaryYField in sample) {
-            acc[cfg.secondaryYField] = Math.round((acc[cfg.secondaryYField] + (Number(r[cfg.secondaryYField]) || 0)) * 100) / 100;
-          }
+          const arr = Array.from(map.values());
+          arr.sort((a, b) => (Number(b[mappedY[0].y]) || 0) - (Number(a[mappedY[0].y]) || 0));
+          return arr;
         }
-        const arr = Array.from(map.values());
-        if (xField === 'month') arr.sort((a, b) => String(a[xField]).localeCompare(String(b[xField])));
-        else if (yFields[0]) arr.sort((a, b) => (Number(b[yFields[0]]) || 0) - (Number(a[yFields[0]]) || 0));
-        return arr;
       }
-
-      return card.rows || [];
+      return cardRows;
     }
 
     function inferFields(cfg, rows) {
@@ -665,13 +699,28 @@ export async function generateOfflineInteractiveHtml(
       }
 
       if (cfg.chartType === 'donut' || cfg.chartType === 'pie') {
+        const sorted = [...rows]
+          .map(r => ({ name: String(r[xField] ?? 'Unknown'), value: Number(r[yField] ?? 0) }))
+          .filter(d => d.value > 0)
+          .sort((a, b) => b.value - a.value);
+        // Group tiny tail slices when > 10 categories so the donut is always crisp & readable!
+        const pieData = sorted.length > 10
+          ? [
+              ...sorted.slice(0, 10),
+              { name: 'Other (' + (sorted.length - 10) + ')', value: Math.round(sorted.slice(10).reduce((a, b) => a + b.value, 0) * 100) / 100 }
+            ]
+          : sorted;
         return {
-          color: palette, tooltip: { trigger: 'item' },
-          legend: { bottom: 0, textStyle: { color: txt } },
+          color: palette,
+          tooltip: { trigger: 'item', formatter: '{b}: <strong>{c}</strong> ({d}%)' },
+          legend: { type: 'scroll', bottom: 4, left: 16, right: 16, textStyle: { color: txt, fontSize: 11 } },
           series: [{
-            type: 'pie', radius: cfg.chartType === 'donut' ? ['48%', '74%'] : '72%',
-            label: { color: txt, formatter: '{b}: {d}%' },
-            data: rows.map(r => ({ name: String(r[xField]), value: Number(r[yField] ?? 0) }))
+            type: 'pie',
+            center: ['50%', '45%'],
+            radius: cfg.chartType === 'donut' ? ['44%', '68%'] : '66%',
+            avoidLabelOverlap: true,
+            label: { show: pieData.length <= 12, color: txt, fontSize: 11, formatter: '{b}: {d}%' },
+            data: pieData
           }]
         };
       }
@@ -911,22 +960,23 @@ export async function generateOfflineInteractiveHtml(
       }
 
       const LOCAL_FILTERS = window.__WTBI_LOCAL_FILTERS__ || (window.__WTBI_LOCAL_FILTERS__ = {});
+      const CARD_TYPE_OVERRIDES = window.__WTBI_CARD_TYPES__ || (window.__WTBI_CARD_TYPES__ = {});
 
       for (const card of page.cards) {
         const payload = BUNDLE.cardData[card.id];
         if (!payload) continue;
         const baseRows = computeRowsForCard(payload);
-        const cfg = payload.chartConfig;
+        const cfg = Object.assign({}, payload.chartConfig, CARD_TYPE_OVERRIDES[card.id] ? { chartType: CARD_TYPE_OVERRIDES[card.id] } : {});
 
-        // Per-visual dynamic filter bar (works offline on every table, map, card, and chart!)
+        // Per-visual dynamic filter bar (up to 4 filterable dimensions — works universally on ANY dataset!)
         const cardLocal = LOCAL_FILTERS[card.id] || {};
         const filterDims = [];
         if (baseRows.length > 1 && cfg.chartType !== 'kpi' && cfg.chartType !== 'multi_kpi') {
           const { textCols } = inferFields(cfg, baseRows);
           for (const tc of textCols) {
             const uniq = [...new Set(baseRows.map(r => String(r[tc] ?? '')).filter(Boolean))].sort();
-            if (uniq.length >= 2 && uniq.length <= 400) filterDims.push({ col: tc, vals: uniq });
-            if (filterDims.length >= 2) break;
+            if (uniq.length >= 2 && uniq.length <= 600) filterDims.push({ col: tc, vals: uniq });
+            if (filterDims.length >= 4) break;
           }
         }
         const rows = baseRows.filter(r =>
@@ -942,6 +992,15 @@ export async function generateOfflineInteractiveHtml(
         head.innerHTML = '<div><div class="card-title">' + payload.title + '</div>' + (payload.subtitle ? '<div class="card-sub">' + payload.subtitle + '</div>' : '') + '</div>';
         const actions = document.createElement('div');
         actions.className = 'card-actions';
+        if (cfg.chartType !== 'kpi' && cfg.chartType !== 'multi_kpi') {
+          const typeSel = document.createElement('select');
+          typeSel.className = 'slicer-select';
+          typeSel.style.cssText = 'padding:2px 6px;font-size:11px;';
+          const typeOpts = ['bar', 'bar_horizontal', 'donut', 'pie', 'line', 'area', 'treemap', 'funnel', 'map', 'cards', 'table'];
+          typeSel.innerHTML = typeOpts.map(t => '<option value="' + t + '"' + (cfg.chartType === t ? ' selected' : '') + '>' + t.replace('_', ' ') + '</option>').join('');
+          typeSel.onchange = () => { CARD_TYPE_OVERRIDES[card.id] = typeSel.value; renderAll(); };
+          actions.appendChild(typeSel);
+        }
         if (cfg.chartType !== 'kpi' && cfg.chartType !== 'table' && cfg.chartType !== 'cards' && cfg.chartType !== 'multi_kpi') {
           const fBtn = document.createElement('button');
           fBtn.className = 'icon-btn';
