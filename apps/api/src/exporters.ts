@@ -166,13 +166,23 @@ async function buildCubeAndSlicers(workspaceId: string, dashboard: Dashboard): P
   let cubeMode: 'granular' | 'olap_cube' = 'olap_cube';
 
   if (fact) {
-    const joinedRels = rels.filter((r) => r.fromTable === fact.name);
-    const joinSql = joinedRels
-      .map(
-        (r) =>
-          `LEFT JOIN ${quoteIdent(r.toTable)} ON ${quoteIdent(fact.name)}.${quoteIdent(r.fromColumn)} = ${quoteIdent(r.toTable)}.${quoteIdent(r.toColumn)}`
-      )
-      .join(' ');
+    // BFS up to 3 hops along valid relationships so multi-hop dimensions (e.g. fact -> results -> states) are ALL joined into the offline cube!
+    const joinedTables = new Set<string>([fact.name]);
+    const joinClauses: string[] = [];
+    let added = true;
+    for (let hop = 0; hop < 3 && added; hop++) {
+      added = false;
+      for (const r of rels) {
+        if (joinedTables.has(r.fromTable) && !joinedTables.has(r.toTable)) {
+          joinClauses.push(
+            `LEFT JOIN ${quoteIdent(r.toTable)} ON ${quoteIdent(r.fromTable)}.${quoteIdent(r.fromColumn)} = ${quoteIdent(r.toTable)}.${quoteIdent(r.toColumn)}`
+          );
+          joinedTables.add(r.toTable);
+          added = true;
+        }
+      }
+    }
+    const joinSql = joinClauses.join(' ');
 
     const dimSelects: string[] = [];
     const seenCols = new Set<string>();
@@ -184,36 +194,41 @@ async function buildCubeAndSlicers(workspaceId: string, dashboard: Dashboard): P
       seenCols.add('month');
     }
 
-    // Include slicer columns & key categorical dimensions
-    const joinedTables = new Set([fact.name, ...joinedRels.map((r) => r.toTable)]);
+    // Include ALL slicer columns across all pages whose table is joined into the cube
     for (const sl of allSlicers) {
-      // Only slicers whose table is actually joined into the cube (otherwise the whole cube query fails)
       if (!seenCols.has(sl.column) && joinedTables.has(sl.table)) {
         dimSelects.push(`COALESCE(CAST(${quoteIdent(sl.table)}.${quoteIdent(sl.column)} AS VARCHAR), 'Unknown') AS ${quoteIdent(sl.column)}`);
         seenCols.add(sl.column);
       }
     }
-    for (const c of fact.columns.filter((x) => x.semanticType === 'categorical' && x.distinctCount <= 25).slice(0, 3)) {
+    for (const c of fact.columns.filter((x) => x.semanticType === 'categorical' && x.distinctCount <= 40).slice(0, 4)) {
       if (!seenCols.has(c.name)) {
         dimSelects.push(`COALESCE(CAST(${quoteIdent(fact.name)}.${quoteIdent(c.name)} AS VARCHAR), 'Unknown') AS ${quoteIdent(c.name)}`);
         seenCols.add(c.name);
       }
     }
-    for (const r of joinedRels) {
-      const target = schemas.find((s) => s.name === r.toTable);
-      for (const c of (target?.columns || []).filter((x) => x.semanticType === 'categorical' && x.distinctCount <= 35).slice(0, 3)) {
+    for (const tblName of joinedTables) {
+      if (tblName === fact.name) continue;
+      const target = schemas.find((s) => s.name === tblName);
+      for (const c of (target?.columns || []).filter((x) => x.semanticType === 'categorical' && x.distinctCount <= 50).slice(0, 3)) {
         if (!seenCols.has(c.name)) {
-          dimSelects.push(`COALESCE(CAST(${quoteIdent(r.toTable)}.${quoteIdent(c.name)} AS VARCHAR), 'Unknown') AS ${quoteIdent(c.name)}`);
+          dimSelects.push(`COALESCE(CAST(${quoteIdent(tblName)}.${quoteIdent(c.name)} AS VARCHAR), 'Unknown') AS ${quoteIdent(c.name)}`);
           seenCols.add(c.name);
         }
       }
     }
 
-    // Only additive measures can be re-aggregated offline (never lat/lng/zip/ids)
-    const numCols = fact.columns.filter((c) => c.isMeasure && measureAggregation(c.name) === 'SUM').slice(0, 6);
+    // Include ALL additive numeric measures (including postal_votes etc., excluding real zip/postal_code/lat/lng/id/year)
+    const numCols = fact.columns
+      .filter(
+        (c) =>
+          (c.isMeasure && measureAggregation(c.name) === 'SUM') ||
+          (c.semanticType === 'numeric' && !/(^id$|_id$|^sn$|^sno$|zip|postcode|postal_code|lat|lng|lon|year)/i.test(c.name))
+      )
+      .slice(0, 12);
     const metricSelects = [
       ...numCols.map((c) => `ROUND(SUM(CAST(${quoteIdent(fact.name)}.${quoteIdent(c.name)} AS DOUBLE)), 2) AS ${quoteIdent(c.name)}`),
-      `COUNT(*) AS "orders"`
+      `COUNT(*) AS "record_count"`
     ];
 
     if (dimSelects.length > 0) {
@@ -545,8 +560,9 @@ export async function generateOfflineInteractiveHtml(
       if (cfg.chartType === 'kpi' || cfg.chartType === 'gauge') {
         const yName = yFields[0] || Object.keys(sampleCard)[0] || 'value';
         const out = {};
-        if (/candidates|records|orders|count|rows/i.test(yName) && 'record_count' in sample) {
-          out[yName] = cube.reduce((a, r) => a + (Number(r.record_count) || 1), 0);
+        if (/candidates|records|orders|count|rows/i.test(yName) && ('record_count' in sample || 'orders' in sample)) {
+          const cntKey = 'record_count' in sample ? 'record_count' : 'orders';
+          out[yName] = cube.reduce((a, r) => a + (Number(r[cntKey]) || 1), 0);
           return [out];
         }
         const ck = resolveCubeMetric(yName);
