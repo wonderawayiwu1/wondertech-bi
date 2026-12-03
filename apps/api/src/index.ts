@@ -1697,9 +1697,21 @@ app.setErrorHandler((err: Error & { statusCode?: number }, _request, reply) => {
     q.updatedAt = new Date().toISOString();
     migrated++;
   }
+  // AI-generated charts used to get Trendline / Forecast +3 / Spike overlays by default. Keep them only
+  // when the chart itself asks for one; user-configured (non-AI) charts are left as they are.
+  const asksForOverlay = /\b(forecast|predict|projection|trend ?line|anomal|spike|outlier)/i;
+  for (const q of store.data.questions) {
+    const a = q.chartConfig?.analytics;
+    if (!a || !/autopilot|ai deliverables/i.test(q.collectionName || '')) continue;
+    if (!(a.forecastPeriods || a.showTrendline || a.detectAnomalies)) continue;
+    if (asksForOverlay.test(`${q.name} ${q.description || ''}`)) continue;
+    q.chartConfig = { ...q.chartConfig, analytics: undefined };
+    q.updatedAt = new Date().toISOString();
+    migrated++;
+  }
   if (migrated > 0) {
     store.save();
-    console.log(`   Repaired ${migrated} period-over-period KPI(s) to % change.`);
+    console.log(`   Repaired ${migrated} saved visual(s): period-over-period KPIs to % change, unrequested forecast overlays removed.`);
   }
 }
 

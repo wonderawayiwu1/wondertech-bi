@@ -334,7 +334,7 @@ const VisualRendererCore: React.FC<VisualRendererProps> = ({
               <option value="ALL">All ({dim.values.length})</option>
               {dim.values.map((v) => (
                 <option key={v} value={v}>
-                  {v}
+                  {formatFilterOption(v)}
                 </option>
               ))}
             </select>
@@ -502,7 +502,13 @@ const KpiVisual: React.FC<{
           className="font-display text-[36px] md:text-[42px] font-extrabold tracking-tight tabular-nums leading-none"
           style={{ color: darkMode ? '#f8fafc' : '#0f172a' }}
         >
-          {formatMetricValue(val, config.numberFormat, config.currencySymbol)}
+          {
+            // Period-over-period change KPIs (MoM / QoQ / YoY / growth) are signed: +6.9%, -2.1%
+            (/(^|[^a-z])(mom|qoq|yoy|change|growth|delta)([^a-z]|$)/i.test(`${primaryY} ${config.title || ''}`) &&
+            toNum(val) > 0
+              ? '+'
+              : '') + formatMetricValue(val, config.numberFormat, config.currencySymbol)
+          }
         </div>
         {primaryY && (
           <div className="mt-2.5 inline-flex items-center justify-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
@@ -765,6 +771,16 @@ function formatAxisLabels(rawLabels: string[]): string[] {
   });
 }
 
+/** Filter dropdown label: "2021-01-01 00:00:00" -> "Jan 1, 2021", "2021-10" -> "Oct 2021"; other values unchanged. */
+function formatFilterOption(v: string): string {
+  const m = /^(\d{4})-(\d{2})(?:-(\d{2}))?(?:[ T]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?Z?)?$/.exec(String(v).trim());
+  if (!m) return v;
+  const month = Number(m[2]);
+  if (month < 1 || month > 12) return v;
+  const mon = SHORT_MONTHS[month - 1];
+  return m[3] && Number(m[3]) !== 1 ? `${mon} ${Number(m[3])}, ${m[1]}` : `${mon} ${m[1]}`;
+}
+
 function inferFieldFormat(fieldName: string | undefined, config: ChartConfig): NumberFormatType {
   if (!fieldName) return config.numberFormat || 'number';
   if (config.fieldFormats?.[fieldName]) return config.fieldFormats[fieldName];
@@ -895,7 +911,7 @@ const EChartVisual: React.FC<EChartVisualProps> = ({
           ...baseTooltip,
           trigger: 'item',
           formatter: (p: { name: string; value: number; percent: number }) =>
-            `<strong>${p.name}</strong><br/>${formatMetricValue(p.value, config.numberFormat, config.currencySymbol)} (${p.percent}%)`
+            `<strong>${p.name}</strong><br/>${formatMetricValue(p.value, inferFieldFormat(primaryY, config), config.currencySymbol)} (${p.percent}%)`
         },
         legend:
           config.showLegend !== false
@@ -917,7 +933,7 @@ const EChartVisual: React.FC<EChartVisualProps> = ({
         title:
           config.chartType === 'donut'
             ? {
-                text: formatMetricValue(total, config.numberFormat, config.currencySymbol),
+                text: formatMetricValue(total, inferFieldFormat(primaryY, config), config.currencySymbol),
                 subtext: 'Total',
                 left: '58%',
                 top: '43%',
@@ -958,7 +974,7 @@ const EChartVisual: React.FC<EChartVisualProps> = ({
         tooltip: {
           ...baseTooltip,
           formatter: (p: { name: string; value: number }) =>
-            `<strong>${p.name}</strong><br/>${formatMetricValue(p.value, config.numberFormat, config.currencySymbol)}`
+            `<strong>${p.name}</strong><br/>${formatMetricValue(p.value, inferFieldFormat(primaryY, config), config.currencySymbol)}`
         },
         series: [
           config.chartType === 'treemap'
@@ -1043,7 +1059,7 @@ const EChartVisual: React.FC<EChartVisualProps> = ({
             type: 'bar',
             stack: 'wf',
             itemStyle: { color: '#10b981', borderRadius: [5, 5, 0, 0] },
-            label: { show: true, position: 'top', color: '#10b981', fontSize: 10, formatter: (p: { value: number }) => formatMetricValue(p.value, config.numberFormat, config.currencySymbol) },
+            label: { show: true, position: 'top', color: '#10b981', fontSize: 10, formatter: (p: { value: number }) => formatMetricValue(p.value, inferFieldFormat(primaryY, config), config.currencySymbol) },
             data: posData
           },
           {
@@ -1051,7 +1067,7 @@ const EChartVisual: React.FC<EChartVisualProps> = ({
             type: 'bar',
             stack: 'wf',
             itemStyle: { color: '#f43f5e', borderRadius: [5, 5, 0, 0] },
-            label: { show: true, position: 'bottom', color: '#f43f5e', fontSize: 10, formatter: (p: { value: number }) => '-' + formatMetricValue(p.value, config.numberFormat, config.currencySymbol) },
+            label: { show: true, position: 'bottom', color: '#f43f5e', fontSize: 10, formatter: (p: { value: number }) => '-' + formatMetricValue(p.value, inferFieldFormat(primaryY, config), config.currencySymbol) },
             data: negData
           },
           {
@@ -1059,7 +1075,7 @@ const EChartVisual: React.FC<EChartVisualProps> = ({
             type: 'bar',
             stack: 'wf',
             itemStyle: { color: palette[0], borderRadius: [5, 5, 0, 0] },
-            label: { show: true, position: 'top', color: txt, fontWeight: 700, fontSize: 10, formatter: (p: { value: number }) => formatMetricValue(p.value, config.numberFormat, config.currencySymbol) },
+            label: { show: true, position: 'top', color: txt, fontWeight: 700, fontSize: 10, formatter: (p: { value: number }) => formatMetricValue(p.value, inferFieldFormat(primaryY, config), config.currencySymbol) },
             data: totalBar
           }
         ]
@@ -1665,6 +1681,35 @@ function ensureGeoRegistered(pack: GeoPack): Promise<void> {
   return geoLoaded.get(pack.id)!;
 }
 
+/**
+ * Frame any map pack on its main landmass: outlying regions (Alaska / Hawaii, overseas territories,
+ * remote islands, or polygons crossing the 180° meridian) stretch the full extent and shrink the
+ * mainland. Use the 5th-95th percentile spread of region centres, grow it by the typical region
+ * size, and zoom so that window fills the card. Falls back to the whole map when regions are few.
+ */
+function autoFrame(bounds?: Map<string, [number, number, number, number]>): Record<string, unknown> {
+  const boxes = bounds ? [...bounds.values()].filter((b) => b.every(Number.isFinite)) : [];
+  if (boxes.length < 6) return { layoutCenter: ['50%', '50%'], layoutSize: '92%', zoom: 1 };
+  const pct = (arr: number[], p: number) => {
+    const s = [...arr].sort((a, b) => a - b);
+    return s[Math.min(s.length - 1, Math.max(0, Math.round((s.length - 1) * p)))];
+  };
+  const cx = boxes.map((b) => (b[0] + b[2]) / 2);
+  const cy = boxes.map((b) => (b[1] + b[3]) / 2);
+  const w = pct(boxes.map((b) => b[2] - b[0]), 0.5);
+  const h = pct(boxes.map((b) => b[3] - b[1]), 0.5);
+  const x0 = pct(cx, 0.05) - w;
+  const x1 = pct(cx, 0.95) + w;
+  const y0 = pct(cy, 0.05) - h;
+  const y1 = pct(cy, 0.95) + h;
+  const fullW = Math.max(...boxes.map((b) => b[2])) - Math.min(...boxes.map((b) => b[0]));
+  const fullH = Math.max(...boxes.map((b) => b[3])) - Math.min(...boxes.map((b) => b[1]));
+  // ECharts first fits the WHOLE extent by its longest side, so zoom = longest full side / longest window side
+  const zoom = (Math.max(fullW, fullH) / Math.max(x1 - x0, y1 - y0, 1e-6)) * 0.95;
+  if (!Number.isFinite(zoom) || zoom < 1.15) return { layoutCenter: ['50%', '50%'], layoutSize: '92%', zoom: 1 };
+  return { layoutCenter: ['50%', '50%'], layoutSize: '92%', center: [(x0 + x1) / 2, (y0 + y1) / 2], zoom: Math.min(zoom, 12) };
+}
+
 const MapVisual: React.FC<{
   config: ChartConfig;
   rows: Record<string, unknown>[];
@@ -1734,10 +1779,16 @@ const MapVisual: React.FC<{
     const regionCol = matchedRegionCol || (config.xField && columns.some((c) => c.name === config.xField) ? config.xField : textCols[0]?.name) || '';
     const numCols = columns.filter((c) => isNumericCol(c, rows) && !isIdName(c.name)).map((c) => c.name);
     const valueCol = (config.yFields || []).find((f) => numCols.includes(f)) || numCols[0];
-    const catCol =
+    // Colour by category only for a real grouping (e.g. majority alliance, <= 12 values). Colouring by the
+    // region column itself, or by a 50-value field, is meaningless: shade by the measure instead.
+    const catCandidate =
       config.colorField && columns.some((c) => c.name === config.colorField)
         ? config.colorField
         : textCols.find((c) => c.name !== regionCol && new Set(rows.map((r) => String(r[c.name]))).size <= 8)?.name;
+    const catCol =
+      catCandidate && catCandidate !== regionCol && new Set(rows.map((r) => String(r[catCandidate] ?? ''))).size <= 12
+        ? catCandidate
+        : undefined;
 
     // Map data values onto the pack's region names (and track row count per region when multiple sub-rows share a region)
     const geoByNorm = new Map(pack.regions.map((r) => [normRegion(r, pack.id), r]));
@@ -1778,15 +1829,12 @@ const MapVisual: React.FC<{
 
     const chart = echarts.init(divRef.current, undefined, { renderer: 'canvas' });
     const boundsMap = geoBounds.get(pack.id);
-    const isUsaMap = pack.id === 'united_states_of_america_states';
     const zoomCfg = box
       ? {
           center: [(box[0] + box[2]) / 2, (box[1] + box[3]) / 2],
           zoom: Math.min(24, Math.max(1.2, 22 / Math.max(box[2] - box[0], box[3] - box[1], 0.5)))
         }
-      : isUsaMap
-        ? { center: [-96, 38], zoom: 2.35 }
-        : { layoutCenter: ['50%', '50%'], layoutSize: '92%', zoom: 1 };
+      : autoFrame(boundsMap);
 
     const tooltipCfg = {
       trigger: 'item' as const,
@@ -1892,10 +1940,12 @@ const MapVisual: React.FC<{
 
   const legendCats = useMemo(() => {
     const catCol = config.colorField && columns.some((c) => c.name === config.colorField) ? config.colorField : undefined;
-    if (!catCol) return [];
+    // Same rule as the fill: no legend when the "category" is the region itself or has too many values
+    if (!catCol || catCol === (matchedRegionCol || config.xField)) return [];
     const cats = [...new Set(rows.map((r) => String(r[catCol] ?? '')))];
+    if (cats.length > 12) return [];
     return cats.map((c, i) => ({ c, color: config.categoryColors?.[c] || palette[i % palette.length] }));
-  }, [rows, columns, config.colorField, config.categoryColors, palette]);
+  }, [rows, columns, config.colorField, config.categoryColors, config.xField, matchedRegionCol, palette]);
 
   if (error) return <div className="text-xs text-slate-400 p-4">{error}</div>;
 

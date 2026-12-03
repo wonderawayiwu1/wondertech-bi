@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
 import * as XLSX from 'xlsx';
-import type { Dashboard, SavedQuestion, BrandingSettings } from '@wondertech/shared';
+import type { Dashboard, DashboardPage, SavedQuestion, BrandingSettings } from '@wondertech/shared';
 import { COLOR_PALETTES } from '@wondertech/shared';
 import { store, newId, getUploadsDir } from './store.js';
 import { runRawSql, getAllTableSchemas, quoteIdent, executeStatement, isUsableRelationship, pickFactTable, measureAggregation } from './duckdb.js';
@@ -316,65 +316,66 @@ export async function generateOfflineInteractiveHtml(
   const { totalSourceRows, cubeMode, cubeRows, slicerOptions } = await buildCubeAndSlicers(workspaceId, dashboard);
 
   const cardData: Record<string, OfflineCardPayload> = {};
-  const sliceDeadline = Date.now() + 9000; // 9s budget so all 50 states + 12 months pre-compute smoothly!
+  // Exact pre-computed slices are what keep offline numbers identical to the live app. Work SLICER by
+  // slicer across ALL cards (month first, then the page's slicers in priority order) so that when the
+  // time budget runs out, every card already has the most important slices, rather than the first
+  // cards having everything and the last cards nothing.
+  const sliceDeadline = Date.now() + 45000;
+  const cardEntries: { card: DashboardPage['cards'][number]; q: SavedQuestion; colNamesLower: Set<string>; slicers: DashboardPage['slicers'] }[] = [];
 
   for (const page of dashboard.pages) {
-    const pageSlicers = page.slicers || [];
     for (const card of page.cards) {
-      if (card.kind === 'question' && card.questionId) {
-        const q = store.data.questions.find((x) => x.id === card.questionId);
-        if (!q) continue;
-        try {
-          const res = await runRawSql(workspaceId, q.sql, { maxRows: 2000 });
-          const bySlicer: Record<string, Record<string, Record<string, unknown>[]>> = {};
-          const colNamesLower = new Set(res.columns.map((c) => c.name.toLowerCase()));
+      if (card.kind !== 'question' || !card.questionId) continue;
+      const q = store.data.questions.find((x) => x.id === card.questionId);
+      if (!q) continue;
+      try {
+        const res = await runRawSql(workspaceId, q.sql, { maxRows: 2000 });
+        cardData[card.id] = {
+          cardId: card.id,
+          title: card.title || q.chartConfig.title || q.name,
+          subtitle: q.chartConfig.subtitle || q.description,
+          chartConfig: { ...q.chartConfig, ...(card.overrideChartConfig || {}) },
+          rows: res.rows,
+          columns: res.columns,
+          aiInsight: q.aiInsight,
+          sql: q.sql,
+          w: card.w,
+          h: card.h
+        };
+        cardEntries.push({ card, q, colNamesLower: new Set(res.columns.map((c) => c.name.toLowerCase())), slicers: page.slicers || [] });
+      } catch {
+        // skip broken query card
+      }
+    }
+  }
 
-          // Pre-compute EXACT DuckDB results for page slicers in parallel batches (skip if card already has the exact slicer column in its rows and is a table!)
-          for (const sl of pageSlicers) {
-            if (Date.now() > sliceDeadline) break;
-            const vals = slicerOptions[sl.column] || [];
-            const alreadyHasCol = !sl.column.startsWith('__month__:') && colNamesLower.has(sl.column.toLowerCase()) && (q.chartConfig.chartType === 'table' || q.chartConfig.chartType === 'pivot');
-            if (!alreadyHasCol && vals.length > 0 && vals.length <= 55) {
-              const sliceMap: Record<string, Record<string, unknown>[]> = {};
-              const batchSize = 8;
-              for (let i = 0; i < vals.length; i += batchSize) {
-                if (Date.now() > sliceDeadline) break;
-                const batch = vals.slice(i, i + batchSize);
-                await Promise.all(
-                  batch.map(async (val) => {
-                    try {
-                      const sRes = await runDashboardFilteredSql(workspaceId, q.sql, [
-                        { table: sl.table, column: sl.column, values: [val] }
-                      ]);
-                      sliceMap[val] = sRes.rows.slice(0, 80);
-                    } catch {
-                      // skip if card table is unrelated
-                    }
-                  })
-                );
-              }
-              if (Object.keys(sliceMap).length > 0) {
-                bySlicer[sl.column] = sliceMap;
-              }
+  const maxSlicers = Math.max(0, ...cardEntries.map((e) => e.slicers.length));
+  for (let si = 0; si < maxSlicers && Date.now() < sliceDeadline; si++) {
+    for (const { card, q, colNamesLower, slicers } of cardEntries) {
+      const sl = slicers[si];
+      if (!sl || Date.now() > sliceDeadline) continue;
+      const vals = slicerOptions[sl.column] || [];
+      // A table that already contains the slicer column can be filtered exactly in the browser
+      const alreadyHasCol = !sl.column.startsWith('__month__:') && colNamesLower.has(sl.column.toLowerCase()) && (q.chartConfig.chartType === 'table' || q.chartConfig.chartType === 'pivot');
+      if (alreadyHasCol || vals.length === 0 || vals.length > 55) continue;
+      const sliceMap: Record<string, Record<string, unknown>[]> = {};
+      for (let i = 0; i < vals.length; i += 8) {
+        if (Date.now() > sliceDeadline) break;
+        await Promise.all(
+          vals.slice(i, i + 8).map(async (val) => {
+            try {
+              const sRes = await runDashboardFilteredSql(workspaceId, q.sql, [{ table: sl.table, column: sl.column, values: [val] }]);
+              sliceMap[val] = sRes.rows.slice(0, 80);
+            } catch {
+              // card unrelated to this slicer
             }
-          }
-
-          cardData[card.id] = {
-            cardId: card.id,
-            title: card.title || q.chartConfig.title || q.name,
-            subtitle: q.chartConfig.subtitle || q.description,
-            chartConfig: { ...q.chartConfig, ...(card.overrideChartConfig || {}) },
-            rows: res.rows,
-            columns: res.columns,
-            ...(Object.keys(bySlicer).length > 0 ? { bySlicer } : {}),
-            aiInsight: q.aiInsight,
-            sql: q.sql,
-            w: card.w,
-            h: card.h
-          };
-        } catch {
-          // skip broken query card
-        }
+          })
+        );
+      }
+      // Only ship complete slicer maps: a half-filled map would silently show unfiltered numbers
+      if (Object.keys(sliceMap).length === vals.length) {
+        const cd = cardData[card.id];
+        cd.bySlicer = { ...(cd.bySlicer || {}), [sl.column]: sliceMap };
       }
     }
   }
@@ -722,6 +723,28 @@ export async function generateOfflineInteractiveHtml(
       return JSON.parse(dec.decode(plain));
     }
 
+    // Frame a map on its main landmass (same rule as the live app): 5th-95th percentile of region centres.
+    function autoFrameGeo(geo) {
+      const boxes = [];
+      for (const f of (geo && geo.features) || []) {
+        let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+        const walk = (c) => { if (typeof c[0] === 'number') { x0 = Math.min(x0, c[0]); y0 = Math.min(y0, c[1]); x1 = Math.max(x1, c[0]); y1 = Math.max(y1, c[1]); } else c.forEach(walk); };
+        if (f.geometry && f.geometry.coordinates) walk(f.geometry.coordinates);
+        if (isFinite(x0)) boxes.push([x0, y0, x1, y1]);
+      }
+      const base = { layoutCenter: ['50%', '50%'], layoutSize: '92%' };
+      if (boxes.length < 6) return base;
+      const pct = (arr, p) => { const s = [...arr].sort((a, b) => a - b); return s[Math.min(s.length - 1, Math.max(0, Math.round((s.length - 1) * p)))]; };
+      const cx = boxes.map(b => (b[0] + b[2]) / 2), cy = boxes.map(b => (b[1] + b[3]) / 2);
+      const w = pct(boxes.map(b => b[2] - b[0]), 0.5), h = pct(boxes.map(b => b[3] - b[1]), 0.5);
+      const x0 = pct(cx, 0.05) - w, x1 = pct(cx, 0.95) + w, y0 = pct(cy, 0.05) - h, y1 = pct(cy, 0.95) + h;
+      const fullW = Math.max(...boxes.map(b => b[2])) - Math.min(...boxes.map(b => b[0]));
+      const fullH = Math.max(...boxes.map(b => b[3])) - Math.min(...boxes.map(b => b[1]));
+      const zoom = (Math.max(fullW, fullH) / Math.max(x1 - x0, y1 - y0, 1e-6)) * 0.95; // whole extent is fitted by its longest side
+      if (!isFinite(zoom) || zoom < 1.15) return base;
+      return { ...base, center: [(x0 + x1) / 2, (y0 + y1) / 2], zoom: Math.min(zoom, 12) };
+    }
+
     function fmtNum(v, fmt, sym) {
       if (v === null || v === undefined || isNaN(Number(v))) return String(v ?? '');
       const n = Number(v);
@@ -850,16 +873,31 @@ export async function generateOfflineInteractiveHtml(
         ...(CROSS_FILTER ? [[CROSS_FILTER.col, CROSS_FILTER.val]] : [])
       ];
       const hasAnyFilter = activeEntries.length > 0 || WHATIF_PCT !== 0;
+      card.__filterNote = '';
       if (!hasAnyFilter) return card.rows || [];
 
-      // 0. Exact DuckDB pre-computed slice (100% accurate for WHERE-filtered KPIs, multi-hop joins, window functions & state/region slicers!)
+      // 0. Exact DuckDB pre-computed slice (identical to the live app). Exact only when ONE filter is
+      //    active; with several, the single-filter slice is shown and labelled as partially filtered.
       if (card.bySlicer && activeEntries.length > 0) {
         for (const [col, val] of activeEntries) {
           const sliceCol = card.bySlicer[col] || Object.entries(card.bySlicer).find(([k]) => k.toLowerCase() === String(col).toLowerCase())?.[1];
           if (sliceCol && Object.prototype.hasOwnProperty.call(sliceCol, val)) {
+            if (activeEntries.length > 1) card.__filterNote = 'Filtered by ' + String(col).replace(/^__month__:/, 'month ').replace(/_/g, ' ') + ' only (combined filters need the live app)';
             return sliceCol[val] || [];
           }
         }
+      }
+
+      // Re-aggregating the cube is only exact for plain additive KPIs: SUM(x) / COUNT(*) over the
+      // whole table. Averages, %, ratios, MTD/MoM windows or WHERE subsets (e.g. "good loans") would be wrong.
+      const sqlText = String(card.sql || '');
+      const additiveKpi =
+        /^\\s*SELECT\\s+(ROUND\\s*\\(\\s*)?(SUM|COUNT)\\s*\\(/i.test(sqlText) &&
+        !/\\b(WHERE|AVG|ROW_NUMBER|LAG|LEAD|OVER|FILTER|HAVING|WITH)\\b|\\/|\\bJOIN\\b/i.test(sqlText);
+      const isKpiCard = cfg.chartType === 'kpi' || cfg.chartType === 'gauge' || cfg.chartType === 'multi_kpi';
+      if (isKpiCard && !additiveKpi) {
+        card.__filterNote = 'Not filtered offline — open the live app for this filter';
+        return card.rows || [];
       }
 
       // 1. Try filtering the card's own rows directly (case-insensitive & fuzzy column name match!)
@@ -979,7 +1017,7 @@ export async function generateOfflineInteractiveHtml(
     }
     const SHORT_MONS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
     function fmtMonthOpt(ym) {
-      const m = /^(\d{4})-(\d{2})$/.exec(String(ym || '').trim());
+      const m = /^(\\d{4})-(\\d{2})$/.exec(String(ym || '').trim());
       if (!m) return String(ym || '');
       const i = Number(m[2]) - 1;
       return i >= 0 && i < 12 ? (SHORT_MONS[i] + ' ' + m[1]) : String(ym);
@@ -987,7 +1025,7 @@ export async function generateOfflineInteractiveHtml(
     function formatAxisLabels(rawLabels) {
       if (!rawLabels || !rawLabels.length) return rawLabels;
       const parsed = rawLabels.map(s => {
-        const m = /^(\d{4})-(\d{2})(?:-(\d{2}))?(?:[ T]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?Z?)?$/.exec(String(s || '').trim());
+        const m = /^(\\d{4})-(\\d{2})(?:-(\\d{2}))?(?:[ T]\\d{2}:\\d{2}(?::\\d{2})?(?:\\.\\d+)?Z?)?$/.exec(String(s || '').trim());
         if (!m) return null;
         return { y: Number(m[1]), mo: Number(m[2]), d: m[3] ? Number(m[3]) : 1, hasD: Boolean(m[3]) };
       });
@@ -1050,9 +1088,11 @@ export async function generateOfflineInteractiveHtml(
         }
 
         if (dataByGeo.size > 0 && chosenId) {
-          const catCol = (cfg.colorField && textCols.includes(cfg.colorField))
+          // Colour by category only for a real grouping (<= 12 values, not the region column itself)
+          const catCand = (cfg.colorField && textCols.includes(cfg.colorField))
             ? cfg.colorField
             : textCols.find(c => c !== matchedCol && new Set(rows.map(r => String(r[c]))).size <= 8);
+          const catCol = catCand && catCand !== matchedCol && new Set(rows.map(r => String(r[catCand] ?? ''))).size <= 12 ? catCand : undefined;
           const cats = catCol ? [...new Set(rows.map(r => String(r[catCol] ?? '')))] : [];
           const colorOf = (cat) => (cfg.categoryColors && cfg.categoryColors[cat]) || palette[cats.indexOf(cat) % palette.length];
           const valCol = numCols[0] || '';
@@ -1062,7 +1102,7 @@ export async function generateOfflineInteractiveHtml(
             ...(catCol ? { itemStyle: { areaColor: colorOf(String(r[catCol] ?? '')) } } : {})
           }));
           const maxV = Math.max(1, ...mapData.map(d => d.value));
-          const isUsa = chosenId === 'united_states_of_america_states';
+          const frame = autoFrameGeo(BUNDLE.geoMaps[chosenId]);
           return {
             tooltip: {
               trigger: 'item',
@@ -1077,7 +1117,7 @@ export async function generateOfflineInteractiveHtml(
             visualMap: !catCol ? { min: 0, max: maxV, left: 8, bottom: 8, text: ['High', 'Low'], calculable: true, textStyle: { color: txt, fontSize: 10 }, inRange: { color: isDark ? ['#1e3a8a', '#60a5fa'] : ['#dbeafe', palette[0] || '#1d4ed8'] } } : undefined,
             series: [{
               type: 'map', map: chosenId, roam: true,
-              ...(isUsa ? { center: [-96, 38], zoom: 2.35 } : { layoutCenter: ['50%', '50%'], layoutSize: '92%' }),
+              ...frame,
               itemStyle: { areaColor: isDark ? '#1e293b' : '#e2e8f0', borderColor: isDark ? '#0f172a' : '#fff', borderWidth: 0.6 },
               emphasis: { label: { show: true, color: '#0f172a', fontSize: 10 }, itemStyle: { areaColor: '#facc15' } },
               data: mapData
@@ -1562,7 +1602,8 @@ export async function generateOfflineInteractiveHtml(
           const delta = cfg.kpiDeltaPercent;
           const niceLabel = (yField || '').replace(/_pct$/i, ' %').replace(/_/g, ' ');
           wrap.innerHTML =
-            '<div class="kpi-value font-display">' + fmtNum(val, cfg.numberFormat, cfg.currencySymbol) + '</div>' +
+            '<div class="kpi-value font-display">' + (/(^|[^a-z])(mom|qoq|yoy|change|growth|delta)([^a-z]|$)/i.test((yField || '') + ' ' + (cfg.title || '')) && Number(val) > 0 ? '+' : '') + fmtNum(val, cfg.numberFormat, cfg.currencySymbol) + '</div>' +
+            (payload.__filterNote ? '<div style="font-size:10.5px;color:#b45309;margin-top:4px;">' + escHtml(payload.__filterNote) + '</div>' : '') +
             (niceLabel ? '<div class="kpi-label"><span class="kpi-dot" style="background:' + theme.color + ';"></span><span>' + escHtml(niceLabel) + '</span></div>' : '') +
             (delta !== undefined ? '<div class="kpi-delta ' + (delta >= 0 ? 'pos' : 'neg') + '">' + (delta >= 0 ? '▲ +' : '▼ ') + delta + '% ' + escHtml(cfg.kpiComparisonText || '') + '</div>' : '');
           el.appendChild(wrap);

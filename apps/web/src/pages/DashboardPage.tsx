@@ -188,7 +188,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const [showAllSlicers, setShowAllSlicers] = useState(false);
   const [filtersByPage, setFiltersByPage] = useState<Record<string, Record<string, string>>>({});
   const currentPage = dashboard?.pages[activePageIdx] || dashboard?.pages[0];
-  const pageKey = syncFiltersAcrossPages ? '__global__' : (currentPage?.id || '');
+  // Where a page's slicer selections live: one shared bucket when Sync Slicers is on, else per page.
+  const filterKeyFor = (pageId: string) => (syncFiltersAcrossPages ? '__global__' : pageId);
+  const pageKey = filterKeyFor(currentPage?.id || '');
   const selectedFilters = filtersByPage[pageKey] || {};
   const setSelectedFilters = (
     next: Record<string, string> | ((prev: Record<string, string>) => Record<string, string>)
@@ -278,7 +280,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     if (!page) return;
 
     const filterPayload: { column: string; values: string[]; table?: string }[] = [];
-    const pageFilters = filtersByPage[page.id] || {};
+    const pageFilters = filtersByPage[filterKeyFor(page.id)] || {};
     for (const [col, val] of Object.entries(pageFilters)) {
       // Keys are "table.column" (slicers / drill-through) or a bare column name.
       const dot = col.indexOf('.');
@@ -318,21 +320,21 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
       setCardResults(next);
       setLoadingCards(false);
     });
-  }, [dashboard, activePageIdx, questions, filtersByPage, crossFilter, workspaceId, slicerValues]);
+  }, [dashboard, activePageIdx, questions, filtersByPage, crossFilter, workspaceId, slicerValues, syncFiltersAcrossPages]);
 
   // Apply "select the first value" defaults (e.g. the first state on a Political Landscape page).
   useEffect(() => {
     if (!currentPage) return;
     const missing = currentPage.slicers.filter(
-      (sl) => sl.defaultFirst && !(filtersByPage[currentPage.id] || {})[`${sl.table}.${sl.column}`] && (slicerValues[sl.column] || []).length > 0
+      (sl) => sl.defaultFirst && !(filtersByPage[filterKeyFor(currentPage.id)] || {})[`${sl.table}.${sl.column}`] && (slicerValues[sl.column] || []).length > 0
     );
     if (missing.length === 0) return;
     setFiltersByPage((prev) => {
-      const cur = { ...(prev[currentPage.id] || {}) };
+      const cur = { ...(prev[filterKeyFor(currentPage.id)] || {}) };
       for (const sl of missing) cur[`${sl.table}.${sl.column}`] = slicerValues[sl.column][0];
-      return { ...prev, [currentPage.id]: cur };
+      return { ...prev, [filterKeyFor(currentPage.id)]: cur };
     });
-  }, [currentPage, slicerValues, filtersByPage]);
+  }, [currentPage, slicerValues, filtersByPage, syncFiltersAcrossPages]);
 
   const landingIdx = dashboard ? dashboard.pages.findIndex((p) => p.kind === 'landing') : -1;
   const detailsIdx = dashboard ? dashboard.pages.findIndex((p) => p.kind === 'details') : -1;
@@ -348,9 +350,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     if (!dashboard || detailsIdx < 0 || !currentPage) return;
     const target = dashboard.pages[detailsIdx];
     const carried: Record<string, string> = {};
-    for (const [k, v] of Object.entries(filtersByPage[currentPage.id] || {})) if (v && v !== 'ALL') carried[k] = v;
+    for (const [k, v] of Object.entries(filtersByPage[filterKeyFor(currentPage.id)] || {})) if (v && v !== 'ALL') carried[k] = v;
     if (filter) carried[filter.table ? `${filter.table}.${filter.column}` : filter.column] = filter.value;
-    setFiltersByPage((prev) => ({ ...prev, [target.id]: carried }));
+    setFiltersByPage((prev) => ({ ...prev, [filterKeyFor(target.id)]: carried }));
     setActivePageIdx(detailsIdx);
     setCrossFilter(null);
     setDrillNote(
@@ -643,11 +645,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           <div className="flex items-center gap-2 flex-wrap min-w-0">
             <LayoutDashboard className="w-5 h-5 text-indigo-600 dark:text-indigo-400 shrink-0" />
             {dashboards.length > 0 ? (
-              <div className="relative inline-flex items-center group">
+              <div className="relative inline-flex items-center group min-w-0 max-w-full">
                 <select
                   value={activeDashId}
                   onChange={(e) => setActiveDashId(e.target.value)}
-                  className="appearance-none font-display text-[15.5px] font-bold tracking-tight text-slate-900 dark:text-white bg-transparent hover:bg-slate-100/80 dark:hover:bg-slate-800/80 rounded-lg pl-2 pr-7 py-1 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 cursor-pointer transition-colors"
+                  title={dashboards.find((d) => d.id === activeDashId)?.name}
+                  className="appearance-none max-w-full truncate font-display text-[15.5px] font-bold tracking-tight text-slate-900 dark:text-white bg-transparent hover:bg-slate-100/80 dark:hover:bg-slate-800/80 rounded-lg pl-2 pr-7 py-1 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 cursor-pointer transition-colors"
                 >
                   {dashboards.map((d) => (
                     <option key={d.id} value={d.id} className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-sans font-medium">
@@ -863,7 +866,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         </div>
       )}
 
-      {!dashboard ? (
+      {!dashboard && dashboards.length > 0 ? (
+        // A dashboard exists and is still loading: show a skeleton, not "no dashboards"
+        <div className="rounded-2xl border border-[#E8EDF3] dark:border-slate-800 bg-white dark:bg-slate-900 p-12 text-center text-xs text-slate-400 animate-pulse">
+          Loading dashboard…
+        </div>
+      ) : !dashboard ? (
         <div className="rounded-2xl border border-[#E8EDF3] dark:border-slate-800 bg-white dark:bg-slate-900 p-12 text-center space-y-4">
           <LayoutDashboard className="w-10 h-10 text-[#509EE3] mx-auto opacity-80" />
           <div>
@@ -911,7 +919,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             const heroTheme = CARD_THEMES[activePageIdx % CARD_THEMES.length];
 
             return (
-              <div className="wt-fade-up wt-card-sheen group relative overflow-hidden rounded-2xl bg-gradient-to-br from-white via-slate-50/75 to-indigo-50/55 dark:from-slate-900 dark:via-slate-900 dark:to-indigo-950/60 border border-slate-200/85 dark:border-slate-800 p-4 sm:px-6 sm:py-5 md:px-7 md:py-6 flex flex-col md:flex-row md:items-center justify-between gap-4 sm:gap-5 shadow-2xs hover:shadow-md hover:border-indigo-200/90 dark:hover:border-indigo-500/40 transition-all duration-300 print-card">
+              <div className="wt-fade-up wt-card-sheen group relative overflow-hidden rounded-2xl bg-gradient-to-br from-white via-slate-50/75 to-indigo-50/55 dark:from-slate-900 dark:via-slate-900 dark:to-indigo-950/60 border border-slate-200/85 dark:border-slate-800 p-4 sm:px-6 sm:py-5 md:px-7 md:py-6 flex flex-col lg:flex-row lg:items-center justify-between gap-4 sm:gap-5 shadow-2xs hover:shadow-md hover:border-indigo-200/90 dark:hover:border-indigo-500/40 transition-all duration-300 print-card">
                 {/* Soft pastel ambient glows */}
                 <div className={`pointer-events-none absolute -left-12 -top-12 w-48 h-48 rounded-full ${heroTheme.glow} blur-3xl opacity-80`} />
                 <div className="pointer-events-none absolute -right-14 -bottom-14 w-56 h-56 rounded-full bg-sky-400/10 blur-3xl opacity-80" />
@@ -940,7 +948,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 </div>
 
                 {/* Right: Clean Light Slicer Controls + Elevated Home Pill */}
-                <div className="relative z-10 flex items-center gap-2.5 shrink-0 no-print flex-wrap w-full md:w-auto justify-start md:justify-end">
+                <div className="relative z-10 flex items-center gap-2.5 shrink-0 no-print flex-wrap w-full lg:w-auto justify-start lg:justify-end">
                   {activePage.slicers.slice(0, 2).map((sl) => {
                     const opts = slicerValues[sl.column] || [];
                     const key = `${sl.table}.${sl.column}`;
@@ -961,12 +969,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                           >
                             {!sl.defaultFirst && (
                               <option value="ALL" className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white">
-                                All {sl.label} ({opts.length})
+                                {sl.column.startsWith('__month__:') && opts[0]
+                                  ? `All Months (MTD: ${formatMonthOption(opts[0])})`
+                                  : `All ${sl.label} (${opts.length})`}
                               </option>
                             )}
                             {opts.map((o) => (
                               <option key={o} value={o} className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white">
-                                {o}
+                                {sl.column.startsWith('__month__:') ? formatMonthOption(o) : o}
                               </option>
                             ))}
                           </select>

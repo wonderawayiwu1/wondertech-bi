@@ -35,7 +35,7 @@ import {
   isMoneyColumn
 } from './duckdb.js';
 import { store, newId } from './store.js';
-import { applyDataPrepTransform, undoPrepStep, redoPrepStep, getPrepHistory } from './queryEngine.js';
+import { applyDataPrepTransform, undoPrepStep, redoPrepStep, getPrepHistory, normalizePeriodChangeSql } from './queryEngine.js';
 import { normalizeAISettings, providerConfig } from './aiProviders.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -854,11 +854,21 @@ async function verifyAndExecutePlanItem(
 ): Promise<AgentPlanItem> {
   let sql = item.sql;
   let lastError = '';
+  // MoM / YoY KPIs report % change, never a raw difference
+  const periodFix = normalizePeriodChangeSql(sql);
+  let forcePercent = false;
+  if (periodFix.changed) {
+    sql = periodFix.sql;
+    forcePercent = true;
+  }
 
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
       const res = await runRawSql(workspaceId, sql, { maxRows: 500 });
-      const chartConfig = item.chartConfig || inferBestChartConfig(item.title, res.columns, res.rows, item.chartType);
+      const baseConfig = item.chartConfig || inferBestChartConfig(item.title, res.columns, res.rows, item.chartType);
+      const chartConfig = forcePercent
+        ? { ...baseConfig, numberFormat: 'percent' as const, yFields: periodFix.alias ? [periodFix.alias] : baseConfig.yFields }
+        : baseConfig;
       const topRow = res.rows[0];
       const topVal = topRow ? Object.values(topRow).join(' — ') : 'No rows returned';
 
@@ -1873,6 +1883,33 @@ export function selectSmartWorkspaceSlicers(
       column: cand.column,
       type: 'dropdown'
     });
+  }
+
+  // Too few low-cardinality dimensions (e.g. a dataset keyed by 500+ named entities)? Add searchable
+  // high-cardinality dimensions, like Power BI's searchable dropdown slicers, until there are at least 5.
+  const MIN_SLICERS = Math.min(5, maxSlicers);
+  if (result.length < MIN_SLICERS) {
+    const relaxed: { table: string; column: string; label: string; score: number }[] = [];
+    for (const t of schemas) {
+      for (const c of t.columns) {
+        if (usedCols.has(c.name.toLowerCase())) continue;
+        if (c.semanticType === 'date' || SKIP_COL_RE.test(c.name)) continue;
+        if (!(c.semanticType === 'categorical' || c.semanticType === 'text' || c.semanticType === 'id')) continue;
+        if (/(_id|_key|_code|^id)$/i.test(c.name)) continue; // codes are not human-readable choices
+        if (c.distinctCount < 2 || c.distinctCount > 1000) continue;
+        const cleanName = c.name.toLowerCase().replace(/_/g, ' ');
+        let score = (t.name === factName ? 20 : joinedSet.has(t.name) ? 16 : 6) + (HIGH_VALUE_DIM_RE.test(c.name) ? 22 : 0);
+        if (/(name|candidate|customer|client|product|item|city|district|branch|store|account)/i.test(c.name)) score += 14;
+        if (fullContext.includes(cleanName) || cleanName.split(/\s+/).some((w) => w.length >= 4 && fullContext.includes(w))) score += 20;
+        score -= c.distinctCount / 200; // prefer the smaller lists
+        relaxed.push({ table: t.name, column: c.name, label: prettyName(c.name), score });
+      }
+    }
+    relaxed.sort((a, b) => b.score - a.score);
+    for (const cand of relaxed) {
+      if (result.length >= MIN_SLICERS) break;
+      addSlicer({ id: newId('sl'), label: cand.label, table: cand.table, column: cand.column, type: 'search' });
+    }
   }
 
   return result;
