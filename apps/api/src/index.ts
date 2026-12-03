@@ -933,17 +933,64 @@ app.get('/api/v1/workspaces/:workspaceId/dashboards/:id', { preHandler: requireA
   const dash = store.data.dashboards.find((d) => d.id === id && d.workspaceId === workspaceId);
   if (!dash) return reply.code(404).send({ error: 'Dashboard not found' });
 
+  // Auto-enrich existing dashboards with Month Period + key categorical slicers on report pages that lack them
+  const schemas = await getAllTableSchemas(workspaceId);
+  const primaryTable = schemas.slice().sort((a, b) => b.rowCount - a.rowCount)[0];
+  const dateCol = primaryTable?.columns.find((c) => c.semanticType === 'date')?.name;
+  const fallbackCats = (primaryTable?.columns || [])
+    .filter((c) => c.semanticType === 'categorical' && c.distinctCount >= 2 && c.distinctCount <= 80 && !/(^|_)id$/i.test(c.name))
+    .slice(0, 3);
+
+  const enrichedDash: Dashboard = {
+    ...dash,
+    pages: dash.pages.map((p) => {
+      if (p.kind === 'landing') return p;
+      let nextSlicers = [...p.slicers];
+      if (nextSlicers.length === 0 && primaryTable && fallbackCats.length > 0) {
+        nextSlicers = fallbackCats.map((c) => ({
+          id: `auto_${p.id}_${c.name}`,
+          label: c.name.replace(/_/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase()),
+          table: primaryTable.name,
+          column: c.name,
+          type: 'dropdown' as const
+        }));
+      }
+      if (dateCol && primaryTable && !nextSlicers.some((s) => s.column.startsWith('__month__:'))) {
+        nextSlicers = [
+          {
+            id: `auto_${p.id}_month`,
+            label: 'Month Period',
+            table: primaryTable.name,
+            column: `__month__:${dateCol}`,
+            type: 'dropdown' as const
+          },
+          ...nextSlicers
+        ];
+      }
+      return { ...p, slicers: nextSlicers };
+    })
+  };
+
   // Also include distinct slicer values for fast dashboard load
   const slicerValues: Record<string, string[]> = {};
-  for (const page of dash.pages) {
+  for (const page of enrichedDash.pages) {
     for (const sl of page.slicers) {
       if (slicerValues[sl.column]) continue;
       try {
-        const res = await runRawSql(
-          workspaceId,
-          `SELECT DISTINCT CAST(${quoteIdent(sl.column)} AS VARCHAR) AS v FROM ${quoteIdent(sl.table)} WHERE ${quoteIdent(sl.column)} IS NOT NULL ORDER BY 1 LIMIT 2000`
-        );
-        slicerValues[sl.column] = res.rows.map((r) => String(r.v));
+        if (sl.column.startsWith('__month__:')) {
+          const realCol = sl.column.slice('__month__:'.length);
+          const res = await runRawSql(
+            workspaceId,
+            `SELECT DISTINCT strftime(TRY_CAST(${quoteIdent(realCol)} AS DATE), '%Y-%m') AS v FROM ${quoteIdent(sl.table)} WHERE TRY_CAST(${quoteIdent(realCol)} AS DATE) IS NOT NULL ORDER BY 1 DESC LIMIT 200`
+          );
+          slicerValues[sl.column] = res.rows.map((r) => String(r.v));
+        } else {
+          const res = await runRawSql(
+            workspaceId,
+            `SELECT DISTINCT CAST(${quoteIdent(sl.column)} AS VARCHAR) AS v FROM ${quoteIdent(sl.table)} WHERE ${quoteIdent(sl.column)} IS NOT NULL ORDER BY 1 LIMIT 2000`
+          );
+          slicerValues[sl.column] = res.rows.map((r) => String(r.v));
+        }
       } catch {
         slicerValues[sl.column] = [];
       }
@@ -951,7 +998,7 @@ app.get('/api/v1/workspaces/:workspaceId/dashboards/:id', { preHandler: requireA
   }
 
   return {
-    dashboard: dash,
+    dashboard: enrichedDash,
     questions: store.data.questions.filter((q) => q.workspaceId === workspaceId),
     slicerValues
   };

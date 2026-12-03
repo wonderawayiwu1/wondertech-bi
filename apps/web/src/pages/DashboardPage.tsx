@@ -143,6 +143,15 @@ const CARD_THEMES = [
   }
 ];
 
+/** Format YYYY-MM (e.g. "2021-12") as "Dec 2021" for Month Period slicers and KPI context pills. */
+function formatMonthOption(ym: string): string {
+  const m = /^(\d{4})-(\d{2})$/.exec(ym.trim());
+  if (!m) return ym;
+  const names = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const idx = Number(m[2]) - 1;
+  return idx >= 0 && idx < 12 ? `${names[idx]} ${m[1]}` : ym;
+}
+
 /** Universal contextual React icon picker for any metric or visual across any domain */
 function pickCardIcon(title: string, chartType?: ChartType) {
   const t = title.toLowerCase();
@@ -1259,12 +1268,13 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               )}
               {activePage.slicers.map((sl) => {
                 const opts = slicerValues[sl.column] || [];
+                const isMonthSlicer = sl.column.startsWith('__month__:');
                 const key = `${sl.table}.${sl.column}`;
                 const cur = selectedFilters[key] || selectedFilters[sl.column] || 'ALL';
                 return (
                   <div key={sl.id} className="flex items-center gap-2 flex-wrap">
                     <span className="text-[11px] font-bold uppercase text-[#696E7B]">{sl.label}:</span>
-                    {sl.type === 'pills' && opts.length <= 6 ? (
+                    {sl.type === 'pills' && opts.length <= 6 && !isMonthSlicer ? (
                       <div className="flex items-center gap-1 flex-wrap">
                         {['ALL', ...opts].map((o) => (
                           <button
@@ -1284,11 +1294,21 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                       <select
                         value={cur}
                         onChange={(e) => setSelectedFilters((prev) => ({ ...prev, [key]: e.target.value }))}
-                        className="px-2.5 py-1 rounded-lg text-xs bg-[#F9FBFC] dark:bg-slate-950 border border-[#D8E0EA] dark:border-slate-700"
+                        className="px-2.5 py-1 rounded-lg text-xs bg-[#F9FBFC] dark:bg-slate-950 border border-[#D8E0EA] dark:border-slate-700 font-medium text-[#22242B] dark:text-slate-100"
                       >
-                        {!sl.defaultFirst && <option value="ALL">All {sl.label}</option>}
+                        {!sl.defaultFirst && (
+                          <option value="ALL">
+                            {isMonthSlicer
+                              ? opts[0]
+                                ? `All Months (MTD: ${formatMonthOption(opts[0])})`
+                                : 'All Months'
+                              : `All ${sl.label}`}
+                          </option>
+                        )}
                         {opts.map((o) => (
-                          <option key={o} value={o}>{o}</option>
+                          <option key={o} value={o}>
+                            {isMonthSlicer ? formatMonthOption(o) : o}
+                          </option>
                         ))}
                       </select>
                     )}
@@ -1446,6 +1466,31 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                         <h3 className="font-display text-[15.5px] font-bold tracking-tight text-slate-900 dark:text-white leading-snug px-4">
                           {cardTitle}
                         </h3>
+                        {(() => {
+                          const isTimeIntel = /\b(mtd|mom|month.to.date|month.over.month)\b/i.test(cardTitle);
+                          const monthSl = activePage?.slicers.find((s) => s.column.startsWith('__month__:'));
+                          const monthKey = monthSl ? `${monthSl.table}.${monthSl.column}` : '';
+                          const chosenMonth = monthSl ? (selectedFilters[monthKey] || selectedFilters[monthSl.column] || 'ALL') : 'ALL';
+                          const latestMonth = monthSl ? (slicerValues[monthSl.column]?.[0] || '') : '';
+                          const activePills: string[] = [];
+                          if (isTimeIntel) {
+                            const eff = chosenMonth !== 'ALL' ? chosenMonth : latestMonth;
+                            if (eff) activePills.push(`As of ${formatMonthOption(eff)}`);
+                          } else if (chosenMonth !== 'ALL') {
+                            activePills.push(formatMonthOption(chosenMonth));
+                          }
+                          for (const [k, v] of Object.entries(selectedFilters)) {
+                            if (!v || v === 'ALL' || k.includes('__month__:')) continue;
+                            activePills.push(v);
+                          }
+                          if (crossFilter) activePills.push(crossFilter.val);
+                          if (activePills.length === 0) return null;
+                          return (
+                            <span className="mt-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-sky-50 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-200/80 dark:border-sky-500/30">
+                              {activePills.slice(0, 3).join(' · ')}
+                            </span>
+                          );
+                        })()}
                         {(q?.chartConfig.subtitle || q?.description) && (
                           <p className="text-[12px] text-slate-500 dark:text-slate-400 mt-1 leading-snug line-clamp-2 max-w-[260px]">
                             {q?.chartConfig.subtitle || q?.description}

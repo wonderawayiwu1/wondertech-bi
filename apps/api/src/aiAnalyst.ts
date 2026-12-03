@@ -484,7 +484,7 @@ function inferBestChartConfig(
     conditionalFormatting: chartType === 'table' || chartType === 'pivot',
     inCellDataBars: chartType === 'table' || chartType === 'pivot',
     analytics:
-      chartType === 'area' || chartType === 'line' || chartType === 'combo'
+      (chartType === 'area' || chartType === 'line' || chartType === 'combo') && /\b(forecast|predict|projection|anomal)/i.test(title)
         ? { showTrendline: true, detectAnomalies: true, forecastPeriods: 3 }
         : undefined
   };
@@ -733,9 +733,8 @@ function buildDeterministicAnalysisPlan(
         fieldFormats: secondaryMetric ? { [secondaryMetric.name]: fmtFor(secondaryMetric) } : undefined,
         currencySymbol: '$',
         showLegend: true,
-        showDataZoom: true,
-        smoothLine: true,
-        analytics: { showTrendline: true, forecastPeriods: 3, detectAnomalies: true, showAverageLine: true }
+        showDataZoom: false,
+        smoothLine: true
       },
       pageName: 'Executive Overview',
       approved: true
@@ -1090,6 +1089,10 @@ Rules:
 - Build EVERY KPI, chart and table the section asks for, in order; one kpi per number.
 - "grid", "grid view", "matrix" or "details table" means chartType "table". "<X>-wise result" / "by <X>" means exactly one row per X: GROUP BY only X (plus attributes of X such as its alliance), never by a finer key like a candidate.
 - Percentages: one row, x100, ROUND(..., 2), alias ending _pct.
+- MoM (Month-over-Month) KPIs MUST return percentage change: ROUND(100.0 * (curr_val - prev_val) / NULLIF(prev_val, 0), 2) AS mom_change_pct (NEVER raw count difference!).
+- Rate/ratio columns stored as decimals between 0 and 1 (e.g. int_rate = 0.1205, dti = 0.1333) MUST be multiplied by 100.0 (ROUND(AVG(CASE WHEN col <= 1 THEN col * 100.0 ELSE col END), 2)) with alias ending _pct so they display as 12.05%, 13.33%.
+- Monthly trend charts MUST format months as strftime(TRY_CAST(date_col AS DATE), '%Y-%m') AS month (NEVER raw DATE_TRUNC timestamps) and order chronologically ORDER BY 1 ASC.
+- US 2-letter state postal codes (CA, TX, NY, FL, etc.) ARE supported by the united_states_of_america_states GeoJSON map pack — always use chartType "map" with geoMap "united_states_of_america_states" for US state metrics!
 - Dimension output columns MUST keep their real column name (party_alliance, state, party, constituency_name, ...). Never alias dimensions, so clicks cross-filter other visuals and drill-through works.
 - ONLY if the section explicitly says users select/choose a value from a filter (e.g. "Dynamic Selection: select a state", "for a selected constituency"), add ONE slicer on the human-readable name column holding it (e.g. states.state, constituencywise_results.constituency_name; never an id or code column) with defaultFirst true. National/overview pages get NO slicer.
 - Detail grids and counts must keep EVERY row of the main entity (e.g. all 543 seats): LEFT JOIN optional rows such as candidate details or runner-ups, never INNER JOIN them (some rows have no match, e.g. uncontested seats).
@@ -1432,20 +1435,32 @@ Return ONLY valid JSON:
     for (const c of kpis) c.w = w;
   }
 
-  // Auto-attach top categorical slicers
+  // Auto-attach Month Period slicer (when a date column exists) + top categorical slicers
   const info = findFactAndDims(schemas, session.proposedRelationships);
-  const autoSlicers = [
+  const primaryDateCol = info?.dateCols?.[0];
+  const monthSlicer = primaryDateCol
+    ? {
+        id: newId('sl'),
+        label: 'Month Period',
+        table: primaryDateCol.table,
+        column: `__month__:${primaryDateCol.col}`,
+        type: 'dropdown' as const
+      }
+    : null;
+  const catSlicers = [
     ...(info?.joinedDims.slice(0, 2) || []),
-    ...(info?.catCols.slice(0, 2).map((c) => ({ table: info!.fact.name, col: c.name })) || [])
+    ...(info?.catCols.slice(0, 3).map((c) => ({ table: info!.fact.name, col: c.name })) || [])
   ]
+    .filter((d, i, arr) => arr.findIndex((x) => x.col === d.col) === i)
     .slice(0, 3)
-    .map((d, idx) => ({
+    .map((d) => ({
       id: newId('sl'),
       label: d.col.replace(/_/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase()),
       table: d.table,
       column: d.col,
-      type: idx === 0 ? ('pills' as const) : ('dropdown' as const)
+      type: 'dropdown' as const
     }));
+  const autoSlicers = [...(monthSlicer ? [monthSlicer] : []), ...catSlicers];
 
   const hasMoneyMetric = schemas.some((s) => s.columns.some((c) => c.isMeasure && isMoneyColumn(c.name)));
   const whatIfFor = () =>
@@ -1454,7 +1469,9 @@ Return ONLY valid JSON:
       ? []
       : [{ id: newId('wi'), label: 'Scenario Multiplier', variableName: 'scenario_pct', min: -25, max: 35, step: 1, defaultValue: 0, unit: '%' as const }];
   const columnExists = (table: string, column: string) =>
-    schemas.some((s) => s.name === table && s.columns.some((c) => c.name === column));
+    column.startsWith('__month__:')
+      ? schemas.some((s) => s.name === table && s.columns.some((c) => c.name === column.slice('__month__:'.length)))
+      : schemas.some((s) => s.name === table && s.columns.some((c) => c.name === column));
 
   let pages: DashboardPage[];
   if (session.pagePlan && session.pagePlan.length > 0) {
@@ -1464,7 +1481,7 @@ Return ONLY valid JSON:
       const cards = pageMap.get(plan.name) || [];
       pageMap.delete(plan.name);
       if (plan.kind !== 'landing' && cards.length === 0) continue;
-      const slicers = (plan.slicers || [])
+      const plannedSlicers = (plan.slicers || [])
         .filter((s) => columnExists(s.table, s.column))
         .map((s) => readableSlicer(s, schemas, session.proposedRelationships))
         .map((s) => ({
@@ -1475,10 +1492,15 @@ Return ONLY valid JSON:
           type: 'dropdown' as const,
           defaultFirst: s.defaultFirst || undefined
         }));
+      const baseSlicers = plan.kind === 'landing' ? [] : plannedSlicers.length > 0 ? plannedSlicers : autoSlicers;
+      const slicers =
+        plan.kind !== 'landing' && monthSlicer && !baseSlicers.some((s) => s.column.startsWith('__month__:'))
+          ? [{ ...monthSlicer, id: newId('sl') }, ...baseSlicers]
+          : baseSlicers;
       pages.push({ id: newId('page'), name: plan.name, kind: plan.kind || 'report', description: plan.description, slicers, whatIfParams: whatIfFor(), cards });
     }
     for (const [name, cards] of pageMap) {
-      pages.push({ id: newId('page'), name, kind: 'report', slicers: [], whatIfParams: whatIfFor(), cards });
+      pages.push({ id: newId('page'), name, kind: 'report', slicers: autoSlicers.map((s) => ({ ...s, id: newId('sl') })), whatIfParams: whatIfFor(), cards });
     }
     // Every KPI drill action needs a details grid to land on; reuse the first table page if there is none.
     if (pages.some((p) => p.cards.some((c) => c.drillFilter)) && !pages.some((p) => p.kind === 'details')) {

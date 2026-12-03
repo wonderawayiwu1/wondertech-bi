@@ -249,6 +249,29 @@ function topLevelMatches(sql: string, re: RegExp): RegExpMatchArray[] {
   return top.length > 0 ? top : all.slice(0, 1);
 }
 
+/** Detect whether a SQL query computes MTD/MoM/as-of-latest-date metrics using MAX or LAG. */
+function isMtdOrMomQuery(sql: string): boolean {
+  return /\b(MAX\s*\(|LAG\s*\(|mtd|mom|month_to_date|prev_month|prior_month)\b/i.test(sql);
+}
+
+/** Build a predicate for a single table column, supporting virtual `__month__:<dateCol>` slicers. */
+function buildColumnPredicate(colName: string, filter: DashboardFilter, mtdAsOfMode: boolean): string {
+  if (filter.column.startsWith('__month__:')) {
+    const months = filter.values
+      .map((v) => v.trim())
+      .filter((v) => /^\d{4}-\d{2}$/.test(v));
+    if (months.length === 0) return '1=1';
+    if (mtdAsOfMode) {
+      // Pick the latest selected month so MTD = selected month and MoM = selected month vs prior month!
+      const maxMonth = [...months].sort().pop()!;
+      return `TRY_CAST(${quoteIdent(colName)} AS DATE) <= LAST_DAY(DATE '${maxMonth}-01')`;
+    }
+    return `strftime(TRY_CAST(${quoteIdent(colName)} AS DATE), '%Y-%m') IN (${months.map(escapeSqlLiteral).join(', ')})`;
+  }
+  const values = filter.values.map(escapeSqlLiteral).join(', ');
+  return `CAST(${quoteIdent(colName)} AS VARCHAR) IN (${values})`;
+}
+
 /**
  * Semi-join condition that keeps rows of `baseTable` related (through up to 3 verified
  * relationships, in either direction) to rows where `table.column IN values`.
@@ -258,15 +281,18 @@ function buildRelatedFilter(
   baseTable: string,
   filter: DashboardFilter,
   schemas: { name: string; columns: { name: string }[] }[],
-  rels: TableRelationship[]
+  rels: TableRelationship[],
+  mtdAsOfMode = false
 ): string | null {
-  const values = filter.values.map(escapeSqlLiteral).join(', ');
+  const realColName = filter.column.startsWith('__month__:')
+    ? filter.column.slice('__month__:'.length)
+    : filter.column;
   const hasCol = (t: string) =>
-    schemas.find((s) => s.name === t)?.columns.find((c) => c.name.toLowerCase() === filter.column.toLowerCase())?.name;
+    schemas.find((s) => s.name === t)?.columns.find((c) => c.name.toLowerCase() === realColName.toLowerCase())?.name;
   const isTarget = (t: string) => !!hasCol(t) && (!filter.table || filter.table === t);
 
   const direct = isTarget(baseTable) || (!filter.table && hasCol(baseTable));
-  if (direct) return `CAST(${quoteIdent(hasCol(baseTable)!)} AS VARCHAR) IN (${values})`;
+  if (direct) return buildColumnPredicate(hasCol(baseTable)!, filter, mtdAsOfMode);
 
   type Step = { table: string; localCol: string; remoteCol: string };
   const edges = (t: string): Step[] => [
@@ -284,7 +310,7 @@ function buildRelatedFilter(
       seen.add(step.table);
       const nextPath = [...path, step];
       if (isTarget(step.table)) {
-        let inner = `CAST(${quoteIdent(hasCol(step.table)!)} AS VARCHAR) IN (${values})`;
+        let inner = buildColumnPredicate(hasCol(step.table)!, filter, mtdAsOfMode);
         for (let i = nextPath.length - 1; i >= 0; i--) {
           const s = nextPath[i];
           inner = `${quoteIdent(s.localCol)} IN (SELECT ${quoteIdent(s.remoteCol)} FROM ${quoteIdent(s.table)} WHERE ${inner})`;
@@ -295,6 +321,18 @@ function buildRelatedFilter(
     }
   }
   return null;
+}
+
+/** Return all matches of `re` in `sql` that occur outside single-quoted string literals (including inside CTEs & subqueries). */
+function allUnquotedMatches(sql: string, re: RegExp): RegExpMatchArray[] {
+  const isInsideSingleQuote = (idx: number): boolean => {
+    let inSingle = false;
+    for (let i = 0; i < idx; i++) {
+      if (sql[i] === "'") inSingle = !inSingle;
+    }
+    return inSingle;
+  };
+  return [...sql.matchAll(re)].filter((m) => m.index !== undefined && !isInsideSingleQuote(m.index));
 }
 
 export async function runDashboardFilteredSql(
@@ -314,14 +352,16 @@ export async function runDashboardFilteredSql(
 
   const schemas = await getAllTableSchemas(workspaceId);
   const rels = store.data.relationships.filter((r) => r.workspaceId === workspaceId && isUsableRelationship(r));
+  const mtdAsOfMode = isMtdOrMomQuery(cleanSql);
 
-  // 1) Push filters down into the source table of the main FROM (so KPIs, counts and % all respond).
+  // 1) Push filters down into EVERY real source table reference (including inside CTEs and subqueries)
+  //    so KPIs (Total, MTD, MoM, Good/Bad Loan %), counts, averages, and charts ALL respond dynamically!
   const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   let rewritten = cleanSql;
   const pushedDown = new Set<DashboardFilter>();
   const tableNames = schemas.map((s) => s.name).sort((a, b) => b.length - a.length);
-  const fromRe = new RegExp(`(FROM\\s+)"?(${tableNames.map(escapeRe).join('|')})"?(\\s+AS\\s+\\w+|\\s+\\w+)?`, 'gi');
-  const targets = tableNames.length ? topLevelMatches(cleanSql, fromRe) : [];
+  const fromRe = new RegExp(`((?:FROM|JOIN)\\s+)"?(${tableNames.map(escapeRe).join('|')})"?(\\s+AS\\s+\\w+|\\s+\\w+)?`, 'gi');
+  const targets = tableNames.length ? allUnquotedMatches(cleanSql, fromRe) : [];
   for (const target of [...targets].reverse()) {
     if (target.index === undefined) continue;
     const [whole, fromKw, tableRaw, aliasPart] = target;
@@ -330,15 +370,15 @@ export async function runDashboardFilteredSql(
     const conds: string[] = [];
     for (const f of activeFilters) {
       // An output column with this name is filtered after aggregation below instead (e.g. a donut by party_alliance)
-      if (outputColMap.has(f.column.toLowerCase()) && !f.table) continue;
-      const cond = buildRelatedFilter(table, f, schemas, rels);
+      if (!f.column.startsWith('__month__:') && outputColMap.has(f.column.toLowerCase()) && !f.table) continue;
+      const cond = buildRelatedFilter(table, f, schemas, rels, mtdAsOfMode);
       if (cond) {
         conds.push(cond);
         pushedDown.add(f);
       }
     }
     if (conds.length === 0) continue;
-    const isKeyword = !!aliasPart && /^\s*(WHERE|GROUP|ORDER|LEFT|INNER|RIGHT|FULL|JOIN|LIMIT|UNION|CROSS|HAVING)\b/i.test(aliasPart);
+    const isKeyword = !!aliasPart && /^\s*(WHERE|GROUP|ORDER|LEFT|INNER|RIGHT|FULL|JOIN|ON|USING|LIMIT|UNION|CROSS|HAVING|SET|VALUES)\b/i.test(aliasPart);
     const alias = aliasPart && !isKeyword ? aliasPart : ` AS ${quoteIdent(table)}`;
     const sub = `(SELECT * FROM ${quoteIdent(table)} WHERE ${conds.join(' AND ')})`;
     rewritten = rewritten.slice(0, target.index) + `${fromKw}${sub}${alias}${isKeyword ? aliasPart : ''}` + rewritten.slice(target.index + whole.length);

@@ -97,7 +97,35 @@ function collectInlineGeoMaps(cardData: Record<string, OfflineCardPayload>): Rec
     return {};
   }
   const packs = manifest.maps || [];
-  const norm = (s: string) => s.toLowerCase().replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, '');
+  const US_CODES: Record<string, string> = {
+    al: 'alabama', ak: 'alaska', az: 'arizona', ar: 'arkansas', ca: 'california',
+    co: 'colorado', ct: 'connecticut', de: 'delaware', dc: 'districtofcolumbia', fl: 'florida',
+    ga: 'georgia', hi: 'hawaii', id: 'idaho', il: 'illinois', in: 'indiana',
+    ia: 'iowa', ks: 'kansas', ky: 'kentucky', la: 'louisiana', me: 'maine',
+    md: 'maryland', ma: 'massachusetts', mi: 'michigan', mn: 'minnesota', ms: 'mississippi',
+    mo: 'missouri', mt: 'montana', ne: 'nebraska', nv: 'nevada', nh: 'newhampshire',
+    nj: 'newjersey', nm: 'newmexico', ny: 'newyork', nc: 'northcarolina', nd: 'northdakota',
+    oh: 'ohio', ok: 'oklahoma', or: 'oregon', pa: 'pennsylvania', ri: 'rhodeisland',
+    sc: 'southcarolina', sd: 'southdakota', tn: 'tennessee', tx: 'texas', ut: 'utah',
+    vt: 'vermont', va: 'virginia', wa: 'washington', wv: 'westvirginia', wi: 'wisconsin',
+    wy: 'wyoming', pr: 'puertorico'
+  };
+  const CA_CODES: Record<string, string> = {
+    ab: 'alberta', bc: 'britishcolumbia', mb: 'manitoba', nb: 'newbrunswick',
+    nl: 'newfoundlandandlabrador', ns: 'novascotia', nt: 'northwestterritories',
+    nu: 'nunavut', on: 'ontario', pe: 'princeedwardisland', qc: 'quebec', sk: 'saskatchewan', yt: 'yukon'
+  };
+  const AU_CODES: Record<string, string> = {
+    nsw: 'newsouthwales', vic: 'victoria', qld: 'queensland', wa: 'westernaustralia',
+    sa: 'southaustralia', tas: 'tasmania', nt: 'northernterritory', act: 'australiancapitalterritory'
+  };
+  const normForPack = (s: string, packId = '') => {
+    const base = s.toLowerCase().replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, '');
+    if (packId.includes('united_states') && US_CODES[base]) return US_CODES[base];
+    if (packId.includes('canada') && CA_CODES[base]) return CA_CODES[base];
+    if (packId.includes('australia') && AU_CODES[base]) return AU_CODES[base];
+    return base;
+  };
   const neededIds = new Set<string>();
 
   for (const c of mapCards) {
@@ -110,9 +138,9 @@ function collectInlineGeoMaps(cardData: Record<string, OfflineCardPayload>): Rec
     let bestId = '';
     let bestHits = 0;
     for (const p of packs) {
-      const rSet = new Set(p.regions.map(norm));
+      const rSet = new Set(p.regions.map((r) => normForPack(r, p.id)));
       for (const tc of textCols) {
-        const hits = c.rows.filter((r) => rSet.has(norm(String(r[tc] ?? '')))).length;
+        const hits = c.rows.filter((r) => rSet.has(normForPack(String(r[tc] ?? ''), p.id))).length;
         if (hits > bestHits) {
           bestHits = hits;
           bestId = p.id;
@@ -150,12 +178,22 @@ async function buildCubeAndSlicers(workspaceId: string, dashboard: Dashboard): P
   const slicerOptions: Record<string, string[]> = {};
 
   for (const sl of allSlicers) {
+    if (slicerOptions[sl.column]) continue;
     try {
-      const res = await runRawSql(
-        workspaceId,
-        `SELECT DISTINCT CAST(${quoteIdent(sl.column)} AS VARCHAR) AS v FROM ${quoteIdent(sl.table)} WHERE ${quoteIdent(sl.column)} IS NOT NULL ORDER BY 1 LIMIT 1000`
-      );
-      slicerOptions[sl.column] = res.rows.map((r) => String(r.v));
+      if (sl.column.startsWith('__month__:')) {
+        const realCol = sl.column.slice('__month__:'.length);
+        const res = await runRawSql(
+          workspaceId,
+          `SELECT DISTINCT strftime(TRY_CAST(${quoteIdent(realCol)} AS DATE), '%Y-%m') AS v FROM ${quoteIdent(sl.table)} WHERE TRY_CAST(${quoteIdent(realCol)} AS DATE) IS NOT NULL ORDER BY 1 DESC LIMIT 200`
+        );
+        slicerOptions[sl.column] = res.rows.map((r) => String(r.v));
+      } else {
+        const res = await runRawSql(
+          workspaceId,
+          `SELECT DISTINCT CAST(${quoteIdent(sl.column)} AS VARCHAR) AS v FROM ${quoteIdent(sl.table)} WHERE ${quoteIdent(sl.column)} IS NOT NULL ORDER BY 1 LIMIT 1000`
+        );
+        slicerOptions[sl.column] = res.rows.map((r) => String(r.v));
+      }
     } catch {
       slicerOptions[sl.column] = [];
     }
@@ -199,6 +237,7 @@ async function buildCubeAndSlicers(workspaceId: string, dashboard: Dashboard): P
 
     // Include ALL slicer columns across all pages whose table is joined into the cube
     for (const sl of allSlicers) {
+      if (sl.column.startsWith('__month__:')) continue;
       if (!seenCols.has(sl.column) && joinedTables.has(sl.table)) {
         dimSelects.push(`COALESCE(CAST(${quoteIdent(sl.table)}.${quoteIdent(sl.column)} AS VARCHAR), 'Unknown') AS ${quoteIdent(sl.column)}`);
         seenCols.add(sl.column);
@@ -256,13 +295,50 @@ export async function generateOfflineInteractiveHtml(
   dashboardId: string,
   options?: { password?: string; clientName?: string }
 ): Promise<{ filename: string; html: string }> {
-  const dashboard = store.data.dashboards.find((d) => d.id === dashboardId && d.workspaceId === workspaceId);
-  if (!dashboard) throw new Error('Dashboard not found');
+  const rawDashboard = store.data.dashboards.find((d) => d.id === dashboardId && d.workspaceId === workspaceId);
+  if (!rawDashboard) throw new Error('Dashboard not found');
+
+  // Auto-enrich report pages with Month Period + key categorical slicers so offline HTML matches the live app!
+  const exportSchemas = await getAllTableSchemas(workspaceId);
+  const exportPrimary = exportSchemas.slice().sort((a, b) => b.rowCount - a.rowCount)[0];
+  const exportDateCol = exportPrimary?.columns.find((c) => c.semanticType === 'date')?.name;
+  const exportFallbackCats = (exportPrimary?.columns || [])
+    .filter((c) => c.semanticType === 'categorical' && c.distinctCount >= 2 && c.distinctCount <= 80 && !/(^|_)id$/i.test(c.name))
+    .slice(0, 3);
+  const dashboard: Dashboard = {
+    ...rawDashboard,
+    pages: rawDashboard.pages.map((p) => {
+      if (p.kind === 'landing') return p;
+      let nextSlicers = [...p.slicers];
+      if (nextSlicers.length === 0 && exportPrimary && exportFallbackCats.length > 0) {
+        nextSlicers = exportFallbackCats.map((c) => ({
+          id: `auto_${p.id}_${c.name}`,
+          label: c.name.replace(/_/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase()),
+          table: exportPrimary.name,
+          column: c.name,
+          type: 'dropdown' as const
+        }));
+      }
+      if (exportDateCol && exportPrimary && !nextSlicers.some((s) => s.column.startsWith('__month__:'))) {
+        nextSlicers = [
+          {
+            id: `auto_${p.id}_month`,
+            label: 'Month Period',
+            table: exportPrimary.name,
+            column: `__month__:${exportDateCol}`,
+            type: 'dropdown' as const
+          },
+          ...nextSlicers
+        ];
+      }
+      return { ...p, slicers: nextSlicers };
+    })
+  };
 
   const { totalSourceRows, cubeMode, cubeRows, slicerOptions } = await buildCubeAndSlicers(workspaceId, dashboard);
 
   const cardData: Record<string, OfflineCardPayload> = {};
-  const sliceDeadline = Date.now() + 7000; // Hard 7s budget so HTML download is ALWAYS fast!
+  const sliceDeadline = Date.now() + 9000; // 9s budget so all 50 states + 12 months pre-compute smoothly!
 
   for (const page of dashboard.pages) {
     const pageSlicers = page.slicers || [];
@@ -279,8 +355,8 @@ export async function generateOfflineInteractiveHtml(
           for (const sl of pageSlicers) {
             if (Date.now() > sliceDeadline) break;
             const vals = slicerOptions[sl.column] || [];
-            const alreadyHasCol = colNamesLower.has(sl.column.toLowerCase()) && (q.chartConfig.chartType === 'table' || q.chartConfig.chartType === 'pivot');
-            if (!alreadyHasCol && vals.length > 0 && vals.length <= 50) {
+            const alreadyHasCol = !sl.column.startsWith('__month__:') && colNamesLower.has(sl.column.toLowerCase()) && (q.chartConfig.chartType === 'table' || q.chartConfig.chartType === 'pivot');
+            if (!alreadyHasCol && vals.length > 0 && vals.length <= 55) {
               const sliceMap: Record<string, Record<string, unknown>[]> = {};
               const batchSize = 8;
               for (let i = 0; i < vals.length; i += batchSize) {
@@ -898,15 +974,64 @@ export async function generateOfflineInteractiveHtml(
       return { xField, yFields, yField: yFields[0] || '', numCols, textCols, keys };
     }
 
+    const US_STATE_CODES = {
+      al:'alabama',ak:'alaska',az:'arizona',ar:'arkansas',ca:'california',co:'colorado',ct:'connecticut',de:'delaware',
+      dc:'districtofcolumbia',fl:'florida',ga:'georgia',hi:'hawaii',id:'idaho',il:'illinois',in:'indiana',ia:'iowa',
+      ks:'kansas',ky:'kentucky',la:'louisiana',me:'maine',md:'maryland',ma:'massachusetts',mi:'michigan',mn:'minnesota',
+      ms:'mississippi',mo:'missouri',mt:'montana',ne:'nebraska',nv:'nevada',nh:'newhampshire',nj:'newjersey',nm:'newmexico',
+      ny:'newyork',nc:'northcarolina',nd:'northdakota',oh:'ohio',ok:'oklahoma',or:'oregon',pa:'pennsylvania',ri:'rhodeisland',
+      sc:'southcarolina',sd:'southdakota',tn:'tennessee',tx:'texas',ut:'utah',vt:'vermont',va:'virginia',wa:'washington',
+      wv:'westvirginia',wi:'wisconsin',wy:'wyoming',pr:'puertorico'
+    };
+    const CA_PROV_CODES = { ab:'alberta',bc:'britishcolumbia',mb:'manitoba',nb:'newbrunswick',nl:'newfoundlandandlabrador',ns:'novascotia',nt:'northwestterritories',nu:'nunavut',on:'ontario',pe:'princeedwardisland',qc:'quebec',sk:'saskatchewan',yt:'yukon' };
+    const AU_STATE_CODES = { nsw:'newsouthwales',vic:'victoria',qld:'queensland',wa:'westernaustralia',sa:'southaustralia',tas:'tasmania',nt:'northernterritory',act:'australiancapitalterritory' };
     const REGION_ALIASES = {
       nctofdelhi: 'delhi', orissa: 'odisha', uttaranchal: 'uttarakhand', pondicherry: 'puducherry',
       andamanandnicobar: 'andamanandnicobarislands', dadraandnagarhaveli: 'dadraandnagarhavelianddamananddiu',
       usa: 'unitedstatesofamerica', us: 'unitedstatesofamerica', unitedstates: 'unitedstatesofamerica',
-      uk: 'unitedkingdom', greatbritain: 'unitedkingdom', russia: 'russianfederation'
+      uk: 'unitedkingdom', gb: 'unitedkingdom', greatbritain: 'unitedkingdom', russia: 'russianfederation'
     };
-    function normRegion(s) {
+    function normRegion(s, packId) {
       const base = String(s || '').toLowerCase().replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, '');
+      const pid = String(packId || '');
+      if (pid.includes('united_states') && US_STATE_CODES[base]) return US_STATE_CODES[base];
+      if (pid.includes('canada') && CA_PROV_CODES[base]) return CA_PROV_CODES[base];
+      if (pid.includes('australia') && AU_STATE_CODES[base]) return AU_STATE_CODES[base];
       return REGION_ALIASES[base] || base;
+    }
+    const SHORT_MONS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+    function fmtMonthOpt(ym) {
+      const m = /^(\d{4})-(\d{2})$/.exec(String(ym || '').trim());
+      if (!m) return String(ym || '');
+      const i = Number(m[2]) - 1;
+      return i >= 0 && i < 12 ? (SHORT_MONS[i] + ' ' + m[1]) : String(ym);
+    }
+    function formatAxisLabels(rawLabels) {
+      if (!rawLabels || !rawLabels.length) return rawLabels;
+      const parsed = rawLabels.map(s => {
+        const m = /^(\d{4})-(\d{2})(?:-(\d{2}))?(?:[ T]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?Z?)?$/.exec(String(s || '').trim());
+        if (!m) return null;
+        return { y: Number(m[1]), mo: Number(m[2]), d: m[3] ? Number(m[3]) : 1, hasD: Boolean(m[3]) };
+      });
+      if (parsed.filter(Boolean).length < Math.max(2, Math.ceil(rawLabels.length * 0.75))) return rawLabels;
+      const yrs = new Set(parsed.filter(Boolean).map(p => p.y));
+      const firstOfMon = parsed.filter(Boolean).every(p => !p.hasD || p.d === 1);
+      return rawLabels.map((orig, i) => {
+        const p = parsed[i];
+        if (!p) return orig;
+        const mon = SHORT_MONS[p.mo - 1] || orig;
+        if (firstOfMon) return yrs.size === 1 ? mon : (mon + " '" + String(p.y).slice(2));
+        return yrs.size === 1 ? (mon + ' ' + p.d) : (mon + ' ' + p.d + ", '" + String(p.y).slice(2));
+      });
+    }
+    function inferFieldFmt(fieldName, cfg) {
+      if (!fieldName) return cfg.numberFormat || 'number';
+      if (cfg.fieldFormats && cfg.fieldFormats[fieldName]) return cfg.fieldFormats[fieldName];
+      const f = String(fieldName).toLowerCase();
+      if (/(pct|percent|rate|dti|share|margin|ratio|growth|mom|yoy)/.test(f)) return 'percent';
+      if (/(amount|funded|received|revenue|sales|profit|cost|price|income|spend|payment|installment|budget)/.test(f)) return 'currency';
+      if (/(count|applications|orders|units|seats|votes|qty|loans|records)/.test(f)) return 'compact';
+      return cfg.numberFormat || 'number';
     }
 
     function buildEChartsOption(cfg, rows) {
@@ -915,7 +1040,8 @@ export async function generateOfflineInteractiveHtml(
       const gridLine = isDark ? '#1e293b' : '#e2e8f0';
       const palette = BUNDLE.palettes[cfg.palette] || BUNDLE.palettes.powerbi;
       const { xField, yFields, yField, numCols, textCols } = inferFields(cfg, rows);
-      const labels = rows.map(r => String(r[xField] ?? ''));
+      const rawLabels = rows.map(r => String(r[xField] ?? ''));
+      const labels = formatAxisLabels(rawLabels);
       const vals = rows.map(r => Number(r[yField] ?? 0));
 
       if (cfg.chartType === 'map') {
@@ -929,13 +1055,13 @@ export async function generateOfflineInteractiveHtml(
           const geo = BUNDLE.geoMaps[chosenId];
           if (geo && !echarts.getMap(chosenId)) echarts.registerMap(chosenId, geo);
           const geoNames = (geo.features || []).map(f => f.properties.name);
-          const geoByNorm = new Map(geoNames.map(n => [normRegion(n), n]));
+          const geoByNorm = new Map(geoNames.map(n => [normRegion(n, chosenId), n]));
           for (const col of [xField, ...textCols]) {
             const tmpData = new Map();
             const tmpCnt = new Map();
             let hitRows = 0;
             for (const r of rows) {
-              const g = geoByNorm.get(normRegion(r[col]));
+              const g = geoByNorm.get(normRegion(r[col], chosenId));
               if (g) { hitRows++; tmpData.set(g, r); tmpCnt.set(g, (tmpCnt.get(g) || 0) + 1); }
             }
             // Only accept a column as a true map region column if at least 40% of rows match real polygons (prevents 4 constituency names matching 4 tiny states!)
@@ -958,6 +1084,7 @@ export async function generateOfflineInteractiveHtml(
             ...(catCol ? { itemStyle: { areaColor: colorOf(String(r[catCol] ?? '')) } } : {})
           }));
           const maxV = Math.max(1, ...mapData.map(d => d.value));
+          const isUsa = chosenId === 'united_states_of_america_states';
           return {
             tooltip: {
               trigger: 'item',
@@ -965,13 +1092,14 @@ export async function generateOfflineInteractiveHtml(
                 const r = dataByGeo.get(p.name);
                 if (!r) return '<strong>' + p.name + '</strong><br/>No data';
                 const cnt = countByGeo.get(p.name) || 1;
-                const lines = Object.entries(r).filter(([k]) => k !== matchedCol).map(([k, v]) => k.replace(/_/g, ' ') + ': <strong>' + fmtNum(v, 'number', cfg.currencySymbol) + '</strong>');
+                const lines = Object.entries(r).filter(([k]) => k !== matchedCol).map(([k, v]) => k.replace(/_/g, ' ') + ': <strong>' + fmtNum(v, inferFieldFmt(k, cfg), cfg.currencySymbol) + '</strong>');
                 return '<strong>' + p.name + '</strong>' + (cnt > 1 ? '<br/>Records: <strong>' + cnt + '</strong>' : '') + '<br/>' + lines.join('<br/>');
               }
             },
             visualMap: !catCol ? { min: 0, max: maxV, left: 8, bottom: 8, text: ['High', 'Low'], calculable: true, textStyle: { color: txt, fontSize: 10 }, inRange: { color: isDark ? ['#1e3a8a', '#60a5fa'] : ['#dbeafe', palette[0] || '#1d4ed8'] } } : undefined,
             series: [{
-              type: 'map', map: chosenId, roam: true, layoutCenter: ['50%', '50%'], layoutSize: '92%',
+              type: 'map', map: chosenId, roam: true,
+              ...(isUsa ? { center: [-96, 38], zoom: 2.35 } : { layoutCenter: ['50%', '50%'], layoutSize: '92%' }),
               itemStyle: { areaColor: isDark ? '#1e293b' : '#e2e8f0', borderColor: isDark ? '#0f172a' : '#fff', borderWidth: 0.6 },
               emphasis: { label: { show: true, color: '#0f172a', fontSize: 10 }, itemStyle: { areaColor: '#facc15' } },
               data: mapData
@@ -1092,9 +1220,23 @@ export async function generateOfflineInteractiveHtml(
       // Bar, Horizontal Bar, Stacked Bar, Line, Area, Combo
       const isHorizontal = cfg.chartType === 'bar_horizontal';
       const isStacked = cfg.chartType === 'bar_stacked' || cfg.chartType === 'area_stacked';
-      const series = yFields.map((yf) => ({
-        name: yf,
+      const activeYFields = (cfg.chartType === 'combo' && cfg.secondaryYField && yFields.length > 1)
+        ? yFields.filter(f => f !== cfg.secondaryYField)
+        : yFields;
+      let autoDual = false;
+      let rightField = cfg.chartType === 'combo' ? cfg.secondaryYField : null;
+      if (!isHorizontal && !isStacked && !rightField && activeYFields.length === 2) {
+        const m0 = Math.max(0, ...rows.map(r => Math.abs(Number(r[activeYFields[0]] ?? 0))));
+        const m1 = Math.max(0, ...rows.map(r => Math.abs(Number(r[activeYFields[1]] ?? 0))));
+        const f0 = inferFieldFmt(activeYFields[0], cfg);
+        const f1 = inferFieldFmt(activeYFields[1], cfg);
+        const ratio = (m0 > 0 && m1 > 0) ? Math.max(m0 / m1, m1 / m0) : 1;
+        if (ratio >= 8 || f0 !== f1) { autoDual = true; rightField = activeYFields[1]; }
+      }
+      const series = activeYFields.map((yf, idx) => ({
+        name: yf.replace(/_/g, ' '),
         type: (cfg.chartType === 'line' || cfg.chartType === 'area' || cfg.chartType === 'area_stacked') ? 'line' : 'bar',
+        yAxisIndex: (autoDual && idx === 1) ? 1 : 0,
         stack: isStacked ? 'stack1' : undefined,
         smooth: cfg.smoothLine !== false,
         areaStyle: (cfg.chartType === 'area' || cfg.chartType === 'area_stacked') ? { opacity: 0.25 } : undefined,
@@ -1103,23 +1245,26 @@ export async function generateOfflineInteractiveHtml(
       }));
       if (cfg.chartType === 'combo' && cfg.secondaryYField) {
         series.push({
-          name: cfg.secondaryYField, type: 'line', yAxisIndex: 1, smooth: true,
+          name: cfg.secondaryYField.replace(/_/g, ' '), type: 'line', yAxisIndex: 1, smooth: true,
           lineStyle: { width: 3 }, data: rows.map(r => Number(r[cfg.secondaryYField] ?? 0))
         });
       }
+      const hasRight = Boolean(rightField);
+      const leftFmt = inferFieldFmt(activeYFields[0], cfg);
+      const rightFmt = inferFieldFmt(rightField, cfg);
       const catAxis = {
         type: 'category', data: labels,
         axisLabel: isHorizontal
           ? { color: txt, interval: 0, width: 220, overflow: 'break', fontSize: 11 }
-          : { color: txt, interval: labels.length <= 22 ? 0 : 'auto', rotate: labels.length > 6 ? 32 : 0, fontSize: 10.5 }
+          : { color: txt, interval: labels.length <= 22 ? 0 : 'auto', rotate: labels.length > 10 ? 32 : 0, fontSize: 10.5 }
       };
-      const valAxis = { type: 'value', axisLabel: { color: txt }, splitLine: { lineStyle: { color: gridLine } } };
+      const valAxis = { type: 'value', axisLabel: { color: txt, formatter: (v) => fmtNum(v, leftFmt, cfg.currencySymbol) }, splitLine: { lineStyle: { color: gridLine } } };
       const needZoom = labels.length > 18;
       return {
         color: palette,
         tooltip: { trigger: 'axis' },
         legend: { top: 0, textStyle: { color: txt } },
-        grid: { containLabel: true, left: 16, right: isHorizontal && needZoom ? 44 : (cfg.secondaryYField ? 48 : 24), top: 36, bottom: !isHorizontal && needZoom ? 46 : 24 },
+        grid: { containLabel: true, left: 16, right: isHorizontal && needZoom ? 44 : (hasRight ? 48 : 24), top: 36, bottom: !isHorizontal && needZoom ? 46 : 24 },
         dataZoom: needZoom
           ? (isHorizontal
               ? [{ type: 'inside', yAxisIndex: 0, startValue: 0, endValue: 15 }, { type: 'slider', yAxisIndex: 0, width: 14, right: 6, startValue: 0, endValue: 15 }]
@@ -1128,8 +1273,8 @@ export async function generateOfflineInteractiveHtml(
         xAxis: isHorizontal ? valAxis : catAxis,
         yAxis: isHorizontal
           ? catAxis
-          : cfg.secondaryYField
-            ? [valAxis, { type: 'value', axisLabel: { color: txt }, splitLine: { show: false } }]
+          : hasRight
+            ? [valAxis, { type: 'value', axisLabel: { color: txt, formatter: (v) => fmtNum(v, rightFmt, cfg.currencySymbol) }, splitLine: { show: false } }]
             : valAxis,
         series
       };
@@ -1238,7 +1383,8 @@ export async function generateOfflineInteractiveHtml(
         lbl.textContent = sl.label + ':';
         grp.appendChild(lbl);
         const opts = BUNDLE.slicerOptions[sl.column] || [];
-        if (sl.type === 'pills' && opts.length <= 8) {
+        const isMon = sl.column.startsWith('__month__:');
+        if (sl.type === 'pills' && opts.length <= 8 && !isMon) {
           ['ALL', ...opts].forEach(o => {
             const pBtn = document.createElement('button');
             pBtn.className = 'pill' + ((ACTIVE_FILTERS[sl.column] || 'ALL') === o ? ' active' : '');
@@ -1249,7 +1395,8 @@ export async function generateOfflineInteractiveHtml(
         } else {
           const sel = document.createElement('select');
           sel.className = 'slicer-select';
-          sel.innerHTML = '<option value="ALL">All ' + sl.label + '</option>' + opts.map(o => '<option value="' + o.replace(/"/g, '&quot;') + '"' + (ACTIVE_FILTERS[sl.column] === o ? ' selected' : '') + '>' + o + '</option>').join('');
+          const allLabel = isMon ? (opts[0] ? ('All Months (MTD: ' + fmtMonthOpt(opts[0]) + ')') : 'All Months') : ('All ' + sl.label);
+          sel.innerHTML = '<option value="ALL">' + allLabel + '</option>' + opts.map(o => '<option value="' + o.replace(/"/g, '&quot;') + '"' + (ACTIVE_FILTERS[sl.column] === o ? ' selected' : '') + '>' + (isMon ? fmtMonthOpt(o) : o) + '</option>').join('');
           sel.onchange = () => { ACTIVE_FILTERS[sl.column] = sel.value; renderAll(); };
           grp.appendChild(sel);
         }

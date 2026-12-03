@@ -722,6 +722,45 @@ interface EChartVisualProps {
   onChartReady?: VisualRendererProps['onChartReady'];
 }
 
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** Turn ugly ISO timestamps like "2021-01-01 00:00:00" or "2021-01" into crisp Power BI labels ("Jan", "Feb" or "Jan '21"). */
+function formatAxisLabels(rawLabels: string[]): string[] {
+  if (rawLabels.length === 0) return rawLabels;
+  const parsed = rawLabels.map((s) => {
+    const m = /^(\d{4})-(\d{2})(?:-(\d{2}))?(?:[ T]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?Z?)?$/.exec(s.trim());
+    if (!m) return null;
+    const year = Number(m[1]);
+    const month = Number(m[2]);
+    const day = m[3] ? Number(m[3]) : 1;
+    if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+    return { year, month, day, hasDay: Boolean(m[3]) };
+  });
+  const validCount = parsed.filter(Boolean).length;
+  if (validCount < Math.max(2, Math.ceil(rawLabels.length * 0.75))) return rawLabels;
+  const years = new Set(parsed.filter(Boolean).map((p) => p!.year));
+  const allFirstOfMonth = parsed.filter(Boolean).every((p) => !p!.hasDay || p!.day === 1);
+  return rawLabels.map((orig, i) => {
+    const p = parsed[i];
+    if (!p) return orig;
+    const mon = SHORT_MONTHS[p.month - 1];
+    if (allFirstOfMonth) {
+      return years.size === 1 ? mon : `${mon} '${String(p.year).slice(2)}`;
+    }
+    return years.size === 1 ? `${mon} ${p.day}` : `${mon} ${p.day}, '${String(p.year).slice(2)}`;
+  });
+}
+
+function inferFieldFormat(fieldName: string | undefined, config: ChartConfig): NumberFormatType {
+  if (!fieldName) return config.numberFormat || 'number';
+  if (config.fieldFormats?.[fieldName]) return config.fieldFormats[fieldName];
+  const f = fieldName.toLowerCase();
+  if (/(pct|percent|rate|dti|share|margin|ratio|growth|mom|yoy)/.test(f)) return 'percent';
+  if (/(amount|funded|received|revenue|sales|profit|cost|price|income|spend|payment|installment|budget|salary|balance)/.test(f)) return 'currency';
+  if (/(count|applications|orders|units|seats|votes|qty|quantity|customers|users|loans|records)/.test(f)) return 'compact';
+  return config.numberFormat || 'number';
+}
+
 const EChartVisual: React.FC<EChartVisualProps> = ({
   config,
   displayRows,
@@ -756,7 +795,8 @@ const EChartVisual: React.FC<EChartVisualProps> = ({
       textStyle: { color: darkMode ? '#f8fafc' : '#0f172a', fontSize: 12 }
     };
 
-    const labels = displayRows.map((r) => String(r[xField] ?? ''));
+    const rawLabels = displayRows.map((r) => String(r[xField] ?? ''));
+    const labels = formatAxisLabels(rawLabels);
     const primaryVals = displayRows.map((r) => toNum(r[primaryY]));
 
     // Gauge / Speedometer
@@ -1229,8 +1269,32 @@ const EChartVisual: React.FC<EChartVisualProps> = ({
     const series: Record<string, unknown>[] = [];
     const padNulls = (arr: (number | null)[]) => (forecastSteps > 0 ? [...arr, ...Array(forecastSteps).fill(null)] : arr);
 
-    yFields.forEach((yf, idx) => {
+    // Avoid plotting secondaryYField twice when it is already listed in yFields
+    const activeYFields =
+      config.chartType === 'combo' && config.secondaryYField && yFields.length > 1
+        ? yFields.filter((f) => f !== config.secondaryYField)
+        : yFields;
+
+    // Auto-detect when two series have vastly different magnitudes (>= 8x) or different units (e.g. count vs $)
+    // so the smaller series is never crushed flat to $0!
+    let autoDualAxis = false;
+    let rightAxisField: string | undefined = config.chartType === 'combo' ? config.secondaryYField : undefined;
+    if (!isHorizontal && !isStacked && !rightAxisField && activeYFields.length === 2) {
+      const max0 = Math.max(0, ...displayRows.map((r) => Math.abs(toNum(r[activeYFields[0]]))));
+      const max1 = Math.max(0, ...displayRows.map((r) => Math.abs(toNum(r[activeYFields[1]]))));
+      const fmt0 = inferFieldFormat(activeYFields[0], config);
+      const fmt1 = inferFieldFormat(activeYFields[1], config);
+      const ratio = max0 > 0 && max1 > 0 ? Math.max(max0 / max1, max1 / max0) : 1;
+      if (ratio >= 8 || fmt0 !== fmt1) {
+        autoDualAxis = true;
+        rightAxisField = activeYFields[1];
+      }
+    }
+
+    activeYFields.forEach((yf, idx) => {
       const vals = displayRows.map((r) => toNum(r[yf]));
+      const seriesFmt = inferFieldFormat(yf, config);
+      const useRightAxis = autoDualAxis && idx === 1;
       const markLineData: Record<string, unknown>[] = [];
       const markPointData: Record<string, unknown>[] = [];
 
@@ -1258,27 +1322,28 @@ const EChartVisual: React.FC<EChartVisualProps> = ({
       }
 
       series.push({
-        name: yf,
+        name: labelOf(yf),
         type: isLineLike ? 'line' : 'bar',
+        yAxisIndex: useRightAxis ? 1 : 0,
         stack: isStacked ? 'stack1' : undefined,
         smooth: config.smoothLine !== false,
         areaStyle: config.chartType === 'area' || config.chartType === 'area_stacked' ? { opacity: 0.24 } : undefined,
         itemStyle: !isLineLike ? { borderRadius: isHorizontal ? [0, 5, 5, 0] : [5, 5, 0, 0] } : undefined,
         label:
-          (config.showLabels || isHorizontal) && displayRows.length <= 25
+          (config.showLabels || isHorizontal) && displayRows.length <= 25 && (!autoDualAxis || idx === 0)
             ? {
                 show: true,
                 position: isHorizontal ? 'right' : 'top',
                 color: subTxt,
                 fontSize: 10.5,
-                formatter: (p: { value: number }) => formatMetricValue(p.value, 'compact', config.currencySymbol)
+                formatter: (p: { value: number }) => formatMetricValue(p.value, seriesFmt === 'number' ? 'compact' : seriesFmt, config.currencySymbol)
               }
             : undefined,
         markLine: markLineData.length ? { symbol: 'none', label: { color: txt, fontSize: 10 }, data: markLineData } : undefined,
         markPoint: markPointData.length ? { symbolSize: 44, label: { color: '#fff', fontSize: 9 }, data: markPointData } : undefined,
         data:
           // Per-category colours (e.g. NDA saffron, I.N.D.I.A. blue) on single-measure bars
-          config.categoryColors && yFields.length === 1 && !isLineLike
+          config.categoryColors && activeYFields.length === 1 && !isLineLike
             ? [
                 ...displayRows.map((r, i) => {
                   const c = config.categoryColors![String(r[xField] ?? '')] || (config.colorField ? config.categoryColors![String(r[config.colorField] ?? '')] : undefined);
@@ -1291,11 +1356,11 @@ const EChartVisual: React.FC<EChartVisualProps> = ({
     });
 
     // Combo Dual-Axis Secondary Metric
-    let needsRightAxis = false;
+    let needsRightAxis = autoDualAxis;
     if (config.chartType === 'combo' && config.secondaryYField) {
       needsRightAxis = true;
       series.push({
-        name: config.secondaryYField,
+        name: labelOf(config.secondaryYField),
         type: 'line',
         yAxisIndex: 1,
         smooth: true,
@@ -1381,12 +1446,14 @@ const EChartVisual: React.FC<EChartVisualProps> = ({
             lineHeight: 13
           }
     };
+    const leftAxisFmt = inferFieldFormat(activeYFields[0], config);
+    const rightAxisFmt = inferFieldFormat(rightAxisField, config);
     const valueAxis = {
       type: 'value',
       axisLabel: {
         color: txt,
         fontSize: 11,
-        formatter: (v: number) => formatMetricValue(v, config.numberFormat, config.currencySymbol)
+        formatter: (v: number) => formatMetricValue(v, leftAxisFmt, config.currencySymbol)
       },
       splitLine: { lineStyle: { color: gridLine } }
     };
@@ -1420,7 +1487,7 @@ const EChartVisual: React.FC<EChartVisualProps> = ({
                 axisLabel: {
                   color: txt,
                   fontSize: 11,
-                  formatter: (v: number) => (analytics.showPareto ? `${v}%` : formatMetricValue(v, config.numberFormat, config.currencySymbol))
+                  formatter: (v: number) => (analytics.showPareto ? `${v}%` : formatMetricValue(v, rightAxisFmt, config.currencySymbol))
                 },
                 splitLine: { show: false }
               }
@@ -1484,6 +1551,32 @@ const geoLoaded = new Map<string, Promise<void>>();
 /** Bounding box per region, for zooming to a selected state. */
 const geoBounds = new Map<string, Map<string, [number, number, number, number]>>();
 
+const US_STATE_CODES: Record<string, string> = {
+  al: 'alabama', ak: 'alaska', az: 'arizona', ar: 'arkansas', ca: 'california',
+  co: 'colorado', ct: 'connecticut', de: 'delaware', dc: 'districtofcolumbia', fl: 'florida',
+  ga: 'georgia', hi: 'hawaii', id: 'idaho', il: 'illinois', in: 'indiana',
+  ia: 'iowa', ks: 'kansas', ky: 'kentucky', la: 'louisiana', me: 'maine',
+  md: 'maryland', ma: 'massachusetts', mi: 'michigan', mn: 'minnesota', ms: 'mississippi',
+  mo: 'missouri', mt: 'montana', ne: 'nebraska', nv: 'nevada', nh: 'newhampshire',
+  nj: 'newjersey', nm: 'newmexico', ny: 'newyork', nc: 'northcarolina', nd: 'northdakota',
+  oh: 'ohio', ok: 'oklahoma', or: 'oregon', pa: 'pennsylvania', ri: 'rhodeisland',
+  sc: 'southcarolina', sd: 'southdakota', tn: 'tennessee', tx: 'texas', ut: 'utah',
+  vt: 'vermont', va: 'virginia', wa: 'washington', wv: 'westvirginia', wi: 'wisconsin',
+  wy: 'wyoming', pr: 'puertorico'
+};
+
+const CA_PROVINCE_CODES: Record<string, string> = {
+  ab: 'alberta', bc: 'britishcolumbia', mb: 'manitoba', nb: 'newbrunswick',
+  nl: 'newfoundlandandlabrador', ns: 'novascotia', nt: 'northwestterritories',
+  nu: 'nunavut', on: 'ontario', pe: 'princeedwardisland', qc: 'quebec',
+  sk: 'saskatchewan', yt: 'yukon'
+};
+
+const AU_STATE_CODES: Record<string, string> = {
+  nsw: 'newsouthwales', vic: 'victoria', qld: 'queensland', wa: 'westernaustralia',
+  sa: 'southaustralia', tas: 'tasmania', nt: 'northernterritory', act: 'australiancapitalterritory'
+};
+
 /** "Andaman & Nicobar Islands" and "Andaman and Nicobar Islands" are the same region; plus common aliases worldwide. */
 const REGION_ALIASES: Record<string, string> = {
   nctofdelhi: 'delhi',
@@ -1498,6 +1591,8 @@ const REGION_ALIASES: Record<string, string> = {
   us: 'unitedstatesofamerica',
   unitedstates: 'unitedstatesofamerica',
   uk: 'unitedkingdom',
+  gb: 'unitedkingdom',
+  gbr: 'unitedkingdom',
   greatbritain: 'unitedkingdom',
   england: 'unitedkingdom',
   russia: 'russianfederation',
@@ -1509,11 +1604,14 @@ const REGION_ALIASES: Record<string, string> = {
   drcongo: 'democraticrepublicofthecongo'
 };
 
-const normRegion = (s: string) => {
+const normRegion = (s: string, packId = '') => {
   const base = s
     .toLowerCase()
     .replace(/&/g, ' and ')
     .replace(/[^a-z0-9]+/g, '');
+  if (packId.includes('united_states') && US_STATE_CODES[base]) return US_STATE_CODES[base];
+  if (packId.includes('canada') && CA_PROVINCE_CODES[base]) return CA_PROVINCE_CODES[base];
+  if (packId.includes('australia') && AU_STATE_CODES[base]) return AU_STATE_CODES[base];
   return REGION_ALIASES[base] || base;
 };
 
@@ -1588,9 +1686,9 @@ const MapVisual: React.FC<{
 
       let best: { p: GeoPack; col: string; hits: number } | null = null;
       for (const p of packs) {
-        const names = new Set(p.regions.map(normRegion));
+        const names = new Set(p.regions.map((reg) => normRegion(reg, p.id)));
         for (const col of candidateCols) {
-          const hits = rows.filter((r) => names.has(normRegion(String(r[col] ?? '')))).length;
+          const hits = rows.filter((r) => names.has(normRegion(String(r[col] ?? ''), p.id))).length;
           const bonus = p.id === config.geoMap && hits > 0 ? 0.5 : 0;
           if (!best || hits + bonus > best.hits + (best.p.id === config.geoMap && best.hits > 0 ? 0.5 : 0)) {
             best = { p, col, hits };
@@ -1628,11 +1726,11 @@ const MapVisual: React.FC<{
         : textCols.find((c) => c.name !== regionCol && new Set(rows.map((r) => String(r[c.name]))).size <= 8)?.name;
 
     // Map data values onto the pack's region names (and track row count per region when multiple sub-rows share a region)
-    const geoByNorm = new Map(pack.regions.map((r) => [normRegion(r), r]));
+    const geoByNorm = new Map(pack.regions.map((r) => [normRegion(r, pack.id), r]));
     const dataByGeo = new Map<string, Record<string, unknown>>();
     const countByGeo = new Map<string, number>();
     for (const r of rows) {
-      const g = geoByNorm.get(normRegion(String(r[regionCol] ?? '')));
+      const g = geoByNorm.get(normRegion(String(r[regionCol] ?? ''), pack.id));
       if (g) {
         dataByGeo.set(g, r);
         countByGeo.set(g, (countByGeo.get(g) || 0) + 1);
@@ -1655,7 +1753,7 @@ const MapVisual: React.FC<{
     const maxVal = Math.max(1, ...data.map((d) => d.value));
 
     // A slicer value that names a region (e.g. the selected state) is highlighted and zoomed to.
-    const focus = (focusValues || []).map((v) => geoByNorm.get(normRegion(v))).find(Boolean);
+    const focus = (focusValues || []).map((v) => geoByNorm.get(normRegion(v, pack.id))).find(Boolean);
     const box = focus ? geoBounds.get(pack.id)?.get(focus) : undefined;
     if (focus && !dataByGeo.has(focus)) {
       data.push({ name: focus, value: 0, itemStyle: { areaColor: config.categoryColors?.[focus] || palette[0] || '#2563EB' } });
@@ -1666,12 +1764,15 @@ const MapVisual: React.FC<{
 
     const chart = echarts.init(divRef.current, undefined, { renderer: 'canvas' });
     const boundsMap = geoBounds.get(pack.id);
+    const isUsaMap = pack.id === 'united_states_of_america_states';
     const zoomCfg = box
       ? {
           center: [(box[0] + box[2]) / 2, (box[1] + box[3]) / 2],
           zoom: Math.min(24, Math.max(1.2, 22 / Math.max(box[2] - box[0], box[3] - box[1], 0.5)))
         }
-      : { layoutCenter: ['50%', '50%'], layoutSize: '92%', zoom: 1 };
+      : isUsaMap
+        ? { center: [-96, 38], zoom: 2.35 }
+        : { layoutCenter: ['50%', '50%'], layoutSize: '92%', zoom: 1 };
 
     const tooltipCfg = {
       trigger: 'item' as const,
