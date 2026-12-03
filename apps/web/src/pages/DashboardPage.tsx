@@ -1604,158 +1604,215 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         </>
       )}
 
-      {/* DELIVER TO CLIENT MODAL — Adaptive Light & Dark */}
+      {/* DELIVER TO CLIENT MODAL — Executive Light & Dark Suite */}
       {deliverOpen && dashboard && (
-        <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-          <div className="w-full max-w-3xl rounded-2xl bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-700 shadow-2xl p-6 space-y-5 my-8">
-            <div className="flex items-center justify-between">
-              <div>
-                <h2 className="text-lg font-extrabold flex items-center gap-2 text-[#22242B] dark:text-white">
-                  <Send className="w-5 h-5 text-[#509EE3]" /> Deliver Finished Analysis to Client
-                </h2>
-                <p className="text-xs text-[#696E7B] dark:text-slate-400">
-                  All 4 freelance client delivery formats — works offline from your Windows laptop or hosted online.
-                </p>
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/45 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setDeliverOpen(false);
+          }}
+        >
+          <div className="wt-fade-up relative w-full max-w-4xl rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-2xl shadow-slate-900/15 overflow-hidden my-8">
+            {/* Soft luminous modal header */}
+            <div className="relative overflow-hidden bg-gradient-to-r from-slate-50/90 via-white to-indigo-50/60 dark:from-slate-900 dark:via-slate-900 dark:to-indigo-950/50 border-b border-slate-100 dark:border-slate-800 px-7 py-5 flex items-center justify-between gap-4">
+              <div className="pointer-events-none absolute -left-10 -top-10 w-40 h-40 rounded-full bg-indigo-400/12 blur-2xl" />
+              <div className="relative z-10 flex items-center gap-3.5">
+                <div className="wt-icon-float shrink-0">
+                  <Send className="w-7 h-7 stroke-[1.85] text-indigo-600 dark:text-indigo-400 drop-shadow-[0_4px_10px_rgba(79,70,229,0.28)]" />
+                </div>
+                <div>
+                  <h2 className="font-display text-lg md:text-xl font-extrabold tracking-tight text-slate-900 dark:text-white leading-snug">
+                    Deliver Finished Analysis
+                  </h2>
+                  <p className="text-[13px] text-slate-500 dark:text-slate-400 mt-0.5">
+                    Choose a client-ready delivery format — works 100% offline or hosted online.
+                  </p>
+                </div>
               </div>
-              <button onClick={() => setDeliverOpen(false)} className="text-slate-400 hover:text-slate-700 cursor-pointer">✕</button>
+              <button
+                onClick={() => setDeliverOpen(false)}
+                aria-label="Close delivery modal"
+                className="relative z-10 w-8 h-8 rounded-full bg-white/90 dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 text-slate-500 hover:text-slate-900 dark:hover:text-white hover:border-slate-300 flex items-center justify-center cursor-pointer transition-all"
+              >
+                <X className="w-4 h-4" />
+              </button>
             </div>
 
-            {deliverMsg && (
-              <div className="px-3.5 py-2.5 rounded-xl bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-xs text-emerald-700 dark:text-emerald-300">
-                {deliverMsg}
-              </div>
-            )}
-
-            <div className="grid md:grid-cols-2 gap-4">
-              <div className="rounded-xl border border-[#509EE3]/40 bg-[#EEF6FC]/50 dark:bg-sky-500/5 p-4 space-y-3">
-                <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-bold flex items-center gap-2 text-[#2C6FA8] dark:text-sky-300">
-                    <FileCode2 className="w-4 h-4" /> 1. Offline Interactive HTML
-                  </h3>
-                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-[#509EE3] text-white font-bold">100% OFFLINE</span>
+            <div className="p-6 md:p-7 space-y-5">
+              {deliverMsg && (
+                <div className="wt-fade-up px-4 py-3 rounded-xl bg-emerald-50/90 dark:bg-emerald-500/15 border border-emerald-200/80 dark:border-emerald-500/30 text-[13px] font-medium text-emerald-800 dark:text-emerald-300 flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <span>{deliverMsg}</span>
                 </div>
-                <p className="text-xs text-[#4C5773] dark:text-slate-400">
-                  Single `.html` file with bundled ECharts, live slicers, cross-filtering, What-If sliders &amp; tabs. Client double-clicks in any browser!
-                </p>
-                <div className="space-y-2 text-xs">
-                  <input
-                    value={htmlClientName}
-                    onChange={(e) => setHtmlClientName(e.target.value)}
-                    placeholder="Client Name for Header (optional)"
-                    className="w-full px-3 py-1.5 rounded-lg bg-white dark:bg-slate-950 border border-[#D8E0EA] dark:border-slate-700"
-                  />
-                  <div className="relative">
-                    <Lock className="w-3.5 h-3.5 absolute left-2.5 top-2 text-slate-400" />
-                    <input
-                      type="password"
-                      value={htmlPassword}
-                      onChange={(e) => setHtmlPassword(e.target.value)}
-                      placeholder="Optional AES-256 Password Lock"
-                      className="w-full pl-8 pr-3 py-1.5 rounded-lg bg-white dark:bg-slate-950 border border-[#D8E0EA] dark:border-slate-700"
-                    />
-                  </div>
-                </div>
-                <button
-                  onClick={exportOfflineHtml}
-                  className="w-full py-2 rounded-xl bg-[#509EE3] hover:bg-[#3d8bd0] text-white text-xs font-bold cursor-pointer"
-                >
-                  Download Interactive .html Report
-                </button>
-              </div>
+              )}
 
-              <div className="rounded-xl border border-[#E8EDF3] dark:border-slate-700 bg-[#F9FBFC] dark:bg-slate-950/60 p-4 space-y-3">
-                <h3 className="text-sm font-bold flex items-center gap-2 text-[#22242B] dark:text-emerald-300">
-                  <FileSpreadsheet className="w-4 h-4 text-[#88BF4D]" /> 2. Branded PDF &amp; Excel Pack
-                </h3>
-                <p className="text-xs text-[#696E7B] dark:text-slate-400">
-                  Print-ready Executive PDF or multi-sheet `.xlsx` workbook with summary &amp; cleaned data per chart.
-                </p>
-                <div className="flex flex-col gap-2 pt-2">
-                  <button
-                    onClick={() => {
-                      setDeliverOpen(false);
-                      setTimeout(() => window.print(), 250);
-                    }}
-                    className="w-full py-2 rounded-xl border border-[#D8E0EA] dark:border-slate-700 bg-white dark:bg-slate-800 text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <Printer className="w-3.5 h-3.5" /> Print / Save Executive PDF
-                  </button>
-                  <button
-                    onClick={exportExcel}
-                    className="w-full py-2 rounded-xl bg-[#88BF4D] hover:bg-[#76ad3c] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <FileSpreadsheet className="w-3.5 h-3.5" /> Download Multi-Sheet Excel (.xlsx)
-                  </button>
-                  <button
-                    onClick={exportPptx}
-                    className="w-full py-2 rounded-xl bg-[#D97706] hover:bg-[#b45309] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <Presentation className="w-3.5 h-3.5" /> Export PowerPoint Deck (.pptx)
-                  </button>
-                </div>
-              </div>
-
-              <div className="rounded-xl border border-[#E8EDF3] dark:border-slate-700 bg-[#F9FBFC] dark:bg-slate-950/60 p-4 space-y-3">
-                <h3 className="text-sm font-bold flex items-center gap-2 text-[#22242B] dark:text-purple-300">
-                  <Package className="w-4 h-4 text-purple-500" /> 3. Portable Archive (.wtbi.json)
-                </h3>
-                <p className="text-xs text-[#696E7B] dark:text-slate-400">
-                  Saves tables, relationships, metrics, queries, and dashboards into one portable archive file.
-                </p>
-                <button
-                  onClick={exportProjectArchive}
-                  className="w-full py-2 rounded-xl bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold cursor-pointer"
-                >
-                  Export Client Project Bundle
-                </button>
-              </div>
-
-              <div className="rounded-xl border border-[#E8EDF3] dark:border-slate-700 bg-[#F9FBFC] dark:bg-slate-950/60 p-4 space-y-3">
-                <h3 className="text-sm font-bold flex items-center gap-2 text-[#22242B] dark:text-sky-300">
-                  <Share2 className="w-4 h-4 text-[#509EE3]" /> 4. Live Portal Link &amp; Embed
-                </h3>
-                <p className="text-xs text-[#696E7B] dark:text-slate-400">
-                  Generate a private white-labeled URL &amp; `&lt;iframe&gt;` embed snippet.
-                </p>
-                <div className="grid grid-cols-2 gap-2 text-xs">
-                  <input
-                    type="password"
-                    value={sharePassword}
-                    onChange={(e) => setSharePassword(e.target.value)}
-                    placeholder="Optional Password"
-                    className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-[#D8E0EA] dark:border-slate-700"
-                  />
-                  <input
-                    type="number"
-                    value={shareExpiry}
-                    onChange={(e) => setShareExpiry(Number(e.target.value))}
-                    placeholder="Expiry (days)"
-                    className="px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-[#D8E0EA] dark:border-slate-700"
-                  />
-                </div>
-                <button
-                  onClick={createLiveShareLink}
-                  className="w-full py-2 rounded-xl bg-[#509EE3] hover:bg-[#3d8bd0] text-white text-xs font-bold cursor-pointer"
-                >
-                  Generate Live Share Link
-                </button>
-                {createdShare && (
-                  <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-[#509EE3]/40 space-y-1.5 text-[11px]">
-                    <div className="flex items-center justify-between gap-2">
-                      <code className="text-[#509EE3] truncate">{`${window.location.origin}/share/${createdShare.token}`}</code>
-                      <button
-                        onClick={() => {
-                          navigator.clipboard.writeText(`${window.location.origin}/share/${createdShare.token}`);
-                          setCopied(true);
-                          setTimeout(() => setCopied(false), 1800);
-                        }}
-                        className="px-2 py-0.5 rounded bg-[#509EE3] text-white shrink-0 cursor-pointer"
-                      >
-                        {copied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                      </button>
+              <div className="grid md:grid-cols-2 gap-4">
+                {/* 1. Offline Interactive HTML */}
+                <div className="group relative overflow-hidden rounded-2xl border border-indigo-200/75 dark:border-indigo-500/30 bg-gradient-to-br from-white via-white to-indigo-50/45 dark:from-slate-900 dark:to-indigo-950/30 p-5 flex flex-col justify-between shadow-2xs hover:shadow-lg hover:shadow-indigo-500/8 hover:border-indigo-300 dark:hover:border-indigo-500/50 hover:-translate-y-0.5 transition-all duration-300">
+                  <div className="pointer-events-none absolute -top-10 -right-10 w-32 h-32 rounded-full bg-indigo-400/12 blur-2xl" />
+                  <div className="relative z-10 space-y-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-2.5">
+                        <FileCode2 className="w-6 h-6 stroke-[1.85] text-indigo-600 dark:text-indigo-400 drop-shadow-[0_3px_8px_rgba(79,70,229,0.25)] transition-transform duration-300 group-hover:scale-110 group-hover:-rotate-6 shrink-0" />
+                        <h3 className="font-display text-[15px] font-bold text-slate-900 dark:text-white tracking-tight">
+                          Offline Interactive HTML
+                        </h3>
+                      </div>
+                      <span className="text-[10.5px] px-2.5 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-500/20 border border-indigo-200/80 dark:border-indigo-500/30 text-indigo-700 dark:text-indigo-300 font-bold whitespace-nowrap">
+                        100% Offline
+                      </span>
+                    </div>
+                    <p className="text-[12.5px] text-slate-600 dark:text-slate-300 leading-[1.6]">
+                      Single interactive HTML report with bundled charts, live slicers, cross-filtering, What-If sliders, and tabs. Double-click in any browser.
+                    </p>
+                    <div className="space-y-2 pt-1">
+                      <input
+                        value={htmlClientName}
+                        onChange={(e) => setHtmlClientName(e.target.value)}
+                        placeholder="Client Name for Header (optional)"
+                        className="w-full px-3.5 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-200/90 dark:border-slate-700 text-[12.5px] text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/15 transition"
+                      />
+                      <div className="relative">
+                        <Lock className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-400" />
+                        <input
+                          type="password"
+                          value={htmlPassword}
+                          onChange={(e) => setHtmlPassword(e.target.value)}
+                          placeholder="Optional AES-256 Password Lock"
+                          className="w-full pl-9 pr-3.5 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-200/90 dark:border-slate-700 text-[12.5px] text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-indigo-400 focus:ring-2 focus:ring-indigo-500/15 transition"
+                        />
+                      </div>
                     </div>
                   </div>
-                )}
+                  <button
+                    onClick={exportOfflineHtml}
+                    className="relative z-10 mt-4 w-full py-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 text-white text-[12.5px] font-semibold shadow-sm shadow-indigo-500/25 hover:shadow-md hover:shadow-indigo-500/30 inline-flex items-center justify-center gap-1.5 cursor-pointer transition-all"
+                  >
+                    <FileCode2 className="w-4 h-4" /> Download Interactive HTML Report
+                  </button>
+                </div>
+
+                {/* 2. Executive Office & PDF Pack */}
+                <div className="group relative overflow-hidden rounded-2xl border border-slate-200/85 dark:border-slate-800 bg-white dark:bg-slate-900/95 p-5 flex flex-col justify-between shadow-2xs hover:shadow-lg hover:shadow-emerald-500/8 hover:border-emerald-300/90 dark:hover:border-emerald-500/45 hover:-translate-y-0.5 transition-all duration-300">
+                  <div className="pointer-events-none absolute -top-10 -right-10 w-32 h-32 rounded-full bg-emerald-400/12 blur-2xl" />
+                  <div className="relative z-10 space-y-3">
+                    <div className="flex items-center gap-2.5">
+                      <FileSpreadsheet className="w-6 h-6 stroke-[1.85] text-emerald-600 dark:text-emerald-400 drop-shadow-[0_3px_8px_rgba(5,150,105,0.25)] transition-transform duration-300 group-hover:scale-110 group-hover:-rotate-6 shrink-0" />
+                      <h3 className="font-display text-[15px] font-bold text-slate-900 dark:text-white tracking-tight">
+                        Executive PDF &amp; Office Pack
+                      </h3>
+                    </div>
+                    <p className="text-[12.5px] text-slate-600 dark:text-slate-300 leading-[1.6]">
+                      Export a print-ready Executive PDF, a multi-sheet Excel workbook with cleaned data, or a ready-to-present PowerPoint deck.
+                    </p>
+                  </div>
+                  <div className="relative z-10 flex flex-col gap-2 mt-4">
+                    <button
+                      onClick={() => {
+                        setDeliverOpen(false);
+                        setTimeout(() => window.print(), 250);
+                      }}
+                      className="w-full py-2.5 px-3.5 rounded-xl border border-slate-200/90 dark:border-slate-700 bg-white dark:bg-slate-800/80 hover:border-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 text-slate-800 dark:text-slate-100 text-[12.5px] font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-all"
+                    >
+                      <Printer className="w-4 h-4 text-slate-600 dark:text-slate-300" /> Print / Save Executive PDF
+                    </button>
+                    <button
+                      onClick={exportExcel}
+                      className="w-full py-2.5 px-3.5 rounded-xl border border-emerald-200/90 dark:border-emerald-500/35 bg-emerald-50/80 dark:bg-emerald-500/15 hover:bg-emerald-600 hover:border-emerald-600 text-emerald-800 dark:text-emerald-300 hover:text-white text-[12.5px] font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-all"
+                    >
+                      <FileSpreadsheet className="w-4 h-4" /> Download Multi-Sheet Excel (.xlsx)
+                    </button>
+                    <button
+                      onClick={exportPptx}
+                      className="w-full py-2.5 px-3.5 rounded-xl border border-amber-200/90 dark:border-amber-500/35 bg-amber-50/80 dark:bg-amber-500/15 hover:bg-amber-500 hover:border-amber-500 text-amber-800 dark:text-amber-300 hover:text-white text-[12.5px] font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-all"
+                    >
+                      <Presentation className="w-4 h-4" /> Export PowerPoint Deck (.pptx)
+                    </button>
+                  </div>
+                </div>
+
+                {/* 3. Portable Project Archive */}
+                <div className="group relative overflow-hidden rounded-2xl border border-slate-200/85 dark:border-slate-800 bg-white dark:bg-slate-900/95 p-5 flex flex-col justify-between shadow-2xs hover:shadow-lg hover:shadow-violet-500/8 hover:border-violet-300/90 dark:hover:border-violet-500/45 hover:-translate-y-0.5 transition-all duration-300">
+                  <div className="pointer-events-none absolute -top-10 -right-10 w-32 h-32 rounded-full bg-violet-400/12 blur-2xl" />
+                  <div className="relative z-10 space-y-2.5">
+                    <div className="flex items-center gap-2.5">
+                      <Package className="w-6 h-6 stroke-[1.85] text-violet-600 dark:text-violet-400 drop-shadow-[0_3px_8px_rgba(124,58,237,0.25)] transition-transform duration-300 group-hover:scale-110 group-hover:-rotate-6 shrink-0" />
+                      <h3 className="font-display text-[15px] font-bold text-slate-900 dark:text-white tracking-tight">
+                        Portable Project Archive
+                      </h3>
+                    </div>
+                    <p className="text-[12.5px] text-slate-600 dark:text-slate-300 leading-[1.6]">
+                      Packages all tables, relationships, semantic metrics, queries, and dashboards into one reusable .wtbi.json archive file.
+                    </p>
+                  </div>
+                  <button
+                    onClick={exportProjectArchive}
+                    className="relative z-10 mt-4 w-full py-2.5 rounded-xl border border-violet-200/90 dark:border-violet-500/35 bg-violet-50/80 dark:bg-violet-500/15 hover:bg-violet-600 hover:border-violet-600 text-violet-800 dark:text-violet-300 hover:text-white text-[12.5px] font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-all"
+                  >
+                    <Package className="w-4 h-4" /> Export Client Project Bundle
+                  </button>
+                </div>
+
+                {/* 4. Live Portal Link & Embed */}
+                <div className="group relative overflow-hidden rounded-2xl border border-slate-200/85 dark:border-slate-800 bg-white dark:bg-slate-900/95 p-5 flex flex-col justify-between shadow-2xs hover:shadow-lg hover:shadow-sky-500/8 hover:border-sky-300/90 dark:hover:border-sky-500/45 hover:-translate-y-0.5 transition-all duration-300">
+                  <div className="pointer-events-none absolute -top-10 -right-10 w-32 h-32 rounded-full bg-sky-400/12 blur-2xl" />
+                  <div className="relative z-10 space-y-3">
+                    <div className="flex items-center gap-2.5">
+                      <Share2 className="w-6 h-6 stroke-[1.85] text-sky-600 dark:text-sky-400 drop-shadow-[0_3px_8px_rgba(2,132,199,0.25)] transition-transform duration-300 group-hover:scale-110 group-hover:-rotate-6 shrink-0" />
+                      <h3 className="font-display text-[15px] font-bold text-slate-900 dark:text-white tracking-tight">
+                        Live Portal Link &amp; Embed
+                      </h3>
+                    </div>
+                    <p className="text-[12.5px] text-slate-600 dark:text-slate-300 leading-[1.6]">
+                      Generate a private white-labeled share URL and iframe embed snippet with optional password and expiry.
+                    </p>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <input
+                        type="password"
+                        value={sharePassword}
+                        onChange={(e) => setSharePassword(e.target.value)}
+                        placeholder="Optional Password"
+                        className="px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-200/90 dark:border-slate-700 text-[12.5px] text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-500/15 transition"
+                      />
+                      <div className="relative">
+                        <input
+                          type="number"
+                          value={shareExpiry}
+                          onChange={(e) => setShareExpiry(Number(e.target.value))}
+                          placeholder="30"
+                          className="w-full pl-3 pr-12 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-200/90 dark:border-slate-700 text-[12.5px] text-slate-800 dark:text-slate-100 tabular-nums focus:outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-500/15 transition"
+                        />
+                        <span className="pointer-events-none absolute right-3 top-2.5 text-[11px] font-medium text-slate-400">days</span>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="relative z-10 mt-4 space-y-2.5">
+                    <button
+                      onClick={createLiveShareLink}
+                      className="w-full py-2.5 rounded-xl border border-sky-200/90 dark:border-sky-500/35 bg-sky-50/80 dark:bg-sky-500/15 hover:bg-sky-600 hover:border-sky-600 text-sky-800 dark:text-sky-300 hover:text-white text-[12.5px] font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-all"
+                    >
+                      <Share2 className="w-4 h-4" /> Generate Live Share Link
+                    </button>
+                    {createdShare && (
+                      <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-sky-200/80 dark:border-sky-500/30 flex items-center justify-between gap-2 text-[11.5px]">
+                        <code className="text-sky-700 dark:text-sky-300 font-medium truncate">
+                          {`${window.location.origin}/share/${createdShare.token}`}
+                        </code>
+                        <button
+                          onClick={() => {
+                            navigator.clipboard.writeText(`${window.location.origin}/share/${createdShare.token}`);
+                            setCopied(true);
+                            setTimeout(() => setCopied(false), 1800);
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer transition"
+                        >
+                          {copied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                          <span>{copied ? 'Copied' : 'Copy'}</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
               </div>
             </div>
           </div>
