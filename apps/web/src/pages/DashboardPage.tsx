@@ -26,7 +26,12 @@ import {
   Bookmark,
   Presentation,
   Palette,
-  GripVertical
+  GripVertical,
+  PieChart,
+  MapPin,
+  Globe2,
+  Target,
+  ArrowRight
 } from 'lucide-react';
 import type { Dashboard, DashboardBookmark, SavedQuestion, QueryResult, ShareLink, AISummaryResponse, ChartType, ColorPaletteId } from '@wondertech/shared';
 import { apiFetch, apiDownloadBlob } from '../api';
@@ -609,35 +614,37 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         </div>
       ) : (
         <>
-          {/* Multi-Page Report Tabs */}
-          <div className="flex items-center gap-1.5 border-b border-[#E8EDF3] dark:border-slate-800 pb-2 overflow-x-auto no-print">
-            {dashboard.pages.map((p, idx) => (
+          {/* Multi-Page Report Tabs (clean, zero ugly scrollbar) */}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 dark:border-slate-800 pb-2.5 no-print">
+            <div className="flex items-center gap-1 flex-wrap">
+              {dashboard.pages.map((p, idx) => (
+                <button
+                  key={p.id}
+                  onClick={() => goToPage(idx)}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all duration-200 cursor-pointer whitespace-nowrap ${
+                    idx === activePageIdx
+                      ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/80'
+                  }`}
+                >
+                  {p.name}
+                </button>
+              ))}
               <button
-                key={p.id}
-                onClick={() => goToPage(idx)}
-                className={`px-3.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer whitespace-nowrap ${
-                  idx === activePageIdx
-                    ? 'bg-[#509EE3] text-white shadow-2xs'
-                    : 'text-[#696E7B] dark:text-slate-400 hover:bg-slate-200/60 dark:hover:bg-slate-800'
-                }`}
+                onClick={addPage}
+                className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 cursor-pointer transition"
               >
-                {p.name}
+                + Tab
               </button>
-            ))}
-            <button
-              onClick={addPage}
-              className="px-2.5 py-1.5 rounded-lg text-xs text-[#696E7B] hover:text-[#509EE3] cursor-pointer"
-            >
-              + Tab
-            </button>
-            <div className="ml-auto flex items-center gap-1.5 shrink-0">
+            </div>
+            <div className="flex items-center gap-1.5 flex-wrap">
               {(dashboard.bookmarks || []).map((bm) => (
                 <span
                   key={bm.id}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#EEF6FC] dark:bg-sky-500/15 border border-[#509EE3]/30 text-[11px] font-bold text-[#2C6FA8] dark:text-sky-300"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700 text-[11px] font-medium text-slate-700 dark:text-slate-200"
                 >
-                  <button type="button" onClick={() => applyBookmark(bm)} className="inline-flex items-center gap-1 cursor-pointer hover:underline">
-                    <Bookmark className="w-3 h-3" /> {bm.name}
+                  <button type="button" onClick={() => applyBookmark(bm)} className="inline-flex items-center gap-1 cursor-pointer hover:text-indigo-600 dark:hover:text-indigo-400 transition">
+                    <Bookmark className="w-3 h-3 text-indigo-500" /> {bm.name}
                   </button>
                   <button type="button" onClick={() => deleteBookmark(bm.id)} className="text-slate-400 hover:text-rose-500 cursor-pointer ml-0.5">
                     ×
@@ -647,51 +654,53 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               <button
                 type="button"
                 onClick={saveBookmark}
-                title="Save current page & filters as a Power BI Bookmark"
-                className="px-2.5 py-1 rounded-lg border border-[#D8E0EA] dark:border-slate-700 hover:border-[#509EE3] text-[11px] font-semibold text-[#4C5773] dark:text-slate-300 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                title="Save current page & filters as a Bookmark"
+                className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 hover:border-slate-400 dark:hover:border-slate-500 bg-white dark:bg-slate-900 text-[11px] font-semibold text-slate-600 dark:text-slate-300 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap transition"
               >
-                <Bookmark className="w-3 h-3 text-[#509EE3]" /> + Bookmark
+                <Bookmark className="w-3 h-3 text-indigo-500" /> Save View
               </button>
             </div>
           </div>
 
-          {/* Report page banner with Home navigation (Power BI page header + home button) */}
+          {/* Sleek Executive Report Header Banner */}
           {activePage && dashboard.pages.length > 1 && (
-            <div className="rounded-2xl bg-gradient-to-r from-[#0B1F6B] to-[#1E3A8A] px-5 py-4 flex items-center justify-between gap-4 shadow-md print-card" style={{ color: '#fff' }}>
-              <div className="min-w-0">
-                <div className="text-lg md:text-2xl font-extrabold tracking-tight uppercase leading-tight" style={{ color: '#fff' }}>
-                  {dashboard.name}
-                </div>
-                <div className="text-sm md:text-lg font-extrabold uppercase tracking-wide" style={{ color: '#FDE68A' }}>
+            <div className="relative overflow-hidden rounded-2xl bg-gradient-to-br from-slate-900 via-slate-900 to-indigo-950 border border-slate-800/80 px-6 py-5 flex flex-wrap items-center justify-between gap-4 shadow-sm print-card wt-fade-up">
+              <div className="pointer-events-none absolute -right-16 -top-16 w-64 h-64 rounded-full bg-indigo-500/15 blur-3xl" />
+              <div className="min-w-0 relative z-10">
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/10 border border-white/10 text-[10.5px] font-semibold uppercase tracking-widest text-indigo-200 mb-2">
                   {activePage.name}
                 </div>
+                <div className="text-lg md:text-2xl font-bold tracking-tight text-white leading-snug">
+                  {dashboard.name}
+                </div>
                 {activePage.description && (
-                  <div className="text-[11px] md:text-xs mt-0.5 opacity-90 line-clamp-2" style={{ color: '#DBEAFE' }}>{activePage.description}</div>
+                  <div className="text-xs text-slate-300/90 mt-1 max-w-2xl leading-relaxed line-clamp-2">
+                    {activePage.description}
+                  </div>
                 )}
               </div>
-              <div className="flex items-center gap-2.5 shrink-0 no-print flex-wrap justify-end">
+              <div className="flex items-center gap-2.5 shrink-0 no-print flex-wrap justify-end relative z-10">
                 {activePage.slicers.slice(0, 2).map((sl) => {
                   const opts = slicerValues[sl.column] || [];
                   const key = `${sl.table}.${sl.column}`;
                   const cur = selectedFilters[key] || selectedFilters[sl.column] || (sl.defaultFirst && opts[0] ? opts[0] : 'ALL');
                   return (
-                    <div key={sl.id} className="flex flex-col bg-[#1E3A8A]/90 border border-[#FDE68A]/60 rounded-xl px-3 py-1.5 min-w-[165px]">
-                      <span className="text-[10px] font-bold uppercase tracking-wider" style={{ color: '#DBEAFE' }}>
+                    <div key={sl.id} className="flex flex-col bg-white/10 backdrop-blur-xs border border-white/15 rounded-xl px-3 py-1.5 min-w-[165px]">
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-300">
                         {sl.label}
                       </span>
                       <select
                         value={cur}
                         onChange={(e) => setSelectedFilters((prev) => ({ ...prev, [key]: e.target.value }))}
-                        className="bg-transparent text-xs md:text-sm font-extrabold focus:outline-none cursor-pointer mt-0.5"
-                        style={{ color: '#FDE68A' }}
+                        className="bg-transparent text-xs md:text-sm font-semibold text-white focus:outline-none cursor-pointer mt-0.5"
                       >
                         {!sl.defaultFirst && (
-                          <option value="ALL" className="bg-[#0B1F6B] text-white">
+                          <option value="ALL" className="bg-slate-900 text-white">
                             All {sl.label} ({opts.length})
                           </option>
                         )}
                         {opts.map((o) => (
-                          <option key={o} value={o} className="bg-[#0B1F6B] text-white">
+                          <option key={o} value={o} className="bg-slate-900 text-white">
                             {o}
                           </option>
                         ))}
@@ -702,52 +711,61 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 {landingIdx >= 0 && activePageIdx !== landingIdx && (
                   <button
                     onClick={() => goToPage(landingIdx)}
-                    title="Home"
-                    className="w-11 h-11 rounded-full flex items-center justify-center shadow-md hover:scale-105 transition cursor-pointer"
-                    style={{ background: '#F59E0B', color: '#fff' }}
+                    title="Back to Landing Hub"
+                    className="px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-white text-xs font-semibold inline-flex items-center gap-1.5 transition-all duration-200 cursor-pointer"
                   >
-                    <Home className="w-5 h-5" />
+                    <Home className="w-3.5 h-3.5" /> Home
                   </button>
                 )}
               </div>
             </div>
           )}
 
-          {/* Landing page: Power BI executive navigation hub */}
+          {/* Landing Page: Executive Center-Aligned Navigation Hub */}
           {activePage?.kind === 'landing' && (
-            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-5">
               {dashboard.pages.map((p, idx) => {
                 if (p.kind === 'landing') return null;
-                const accents = ['#2563EB', '#16A34A', '#F97316', '#0EA5E9', '#7C3AED', '#E11D48'];
-                const accent = accents[idx % accents.length];
+                const lower = p.name.toLowerCase();
+                const PageIcon =
+                  p.kind === 'details' || /detail|grid|table/.test(lower)
+                    ? Table2
+                    : /demographic|map|geo|region/.test(lower)
+                      ? Globe2
+                      : /landscape|state/.test(lower)
+                        ? MapPin
+                        : /constituency|target|deep|profile/.test(lower)
+                          ? Target
+                          : /overview|summary|executive/.test(lower)
+                            ? PieChart
+                            : BarChart3;
+
                 return (
                   <button
                     key={p.id}
                     onClick={() => goToPage(idx)}
-                    className="group text-left rounded-2xl border border-[#E8EDF3] dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden shadow-2xs hover:shadow-xl hover:-translate-y-1 transition cursor-pointer flex flex-col"
-                    style={{ borderTop: `4px solid ${accent}` }}
+                    style={{ animationDelay: `${idx * 55}ms` }}
+                    className="wt-fade-up group relative text-center rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900/95 p-6 shadow-2xs hover:shadow-xl hover:shadow-indigo-500/5 hover:border-indigo-300 dark:hover:border-indigo-500/40 hover:-translate-y-1 transition-all duration-300 cursor-pointer flex flex-col items-center"
                   >
-                    <div className="p-5 flex-1 flex flex-col">
-                      <div className="flex items-center justify-between mb-3">
-                        <div
-                          className="w-10 h-10 rounded-xl flex items-center justify-center"
-                          style={{ background: `${accent}18`, color: accent }}
-                        >
-                          {p.kind === 'details' ? <Table2 className="w-5 h-5" /> : <BarChart3 className="w-5 h-5" />}
-                        </div>
-                        <span className="text-[10.5px] font-bold px-2.5 py-0.5 rounded-full bg-[#F5F7FA] dark:bg-slate-800 text-[#696E7B] dark:text-slate-300">
-                          {p.cards.length} visual{p.cards.length === 1 ? '' : 's'}
-                        </span>
-                      </div>
-                      <div className="text-sm font-extrabold text-[#22242B] dark:text-white group-hover:text-[#509EE3]">
-                        {p.name}
-                      </div>
-                      <div className="text-[11.5px] text-[#696E7B] dark:text-slate-400 mt-1 line-clamp-3 flex-1">
-                        {p.description || `Explore ${p.cards.length} interactive visuals and drill-through metrics.`}
-                      </div>
-                      <div className="mt-4 pt-3 border-t border-[#F0F3F6] dark:border-slate-800 text-[11.5px] font-bold inline-flex items-center gap-1" style={{ color: accent }}>
-                        Open Dashboard <ChevronRight className="w-3.5 h-3.5 group-hover:translate-x-0.5 transition" />
-                      </div>
+                    <span className="absolute top-4 right-4 text-[10.5px] font-semibold px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
+                      {p.cards.length} {p.cards.length === 1 ? 'visual' : 'visuals'}
+                    </span>
+
+                    <div className="w-14 h-14 rounded-2xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700/70 group-hover:bg-indigo-600 group-hover:border-indigo-600 group-hover:scale-110 group-hover:shadow-md group-hover:shadow-indigo-500/25 flex items-center justify-center text-slate-700 dark:text-slate-200 group-hover:text-white transition-all duration-300 mb-4 mt-1">
+                      <PageIcon className="w-6 h-6 transition-transform duration-300 group-hover:scale-105" />
+                    </div>
+
+                    <div className="text-[15px] font-bold tracking-tight text-slate-900 dark:text-white group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors">
+                      {p.name}
+                    </div>
+
+                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-2 leading-relaxed line-clamp-3 max-w-[280px] flex-1">
+                      {p.description || `Explore ${p.cards.length} interactive visuals and drill-through metrics.`}
+                    </div>
+
+                    <div className="mt-5 pt-3.5 border-t border-slate-100 dark:border-slate-800/80 w-full flex items-center justify-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors">
+                      <span>Explore View</span>
+                      <ArrowRight className="w-3.5 h-3.5 transition-transform duration-200 group-hover:translate-x-1" />
                     </div>
                   </button>
                 );

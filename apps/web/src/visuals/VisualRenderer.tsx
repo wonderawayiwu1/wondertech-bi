@@ -608,18 +608,18 @@ const CardsVisual: React.FC<{
               key={i}
               type="button"
               onClick={() => click(row)}
-              className="min-w-[96px] shrink-0 rounded-xl border border-[#E8EDF3] dark:border-slate-700 bg-white dark:bg-slate-900 hover:shadow-md hover:-translate-y-0.5 transition px-3 py-2.5 flex flex-col items-center justify-center text-center cursor-pointer"
-              style={{ borderTop: `4px solid ${color}` }}
+              className="min-w-[104px] shrink-0 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-indigo-300 dark:hover:border-indigo-500/40 hover:shadow-md hover:-translate-y-0.5 transition-all duration-200 px-3.5 py-3 flex flex-col items-center justify-center text-center cursor-pointer"
               title={String(row[headCol] ?? '')}
             >
-              <span className="text-[11px] font-bold text-[#22242B] dark:text-slate-100 leading-tight line-clamp-2 max-w-[110px]">
+              <span className="w-2 h-2 rounded-full mb-1.5" style={{ background: color }} />
+              <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200 leading-tight line-clamp-2 max-w-[110px]">
                 {String(row[headCol] ?? '—').replace(/^.* - /, '')}
               </span>
               {subCols.map((c) => (
-                <span key={c.name} className="text-[10px] text-[#7C8391] dark:text-slate-400 truncate max-w-[110px]">{String(row[c.name] ?? '')}</span>
+                <span key={c.name} className="text-[10px] text-slate-400 truncate max-w-[110px] mt-0.5">{String(row[c.name] ?? '')}</span>
               ))}
               {valueCol && (
-                <span className="mt-1 text-xl font-extrabold tabular-nums" style={{ color }}>
+                <span className="mt-1.5 text-xl font-bold tabular-nums text-slate-900 dark:text-white">
                   {fmtCell(valueCol, row[valueCol], config)}
                 </span>
               )}
@@ -663,34 +663,34 @@ const CardsVisual: React.FC<{
               key={i}
               type="button"
               onClick={() => click(row)}
-              className="rounded-2xl border-2 bg-white dark:bg-slate-900 overflow-hidden text-center flex flex-col items-stretch hover:shadow-lg hover:-translate-y-0.5 transition cursor-pointer"
-              style={{ borderColor: color }}
+              className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden text-center flex flex-col items-center p-5 hover:shadow-lg hover:border-indigo-300 dark:hover:border-indigo-500/40 hover:-translate-y-0.5 transition-all duration-200 cursor-pointer"
             >
               {badgeVal && (
-                <div className="px-4 py-2 text-sm font-extrabold uppercase tracking-wider text-white" style={{ background: color }}>
+                <span
+                  className="px-3 py-1 rounded-full text-[10.5px] font-bold uppercase tracking-wider mb-3"
+                  style={{ background: `${color}18`, color }}
+                >
                   {badgeVal}
-                </div>
-              )}
-              <div className="px-4 py-4 flex-1 flex flex-col items-center gap-1.5">
-                <span className="text-sm md:text-base font-extrabold text-[#22242B] dark:text-white leading-tight">
-                  {String(row[titleCol] ?? '—')}
                 </span>
-                {restText.map((c) => (
-                  <span
-                    key={c.name}
-                    className="inline-block px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-[#EEF6FC] dark:bg-sky-500/15 text-[#2C6FA8] dark:text-sky-300"
-                  >
-                    {String(row[c.name] ?? '')}
-                  </span>
+              )}
+              <span className="text-sm md:text-base font-bold text-slate-900 dark:text-white leading-snug">
+                {String(row[titleCol] ?? '—')}
+              </span>
+              {restText.map((c) => (
+                <span
+                  key={c.name}
+                  className="mt-1 text-xs font-medium text-slate-500 dark:text-slate-400"
+                >
+                  {String(row[c.name] ?? '')}
+                </span>
+              ))}
+              <div className="mt-4 pt-3 border-t border-slate-100 dark:border-slate-800 w-full space-y-1.5">
+                {numCols.map((c) => (
+                  <div key={c.name} className="flex items-center justify-between text-xs px-1">
+                    <span className="text-slate-500 dark:text-slate-400">{labelOf(c.name)}</span>
+                    <span className="font-bold tabular-nums text-slate-900 dark:text-white">{fmtCell(c.name, row[c.name], config)}</span>
+                  </div>
                 ))}
-                <div className="mt-2 pt-2 border-t border-[#F0F3F6] dark:border-slate-800 w-full space-y-1">
-                  {numCols.map((c) => (
-                    <div key={c.name} className="flex items-center justify-between text-xs text-[#4C5773] dark:text-slate-300 px-1">
-                      <span className="font-medium text-[#696E7B] dark:text-slate-400">{labelOf(c.name)}</span>
-                      <span className="font-extrabold tabular-nums text-[#22242B] dark:text-white">{fmtCell(c.name, row[c.name], config)}</span>
-                    </div>
-                  ))}
-                </div>
               </div>
             </button>
           );
