@@ -36,7 +36,8 @@ import {
   Compass,
   ShieldCheck,
   CheckCircle2,
-  Lightbulb
+  Lightbulb,
+  ChevronDown
 } from 'lucide-react';
 import type { Dashboard, DashboardBookmark, SavedQuestion, QueryResult, ShareLink, AISummaryResponse, ChartType, ColorPaletteId } from '@wondertech/shared';
 import { apiFetch, apiDownloadBlob } from '../api';
@@ -110,10 +111,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const [cardResults, setCardResults] = useState<Record<string, QueryResult>>({});
   const [loadingCards, setLoadingCards] = useState(false);
 
-  // One-click AI Summary
+  // One-click AI Summary & Bookmarks Popover
   const [summaryOpen, setSummaryOpen] = useState(false);
   const [summaryBusy, setSummaryBusy] = useState(false);
   const [aiSummary, setAiSummary] = useState<AISummaryResponse | null>(null);
+  const [bookmarksOpen, setBookmarksOpen] = useState(false);
 
   // Modals
   const [deliverOpen, setDeliverOpen] = useState(false);
@@ -530,70 +532,198 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
   return (
     <div className="space-y-4 relative">
-      {/* Top Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3 no-print">
-        <div className="flex items-center gap-2.5 flex-wrap">
-          <LayoutDashboard className="w-5 h-5 text-[#509EE3]" />
-          {dashboards.length > 0 ? (
-            <select
-              value={activeDashId}
-              onChange={(e) => setActiveDashId(e.target.value)}
-              className="text-base font-extrabold text-[#22242B] dark:text-white bg-transparent border-b border-[#D8E0EA] dark:border-slate-700 pb-0.5 focus:outline-none focus:border-[#509EE3] cursor-pointer"
-            >
-              {dashboards.map((d) => (
-                <option key={d.id} value={d.id} className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white">
-                  {d.name}
-                </option>
-              ))}
-            </select>
-          ) : (
-            <span className="text-base font-extrabold">Dashboards</span>
-          )}
-          <button
-            onClick={createDashboard}
-            className="px-2.5 py-1 rounded-lg border border-[#D8E0EA] dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-[#509EE3] text-xs font-semibold cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5 inline mr-0.5" /> New
-          </button>
-          {dashboard && (
+      {/* Unified Executive Workspace Command Bar */}
+      <div className="rounded-2xl border border-slate-200/85 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 px-4 py-3 shadow-2xs no-print space-y-3">
+        {/* Top Row: Dashboard Switcher + Action Cluster */}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 flex-wrap min-w-0">
+            <LayoutDashboard className="w-5 h-5 text-indigo-600 dark:text-indigo-400 shrink-0" />
+            {dashboards.length > 0 ? (
+              <div className="relative inline-flex items-center group">
+                <select
+                  value={activeDashId}
+                  onChange={(e) => setActiveDashId(e.target.value)}
+                  className="appearance-none font-display text-[15.5px] font-bold tracking-tight text-slate-900 dark:text-white bg-transparent hover:bg-slate-100/80 dark:hover:bg-slate-800/80 rounded-lg pl-2 pr-7 py-1 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 cursor-pointer transition-colors"
+                >
+                  {dashboards.map((d) => (
+                    <option key={d.id} value={d.id} className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white font-sans font-medium">
+                      {d.name}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="w-4 h-4 text-slate-400 group-hover:text-slate-600 dark:group-hover:text-slate-300 pointer-events-none -ml-6 transition-colors" />
+              </div>
+            ) : (
+              <span className="font-display text-[15.5px] font-bold text-slate-900 dark:text-white">Dashboards</span>
+            )}
+
+            <div className="h-4 w-px bg-slate-200 dark:bg-slate-700/80 mx-0.5 hidden sm:block" />
+
             <button
-              onClick={deleteCurrentDashboard}
-              title="Delete this dashboard"
-              className="px-2.5 py-1 rounded-lg border border-rose-200 dark:border-rose-500/30 bg-white dark:bg-slate-900 hover:bg-rose-50 dark:hover:bg-rose-500/15 text-rose-500 text-xs font-semibold cursor-pointer inline-flex items-center gap-1"
+              onClick={createDashboard}
+              title="Create new dashboard"
+              className="px-2.5 py-1 rounded-lg text-[12px] font-semibold text-slate-600 dark:text-slate-300 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-indigo-50/70 dark:hover:bg-indigo-500/10 inline-flex items-center gap-1 cursor-pointer transition-colors"
             >
-              <Trash2 className="w-3.5 h-3.5" /> Delete
+              <Plus className="w-3.5 h-3.5" /> New
             </button>
-          )}
+            {dashboard && (
+              <button
+                onClick={deleteCurrentDashboard}
+                title="Delete this dashboard"
+                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 dark:hover:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer transition-colors"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 flex-wrap">
+            {dashboard && (
+              <button
+                onClick={triggerDashboardAISummary}
+                className="px-3 py-1.5 rounded-xl border border-indigo-200/80 dark:border-indigo-500/30 bg-indigo-50/60 dark:bg-indigo-500/10 hover:bg-indigo-100/80 dark:hover:bg-indigo-500/20 text-[12px] font-semibold text-indigo-700 dark:text-indigo-300 inline-flex items-center gap-1.5 cursor-pointer transition-all"
+              >
+                <Sparkles className="w-3.5 h-3.5" /> AI Summary
+              </button>
+            )}
+
+            {/* Compact Saved Views / Bookmarks Dropdown (eliminates multi-row chip clutter) */}
+            {dashboard && (
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setBookmarksOpen((v) => !v)}
+                  className={`px-3 py-1.5 rounded-xl border text-[12px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-all ${
+                    bookmarksOpen
+                      ? 'border-indigo-300 dark:border-indigo-500/50 bg-indigo-50/70 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
+                      : 'border-slate-200/90 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-600 text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  <Bookmark className="w-3.5 h-3.5 text-indigo-500" />
+                  <span>Views</span>
+                  {(dashboard.bookmarks?.length || 0) > 0 && (
+                    <span className="px-1.5 py-0.2 rounded-full bg-indigo-100 dark:bg-indigo-500/25 text-indigo-700 dark:text-indigo-300 text-[10.5px] font-bold tabular-nums">
+                      {dashboard.bookmarks!.length}
+                    </span>
+                  )}
+                  <ChevronDown className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-200 ${bookmarksOpen ? 'rotate-180' : ''}`} />
+                </button>
+
+                {bookmarksOpen && (
+                  <>
+                    <div className="fixed inset-0 z-30" onClick={() => setBookmarksOpen(false)} />
+                    <div className="absolute right-0 mt-2 w-72 rounded-2xl border border-slate-200/90 dark:border-slate-700/90 bg-white dark:bg-slate-900 shadow-xl shadow-slate-900/10 z-40 overflow-hidden wt-fade-up">
+                      <div className="px-3.5 py-2.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
+                        <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                          Saved View Snapshots
+                        </span>
+                        <span className="text-[10.5px] font-semibold text-slate-400">
+                          {dashboard.bookmarks?.length || 0} saved
+                        </span>
+                      </div>
+                      <div className="max-h-60 overflow-y-auto p-1.5 space-y-0.5">
+                        {(dashboard.bookmarks || []).length === 0 ? (
+                          <div className="px-3 py-4 text-center text-xs text-slate-400">
+                            No saved views yet. Save your current tab &amp; filters below.
+                          </div>
+                        ) : (
+                          (dashboard.bookmarks || []).map((bm) => (
+                            <div
+                              key={bm.id}
+                              className="group flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl hover:bg-slate-50 dark:hover:bg-slate-800/80 transition-colors"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  applyBookmark(bm);
+                                  setBookmarksOpen(false);
+                                }}
+                                className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
+                              >
+                                <Bookmark className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                                <span className="text-xs font-medium text-slate-700 dark:text-slate-200 group-hover:text-indigo-600 dark:group-hover:text-indigo-400 truncate">
+                                  {bm.name}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => deleteBookmark(bm.id)}
+                                title="Delete snapshot"
+                                className="p-1 rounded-md text-slate-300 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-500/10 opacity-0 group-hover:opacity-100 transition-all cursor-pointer"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                      <div className="p-2 border-t border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBookmarksOpen(false);
+                            saveBookmark();
+                          }}
+                          className="w-full px-3 py-1.5 rounded-xl bg-slate-900 dark:bg-white hover:bg-indigo-600 dark:hover:bg-indigo-400 text-white dark:text-slate-900 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                        >
+                          <Plus className="w-3.5 h-3.5" /> Save Current View
+                        </button>
+                      </div>
+                    </div>
+                  </>
+                )}
+              </div>
+            )}
+
+            <button
+              onClick={() => setAddCardOpen(true)}
+              disabled={!dashboard}
+              className="px-3 py-1.5 rounded-xl border border-slate-200/90 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-slate-300 dark:hover:border-slate-600 hover:bg-slate-50 dark:hover:bg-slate-800 text-[12px] font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 transition-all"
+            >
+              <Plus className="w-3.5 h-3.5" /> Add Visual
+            </button>
+
+            <button
+              onClick={() => {
+                setDeliverMsg('');
+                setCreatedShare(null);
+                setDeliverOpen(true);
+              }}
+              disabled={!dashboard}
+              className="px-4 py-1.5 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 text-white text-[12px] font-semibold inline-flex items-center gap-1.5 shadow-sm shadow-indigo-500/25 hover:shadow-md hover:shadow-indigo-500/30 cursor-pointer disabled:opacity-40 transition-all"
+            >
+              <Send className="w-3.5 h-3.5" /> Deliver Report
+            </button>
+          </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          {dashboard && (
-            <button
-              onClick={triggerDashboardAISummary}
-              className="px-3 py-1.5 rounded-lg border border-[#D8E0EA] dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-[#509EE3] text-xs font-semibold text-[#509EE3] inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <Bot className="w-3.5 h-3.5" /> AI Summary
-            </button>
-          )}
-          <button
-            onClick={() => setAddCardOpen(true)}
-            disabled={!dashboard}
-            className="px-3 py-1.5 rounded-lg border border-[#D8E0EA] dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-[#509EE3] text-xs font-semibold cursor-pointer disabled:opacity-40"
-          >
-            <Plus className="w-3.5 h-3.5 inline mr-1" /> Add Visual
-          </button>
-          <button
-            onClick={() => {
-              setDeliverMsg('');
-              setCreatedShare(null);
-              setDeliverOpen(true);
-            }}
-            disabled={!dashboard}
-            className="px-4 py-1.5 rounded-lg bg-[#509EE3] hover:bg-[#3d8bd0] text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-2xs cursor-pointer disabled:opacity-40"
-          >
-            <Send className="w-3.5 h-3.5" /> Deliver to Client (4 Modes)
-          </button>
-        </div>
+        {/* Second Row: Clean Segmented Page Navigation Bar */}
+        {dashboard && (
+          <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-2 flex-wrap">
+            <div className="inline-flex items-center gap-1 flex-wrap bg-slate-100/80 dark:bg-slate-800/60 p-1 rounded-xl">
+              {dashboard.pages.map((p, idx) => (
+                <button
+                  key={p.id}
+                  onClick={() => goToPage(idx)}
+                  className={`px-3.5 py-1.5 rounded-lg text-[12.5px] font-semibold transition-all duration-200 cursor-pointer whitespace-nowrap ${
+                    idx === activePageIdx
+                      ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-xs ring-1 ring-slate-200/80 dark:ring-slate-700/80'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                  }`}
+                >
+                  {p.name}
+                </button>
+              ))}
+              <button
+                onClick={addPage}
+                title="Add a new report page"
+                className="px-2.5 py-1.5 rounded-lg text-[12px] font-medium text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-white/60 dark:hover:bg-slate-900/50 cursor-pointer transition-all"
+              >
+                + Page
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Floating One-Click AI Summary Popover */}
@@ -647,53 +777,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         </div>
       ) : (
         <>
-          {/* Multi-Page Report Tabs (clean, zero ugly scrollbar) */}
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200/80 dark:border-slate-800 pb-2.5 no-print">
-            <div className="flex items-center gap-1 flex-wrap">
-              {dashboard.pages.map((p, idx) => (
-                <button
-                  key={p.id}
-                  onClick={() => goToPage(idx)}
-                  className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all duration-200 cursor-pointer whitespace-nowrap ${
-                    idx === activePageIdx
-                      ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900 shadow-xs'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800/80'
-                  }`}
-                >
-                  {p.name}
-                </button>
-              ))}
-              <button
-                onClick={addPage}
-                className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 cursor-pointer transition"
-              >
-                + Tab
-              </button>
-            </div>
-            <div className="flex items-center gap-1.5 flex-wrap">
-              {(dashboard.bookmarks || []).map((bm) => (
-                <span
-                  key={bm.id}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700 text-[11px] font-medium text-slate-700 dark:text-slate-200"
-                >
-                  <button type="button" onClick={() => applyBookmark(bm)} className="inline-flex items-center gap-1 cursor-pointer hover:text-indigo-600 dark:hover:text-indigo-400 transition">
-                    <Bookmark className="w-3 h-3 text-indigo-500" /> {bm.name}
-                  </button>
-                  <button type="button" onClick={() => deleteBookmark(bm.id)} className="text-slate-400 hover:text-rose-500 cursor-pointer ml-0.5">
-                    ×
-                  </button>
-                </span>
-              ))}
-              <button
-                type="button"
-                onClick={saveBookmark}
-                title="Save current page & filters as a Bookmark"
-                className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 hover:border-slate-400 dark:hover:border-slate-500 bg-white dark:bg-slate-900 text-[11px] font-semibold text-slate-600 dark:text-slate-300 inline-flex items-center gap-1 cursor-pointer whitespace-nowrap transition"
-              >
-                <Bookmark className="w-3 h-3 text-indigo-500" /> Save View
-              </button>
-            </div>
-          </div>
+          {/* Multi-Page Report Tabs are integrated cleanly into the Unified Command Bar above */}
 
           {/* Sleek Executive Report Header Banner */}
           {activePage && dashboard.pages.length > 1 && (
