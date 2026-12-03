@@ -362,60 +362,172 @@ export async function generateOfflineInteractiveHtml(
   <title>${safeTitle} — ${brandName}</title>
   <style>
     :root {
-      --bg: #0b1120; --surface: #111827; --surface2: #1e293b; --border: #273449;
-      --text: #f8fafc; --muted: #94a3b8; --primary: ${store.data.branding.primaryColor};
-      --accent: ${store.data.branding.accentColor}; --success: #10b981; --danger: #f43f5e;
+      --bg: #0b1120; --surface: #0f172a; --surface2: #1e293b; --border: #1e293b;
+      --text: #f8fafc; --muted: #94a3b8; --primary: #4f46e5;
+      --accent: #3b82f6; --success: #10b981; --danger: #f43f5e;
+      --hero-bg: linear-gradient(135deg, #0f172a 0%, #0f172a 55%, rgba(49,46,129,0.55) 100%);
+      --card-shadow: 0 1px 2px rgba(0,0,0,0.25);
+      --card-shadow-hover: 0 16px 32px -12px rgba(79,70,229,0.22);
+      --chip-bg: rgba(99,102,241,0.18);
+      --chip-text: #ffffff;
     }
     [data-theme="light"] {
-      --bg: #f1f5f9; --surface: #ffffff; --surface2: #f8fafc; --border: #e2e8f0;
+      --bg: #f8fafc; --surface: #ffffff; --surface2: #f1f5f9; --border: #e2e8f0;
       --text: #0f172a; --muted: #64748b;
+      --hero-bg: linear-gradient(135deg, #ffffff 0%, #f8fafc 58%, rgba(238,242,255,0.85) 100%);
+      --card-shadow: 0 1px 2px rgba(15,23,42,0.04);
+      --card-shadow-hover: 0 18px 36px -14px rgba(79,70,229,0.14);
+      --chip-bg: rgba(238,242,255,0.9);
+      --chip-text: #0f172a;
     }
     * { box-sizing: border-box; margin: 0; padding: 0; }
-    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Roboto, sans-serif; background: var(--bg); color: var(--text); line-height: 1.5; min-height: 100vh; }
-    .topbar { background: var(--surface); border-bottom: 1px solid var(--border); padding: 14px 24px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; position: sticky; top: 0; z-index: 30; }
+    body {
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+      -webkit-font-smoothing: antialiased;
+      background: var(--bg); color: var(--text); line-height: 1.55; min-height: 100vh;
+    }
+    .font-display { font-family: "Plus Jakarta Sans", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; letter-spacing: -0.02em; }
+    @keyframes wtFadeUp { from { opacity: 0; transform: translateY(10px) scale(0.985); } to { opacity: 1; transform: translateY(0) scale(1); } }
+    @keyframes wtIconFloat { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-4px); } }
+    @keyframes wtPulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.4; } }
+    @keyframes wtSheen { from { transform: translateX(-140%) skewX(-20deg); } to { transform: translateX(260%) skewX(-20deg); } }
+    .wt-fade-up { animation: wtFadeUp 0.42s cubic-bezier(0.16, 1, 0.3, 1) both; }
+    .wt-icon-float { animation: wtIconFloat 4.2s ease-in-out infinite; display: inline-flex; }
+    .wt-sheen { position: relative; overflow: hidden; }
+    .wt-sheen::after {
+      content: ""; position: absolute; inset: 0; width: 42%;
+      background: linear-gradient(90deg, transparent, rgba(255,255,255,0.5), transparent);
+      transform: translateX(-140%) skewX(-20deg); pointer-events: none; opacity: 0;
+    }
+    [data-theme="dark"] .wt-sheen::after { background: linear-gradient(90deg, transparent, rgba(255,255,255,0.07), transparent); }
+    .wt-sheen:hover::after { opacity: 1; animation: wtSheen 0.85s cubic-bezier(0.16, 1, 0.3, 1); }
+
+    .topbar { background: var(--surface); border-bottom: 1px solid var(--border); padding: 12px 24px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; position: sticky; top: 0; z-index: 30; backdrop-filter: blur(8px); }
     .brand { display: flex; align-items: center; gap: 12px; }
-    .logo-badge { width: 38px; height: 38px; border-radius: 10px; background: linear-gradient(135deg, var(--primary), var(--accent)); color: #fff; font-weight: 800; display: grid; place-items: center; font-size: 14px; letter-spacing: 0.5px; }
-    .title-group h1 { font-size: 17px; font-weight: 700; }
+    .logo-badge { width: 38px; height: 38px; border-radius: 12px; background: linear-gradient(135deg, #4f46e5, #2563eb); color: #fff; font-weight: 800; display: grid; place-items: center; font-size: 13px; letter-spacing: 0.5px; box-shadow: 0 4px 12px rgba(79,70,229,0.25); }
+    .title-group h1 { font-size: 16px; font-weight: 800; letter-spacing: -0.02em; }
     .title-group p { font-size: 12px; color: var(--muted); }
     .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-    .btn { background: var(--surface2); border: 1px solid var(--border); color: var(--text); padding: 7px 12px; border-radius: 8px; font-size: 12px; font-weight: 600; cursor: pointer; transition: 0.15s; }
-    .btn:hover { border-color: var(--primary); }
-    .btn-primary { background: var(--primary); border-color: var(--primary); color: #fff; }
-    .badge { font-size: 11px; padding: 4px 10px; border-radius: 999px; background: rgba(16,185,129,0.14); color: #10b981; font-weight: 600; border: 1px solid rgba(16,185,129,0.3); }
-    .container { max-width: 1520px; margin: 0 auto; padding: 20px 24px 48px; }
-    .tabs { display: flex; gap: 6px; margin-bottom: 16px; border-bottom: 1px solid var(--border); padding-bottom: 8px; flex-wrap: wrap; }
-    .tab { padding: 8px 16px; border-radius: 8px; font-size: 13px; font-weight: 600; cursor: pointer; background: transparent; border: 1px solid transparent; color: var(--muted); }
-    .tab.active { background: var(--primary); color: #fff; }
-    .exec-box { background: linear-gradient(135deg, rgba(37,99,235,0.12), rgba(14,165,233,0.08)); border: 1px solid var(--border); border-radius: 14px; padding: 16px 20px; margin-bottom: 16px; }
-    .exec-box h3 { font-size: 13px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--accent); margin-bottom: 6px; }
-    .exec-box p { font-size: 13.5px; margin-bottom: 10px; }
-    .rec-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 8px; list-style: none; }
-    .rec-list li { font-size: 12.5px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; }
-    .slicer-bar { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 12px 16px; margin-bottom: 18px; display: flex; flex-wrap: wrap; align-items: center; gap: 16px; }
+    .btn { background: var(--surface); border: 1px solid var(--border); color: var(--text); padding: 7px 13px; border-radius: 10px; font-size: 12px; font-weight: 600; cursor: pointer; transition: all 0.2s; }
+    .btn:hover { border-color: #818cf8; color: #4f46e5; transform: translateY(-1px); }
+    .btn-primary { background: linear-gradient(90deg, #4f46e5, #2563eb); border-color: transparent; color: #fff; box-shadow: 0 4px 12px rgba(79,70,229,0.25); }
+    .btn-primary:hover { color: #fff; filter: brightness(1.06); }
+    .badge { font-size: 11px; padding: 5px 11px; border-radius: 999px; background: rgba(16,185,129,0.1); color: #059669; font-weight: 600; border: 1px solid rgba(16,185,129,0.25); }
+    [data-theme="dark"] .badge { color: #34d399; }
+    .container { max-width: 1520px; margin: 0 auto; padding: 18px 24px 52px; }
+
+    /* Segmented Executive Page Tabs */
+    .tabs { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 16px; flex-wrap: wrap; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 6px 10px; box-shadow: var(--card-shadow); }
+    .tab-strip { display: inline-flex; flex-wrap: wrap; gap: 4px; background: var(--surface2); padding: 4px; border-radius: 11px; }
+    .tab { padding: 6px 14px; border-radius: 8px; font-size: 12.5px; font-weight: 600; cursor: pointer; background: transparent; border: none; color: var(--muted); transition: all 0.2s; }
+    .tab:hover { color: var(--text); }
+    .tab.active { background: var(--surface); color: #4f46e5; box-shadow: 0 1px 3px rgba(15,23,42,0.08); }
+    [data-theme="dark"] .tab.active { color: #818cf8; }
+
+    /* Light Luminous Executive Hero Banner */
+    .hero-banner {
+      background: var(--hero-bg); border: 1px solid var(--border); border-radius: 18px;
+      padding: 20px 24px; margin-bottom: 18px; display: flex; align-items: center; justify-content: space-between;
+      gap: 16px; flex-wrap: wrap; box-shadow: var(--card-shadow); position: relative; overflow: hidden;
+    }
+    .hero-left { display: flex; align-items: flex-start; gap: 16px; min-width: 0; flex: 1; position: relative; z-index: 2; }
+    .hero-pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 10px; border-radius: 999px; font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; margin-bottom: 8px; border: 1px solid transparent; }
+    .hero-dot { width: 6px; height: 6px; border-radius: 999px; background: currentColor; animation: wtPulse 2s infinite; }
+    .hero-title { font-size: 22px; font-weight: 800; letter-spacing: -0.025em; line-height: 1.2; color: var(--text); }
+    .hero-desc { font-size: 13.5px; color: var(--muted); margin-top: 6px; max-width: 720px; line-height: 1.6; }
+    .hero-home-btn {
+      position: relative; z-index: 2; display: inline-flex; align-items: center; gap: 6px;
+      padding: 9px 16px; border-radius: 12px; background: var(--surface); border: 1px solid var(--border);
+      color: var(--text); font-size: 12.5px; font-weight: 600; cursor: pointer; transition: all 0.2s;
+      box-shadow: var(--card-shadow);
+    }
+    .hero-home-btn:hover { background: #4f46e5; border-color: #4f46e5; color: #fff; transform: translateY(-1px); box-shadow: 0 8px 18px rgba(79,70,229,0.22); }
+
+    /* Executive Intelligence Brief */
+    .exec-box { background: var(--surface); border: 1px solid var(--border); border-radius: 18px; padding: 22px 26px; margin-bottom: 18px; box-shadow: var(--card-shadow); position: relative; overflow: hidden; }
+    .exec-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
+    .exec-eyebrow { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.1em; color: #4f46e5; display: inline-flex; align-items: center; gap: 6px; }
+    [data-theme="dark"] .exec-eyebrow { color: #818cf8; }
+    .exec-title { font-size: 17px; font-weight: 800; margin-top: 2px; color: var(--text); }
+    .exec-lead { margin-top: 16px; padding: 14px 18px; border-radius: 12px; border-left: 3px solid #4f46e5; background: linear-gradient(90deg, rgba(79,70,229,0.07), transparent); font-size: 14.5px; line-height: 1.72; color: var(--text); font-weight: 500; }
+    .exec-findings { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 10px; margin-top: 14px; }
+    .exec-finding { display: flex; align-items: flex-start; gap: 10px; padding: 11px 14px; border-radius: 12px; background: var(--surface2); border: 1px solid var(--border); font-size: 13px; line-height: 1.62; color: var(--text); }
+    .rec-section { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--border); }
+    .rec-heading { font-size: 13.5px; font-weight: 800; margin-bottom: 12px; display: inline-flex; align-items: center; gap: 6px; color: var(--text); }
+    .rec-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; list-style: none; }
+    .rec-card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 15px 16px; transition: all 0.25s; position: relative; overflow: hidden; }
+    .rec-card:hover { transform: translateY(-2px); box-shadow: var(--card-shadow-hover); border-color: #a5b4fc; }
+    .rec-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+    .rec-pill { font-size: 10.5px; font-weight: 700; padding: 2px 9px; border-radius: 999px; border: 1px solid transparent; }
+    .rec-body { font-size: 13px; line-height: 1.65; color: var(--text); }
+    .metric-chip { font-weight: 700; font-variant-numeric: tabular-nums; color: var(--chip-text); background: var(--chip-bg); padding: 1px 6px; border-radius: 6px; }
+
+    /* Slicers */
+    .slicer-bar { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 12px 16px; margin-bottom: 18px; display: flex; flex-wrap: wrap; align-items: center; gap: 16px; box-shadow: var(--card-shadow); }
     .slicer-group { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .slicer-label { font-size: 11px; font-weight: 700; text-transform: uppercase; color: var(--muted); letter-spacing: 0.5px; }
-    .pill { padding: 5px 11px; border-radius: 999px; font-size: 12px; border: 1px solid var(--border); background: var(--surface2); color: var(--text); cursor: pointer; }
-    .pill.active { background: var(--primary); border-color: var(--primary); color: #fff; }
-    select.slicer-select { background: var(--surface2); color: var(--text); border: 1px solid var(--border); padding: 6px 10px; border-radius: 8px; font-size: 12px; }
+    .pill { padding: 5px 12px; border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px solid var(--border); background: var(--surface2); color: var(--text); cursor: pointer; transition: all 0.15s; }
+    .pill:hover { border-color: #818cf8; }
+    .pill.active { background: #4f46e5; border-color: #4f46e5; color: #fff; }
+    select.slicer-select { background: var(--surface); color: var(--text); border: 1px solid var(--border); padding: 6px 11px; border-radius: 10px; font-size: 12.5px; font-weight: 600; cursor: pointer; }
     .cross-banner { display: none; align-items: center; gap: 8px; background: rgba(245,158,11,0.15); border: 1px solid rgba(245,158,11,0.4); color: #f59e0b; padding: 6px 12px; border-radius: 8px; font-size: 12px; font-weight: 600; }
-    .grid { display: grid; grid-template-columns: repeat(12, 1fr); gap: 16px; }
-    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 16px; display: flex; flex-direction: column; position: relative; min-height: 150px; }
-    .card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; margin-bottom: 10px; }
-    .card-title { font-size: 14px; font-weight: 700; }
-    .card-sub { font-size: 11.5px; color: var(--muted); }
-    .card-actions { display: flex; gap: 4px; }
-    .icon-btn { background: transparent; border: 1px solid var(--border); color: var(--muted); border-radius: 6px; padding: 3px 7px; font-size: 11px; cursor: pointer; }
-    .icon-btn:hover { color: var(--text); border-color: var(--primary); }
-    .chart-box { width: 100%; flex: 1; min-height: 290px; }
-    .kpi-wrap { display: flex; flex-direction: column; justify-content: center; flex: 1; padding: 6px 0; }
-    .kpi-value { font-size: 32px; font-weight: 800; letter-spacing: -0.5px; }
-    .kpi-delta { font-size: 12px; font-weight: 600; margin-top: 6px; display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; width: fit-content; }
-    .kpi-delta.pos { background: rgba(16,185,129,0.15); color: #10b981; }
-    .kpi-delta.neg { background: rgba(244,63,94,0.15); color: #f43f5e; }
-    .insight-note { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border); font-size: 11.5px; color: var(--muted); }
-    .tbl-wrap { overflow: auto; max-height: 360px; border: 1px solid var(--border); border-radius: 8px; }
+
+    /* Global Executive Grid & Cards */
+    .grid { display: grid; grid-template-columns: repeat(12, 1fr); gap: 18px; align-items: stretch; }
+    .card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 18px; padding: 20px;
+      display: flex; flex-direction: column; position: relative; min-height: 150px;
+      box-shadow: var(--card-shadow); transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.28s, border-color 0.28s;
+      overflow: hidden;
+    }
+    .card:hover { box-shadow: var(--card-shadow-hover); border-color: rgba(99,102,241,0.45); }
+    .card.is-kpi:hover, .card.hub-card:hover { transform: translateY(-4px); }
+    .card-glow { position: absolute; width: 140px; height: 140px; border-radius: 999px; filter: blur(36px); pointer-events: none; opacity: 0.7; transition: opacity 0.35s, transform 0.35s; }
+    .card:hover .card-glow { opacity: 1; transform: scale(1.2); }
+    .card-head { position: relative; z-index: 2; display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; margin-bottom: 12px; }
+    .card-head-left { display: flex; align-items: flex-start; gap: 10px; min-width: 0; }
+    .card-title { font-size: 15px; font-weight: 700; letter-spacing: -0.015em; color: var(--text); }
+    .card-sub { font-size: 12px; color: var(--muted); margin-top: 2px; line-height: 1.45; }
+    .card-actions { display: flex; gap: 6px; align-items: center; }
+    .icon-btn { background: var(--surface); border: 1px solid var(--border); color: var(--muted); border-radius: 8px; padding: 4px 9px; font-size: 11px; font-weight: 600; cursor: pointer; transition: all 0.15s; }
+    .icon-btn:hover { color: #4f46e5; border-color: #818cf8; }
+    .card-icon { transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1); }
+    .card:hover .card-icon { transform: scale(1.12) rotate(-6deg); }
+
+    /* Center-Aligned Landing Hub Cards */
+    .hub-card { text-align: center; align-items: center; padding: 28px 24px 22px; cursor: pointer; }
+    .hub-pill { position: absolute; top: 14px; right: 14px; z-index: 2; font-size: 11px; font-weight: 600; padding: 3px 10px; border-radius: 999px; border: 1px solid transparent; }
+    .hub-title { position: relative; z-index: 2; font-size: 16.5px; font-weight: 800; margin-top: 14px; letter-spacing: -0.02em; color: var(--text); }
+    .hub-desc { position: relative; z-index: 2; font-size: 13px; color: var(--muted); margin-top: 8px; line-height: 1.62; max-width: 300px; flex: 1; }
+    .hub-cta { position: relative; z-index: 2; margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border); width: 100%; display: inline-flex; align-items: center; justify-content: center; gap: 8px; font-size: 12.5px; font-weight: 700; color: var(--text); }
+    .hub-arrow { width: 22px; height: 22px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; transition: transform 0.2s; }
+    .hub-card:hover .hub-arrow { transform: translateX(3px); }
+
+    /* Center-Aligned KPI Cards */
+    .card.is-kpi { text-align: center; align-items: center; padding: 24px 20px 18px; }
+    .card.is-kpi .card-head { flex-direction: column; align-items: center; text-align: center; width: 100%; margin-bottom: 8px; }
+    .card.is-kpi .card-head-left { flex-direction: column; align-items: center; gap: 8px; }
+    .chart-box { position: relative; z-index: 2; width: 100%; flex: 1; min-height: 290px; }
+    .kpi-wrap { position: relative; z-index: 2; display: flex; flex-direction: column; align-items: center; justify-content: center; flex: 1; padding: 8px 0 4px; width: 100%; }
+    .kpi-value { font-size: 38px; font-weight: 800; letter-spacing: -0.03em; font-variant-numeric: tabular-nums; line-height: 1.05; color: var(--text); }
+    .kpi-label { margin-top: 8px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }
+    .kpi-dot { width: 6px; height: 6px; border-radius: 999px; }
+    .kpi-delta { font-size: 12px; font-weight: 600; margin-top: 8px; display: inline-flex; align-items: center; gap: 4px; padding: 2px 10px; border-radius: 999px; width: fit-content; }
+    .kpi-delta.pos { background: rgba(16,185,129,0.14); color: #059669; }
+    .kpi-delta.neg { background: rgba(244,63,94,0.14); color: #e11d48; }
+    .drill-pill { position: relative; z-index: 2; margin-top: 12px; padding: 5px 12px; border-radius: 999px; font-size: 11.5px; font-weight: 600; border: 1px solid transparent; display: inline-flex; align-items: center; gap: 6px; cursor: pointer; transition: all 0.2s; }
+    .drill-pill:hover { transform: translateY(-1px); filter: brightness(0.96); }
+    .insight-note {
+      position: relative; z-index: 2; margin-top: 14px; padding: 10px 12px; border-radius: 12px;
+      background: var(--surface2); border: 1px solid var(--border); font-size: 12px; line-height: 1.6;
+      color: var(--muted); display: flex; align-items: flex-start; gap: 8px; width: 100%;
+    }
+    .card.is-kpi .insight-note { justify-content: center; text-align: center; }
+
+    .tbl-wrap { position: relative; z-index: 2; overflow: auto; max-height: 360px; border: 1px solid var(--border); border-radius: 10px; }
     table { width: 100%; border-collapse: collapse; font-size: 12px; }
-    th, td { padding: 8px 10px; text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; }
+    th, td { padding: 9px 11px; text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; }
     th { background: var(--surface2); font-weight: 700; cursor: pointer; position: sticky; top: 0; }
     .data-bar-cell { position: relative; }
     .data-bar-bg { position: absolute; left: 0; top: 4px; bottom: 4px; background: rgba(37,99,235,0.22); border-radius: 4px; pointer-events: none; }
@@ -461,9 +573,9 @@ export async function generateOfflineInteractiveHtml(
 
     <main class="container">
       <div id="tabs" class="tabs"></div>
-      <section id="exec-box" class="exec-box" style="display:none;"></section>
       <section id="slicer-bar" class="slicer-bar"></section>
       <section id="grid" class="grid"></section>
+      <section id="exec-box" class="exec-box" style="display:none;margin-top:20px;"></section>
     </main>
 
     <footer class="footer" id="footer-text"></footer>
@@ -506,7 +618,7 @@ export async function generateOfflineInteractiveHtml(
       if (v === null || v === undefined || isNaN(Number(v))) return String(v ?? '');
       const n = Number(v);
       const s = sym || '$';
-      if (fmt === 'percent') return n.toFixed(1) + '%';
+      if (fmt === 'percent') return n.toLocaleString(undefined, { maximumFractionDigits: 2 }) + '%';
       if (fmt === 'integer') return Math.round(n).toLocaleString();
       if (fmt === 'currency') {
         if (Math.abs(n) >= 1e6) return s + (n / 1e6).toFixed(2) + 'M';
@@ -518,6 +630,72 @@ export async function generateOfflineInteractiveHtml(
         if (Math.abs(n) >= 1e3) return (n / 1e3).toFixed(1) + 'K';
       }
       return n.toLocaleString(undefined, { maximumFractionDigits: 2 });
+    }
+
+    const OFFLINE_THEMES = [
+      { color: '#4f46e5', soft: 'rgba(79,70,229,0.10)', border: 'rgba(99,102,241,0.28)', glow: 'rgba(99,102,241,0.18)', shadow: 'rgba(79,70,229,0.32)' },
+      { color: '#059669', soft: 'rgba(5,150,105,0.10)', border: 'rgba(16,185,129,0.28)', glow: 'rgba(16,185,129,0.18)', shadow: 'rgba(5,150,105,0.32)' },
+      { color: '#0284c7', soft: 'rgba(2,132,199,0.10)', border: 'rgba(14,165,233,0.28)', glow: 'rgba(14,165,233,0.18)', shadow: 'rgba(2,132,199,0.32)' },
+      { color: '#7c3aed', soft: 'rgba(124,58,237,0.10)', border: 'rgba(139,92,246,0.28)', glow: 'rgba(139,92,246,0.18)', shadow: 'rgba(124,58,237,0.32)' },
+      { color: '#d97706', soft: 'rgba(245,158,11,0.12)', border: 'rgba(245,158,11,0.30)', glow: 'rgba(245,158,11,0.18)', shadow: 'rgba(245,158,11,0.32)' },
+      { color: '#e11d48', soft: 'rgba(225,29,72,0.10)', border: 'rgba(244,63,94,0.28)', glow: 'rgba(244,63,94,0.18)', shadow: 'rgba(225,29,72,0.32)' }
+    ];
+
+    function escHtml(s) {
+      return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+
+    function splitSentences(text) {
+      const cleaned = String(text || '').trim();
+      if (!cleaned) return [];
+      return cleaned.split(/(?<![A-Z])(?<=[.!?])\\s+(?=[A-Z0-9$€£₹])/).map(s => s.trim()).filter(Boolean);
+    }
+
+    function highlightMetricsHtml(text) {
+      const safe = escHtml(text);
+      return safe.replace(/(\\(?[+-]?(?:[$€£₹]\\s?)?\\d[\\d,]*(?:\\.\\d+)?%?(?:\\s?(?:million|billion|thousand|seats|votes|units|orders|customers|users|days|months|years|share))?\\)?)/gi, '<span class="metric-chip">$1</span>');
+    }
+
+    function pickIconKey(title, chartType, pageKind) {
+      const t = String(title || '').toLowerCase();
+      if (pageKind === 'landing') return 'compass';
+      if (pageKind === 'details' || chartType === 'table' || chartType === 'pivot' || /detail|grid|table|record|list/.test(t)) return 'table';
+      if (chartType === 'map' || /demographic|map|geo|region|country/.test(t)) return 'globe';
+      if (/landscape|state|location/.test(t)) return 'mappin';
+      if (chartType === 'pie' || chartType === 'donut' || /overview|summary|executive|breakdown|distribution/.test(t)) return 'pie';
+      if (chartType === 'line' || chartType === 'area' || /trend|growth|forecast|over time|monthly|yearly/.test(t)) return 'trend';
+      if (/%|share|pct|percent|rate|ratio|margin/.test(t)) return 'percent';
+      if (/revenue|sales|profit|cost|price|budget|income|spend|amount|\\$/.test(t)) return 'dollar';
+      if (/candidate|user|customer|employee|people|member|voter|audience/.test(t)) return 'users';
+      if (/seat|won|win|winner|leader|podium|top|award|champion/.test(t)) return 'award';
+      if (/target|goal|constituency|focus|score|gauge|profile/.test(t)) return 'target';
+      if (chartType === 'kpi' || chartType === 'multi_kpi') return 'activity';
+      return 'bar';
+    }
+
+    function iconSvg(key, size, color, shadow) {
+      const paths = {
+        compass: '<circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/>',
+        pie: '<path d="M21.21 15.89A10 10 0 1 1 8 2.83"/><path d="M22 12A10 10 0 0 0 12 2v10z"/>',
+        globe: '<circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>',
+        mappin: '<path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/>',
+        target: '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>',
+        table: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M3 15h18"/><path d="M9 3v18"/>',
+        percent: '<line x1="19" x2="5" y1="5" y2="19"/><circle cx="6.5" cy="6.5" r="2.5"/><circle cx="17.5" cy="17.5" r="2.5"/>',
+        dollar: '<line x1="12" x2="12" y1="2" y2="22"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/>',
+        users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+        award: '<circle cx="12" cy="8" r="6"/><path d="M15.477 12.89 17 22l-5-3-5 3 1.523-9.11"/>',
+        trend: '<polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/>',
+        activity: '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>',
+        bar: '<line x1="12" x2="12" y1="20" y2="10"/><line x1="18" x2="18" y1="20" y2="4"/><line x1="6" x2="6" y1="20" y2="16"/>',
+        sparkles: '<path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/>',
+        check: '<circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/>',
+        home: '<path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/>',
+        shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/>',
+        bulb: '<path d="M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5"/><path d="M9 18h6"/><path d="M10 22h4"/>'
+      };
+      const filter = shadow ? 'filter:drop-shadow(0 5px 12px ' + shadow + ');' : '';
+      return '<svg class="card-icon" width="' + size + '" height="' + size + '" viewBox="0 0 24 24" fill="none" stroke="' + color + '" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" style="flex-shrink:0;' + filter + '">' + (paths[key] || paths.bar) + '</svg>';
     }
 
     function matchColKey(row, targetCol) {
@@ -908,7 +1086,7 @@ export async function generateOfflineInteractiveHtml(
       CHARTS = [];
       const page = BUNDLE.dashboard.pages[ACTIVE_PAGE] || BUNDLE.dashboard.pages[0];
 
-      // Tabs + Bookmarks
+      // Segmented Executive Page Tabs + Bookmarks
       const tabsEl = document.getElementById('tabs');
       tabsEl.innerHTML = '';
       const landingIdx = BUNDLE.dashboard.pages.findIndex(p => p.kind === 'landing');
@@ -921,16 +1099,19 @@ export async function generateOfflineInteractiveHtml(
           })
         );
       }
+      const strip = document.createElement('div');
+      strip.className = 'tab-strip';
       BUNDLE.dashboard.pages.forEach((p, idx) => {
         const b = document.createElement('button');
         b.className = 'tab' + (idx === ACTIVE_PAGE ? ' active' : '');
         b.textContent = p.name;
         b.onclick = () => { ACTIVE_PAGE = idx; renderAll(); };
-        tabsEl.appendChild(b);
+        strip.appendChild(b);
       });
+      tabsEl.appendChild(strip);
       if ((BUNDLE.dashboard.bookmarks || []).length > 0) {
         const bmWrap = document.createElement('div');
-        bmWrap.style.cssText = 'margin-left:auto;display:flex;gap:6px;flex-wrap:wrap;align-items:center;';
+        bmWrap.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;align-items:center;';
         (BUNDLE.dashboard.bookmarks || []).forEach((bm) => {
           const b = document.createElement('button');
           b.className = 'pill';
@@ -947,7 +1128,7 @@ export async function generateOfflineInteractiveHtml(
         tabsEl.appendChild(bmWrap);
       }
 
-      // Power BI Executive Page Banner + Home Button
+      // Light Luminous Animated Executive Page Hero Banner + Home Button
       let bannerEl = document.getElementById('page-banner');
       if (!bannerEl) {
         bannerEl = document.createElement('div');
@@ -955,12 +1136,25 @@ export async function generateOfflineInteractiveHtml(
         tabsEl.parentNode.insertBefore(bannerEl, tabsEl.nextSibling);
       }
       if (BUNDLE.dashboard.pages.length > 1) {
-        bannerEl.style.cssText = 'background:linear-gradient(90deg,#0B1F6B,#1E3A8A);color:#fff;border-radius:16px;padding:16px 20px;margin-bottom:16px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;';
-        bannerEl.innerHTML = '<div><div style="font-size:18px;font-weight:800;text-transform:uppercase;">' + BUNDLE.dashboard.name + '</div><div style="font-size:14px;font-weight:800;color:#FDE68A;text-transform:uppercase;">' + page.name + '</div>' + (page.description ? '<div style="font-size:11.5px;color:#DBEAFE;margin-top:3px;">' + page.description + '</div>' : '') + '</div>';
+        const heroTheme = OFFLINE_THEMES[ACTIVE_PAGE % OFFLINE_THEMES.length];
+        const heroIconKey = pickIconKey(page.name, undefined, page.kind);
+        bannerEl.className = 'hero-banner wt-fade-up wt-sheen';
+        bannerEl.style.display = 'flex';
+        bannerEl.innerHTML =
+          '<div class="card-glow" style="left:-40px;top:-40px;background:' + heroTheme.glow + ';"></div>' +
+          '<div class="card-glow" style="right:-50px;bottom:-50px;background:rgba(14,165,233,0.12);"></div>' +
+          '<div class="hero-left">' +
+            '<div class="wt-icon-float" style="margin-top:4px;">' + iconSvg(heroIconKey, 40, heroTheme.color, heroTheme.shadow) + '</div>' +
+            '<div style="min-width:0;">' +
+              '<div class="hero-pill" style="background:' + heroTheme.soft + ';color:' + heroTheme.color + ';border-color:' + heroTheme.border + ';"><span class="hero-dot"></span><span>' + escHtml(page.name) + '</span></div>' +
+              '<div class="hero-title font-display">' + escHtml(BUNDLE.dashboard.name) + '</div>' +
+              (page.description ? '<div class="hero-desc">' + escHtml(page.description) + '</div>' : '') +
+            '</div>' +
+          '</div>';
         if (landingIdx >= 0 && ACTIVE_PAGE !== landingIdx) {
           const homeBtn = document.createElement('button');
-          homeBtn.textContent = '⌂ Home';
-          homeBtn.style.cssText = 'background:#F59E0B;color:#fff;border:none;border-radius:999px;padding:8px 16px;font-weight:800;font-size:12px;cursor:pointer;';
+          homeBtn.className = 'hero-home-btn';
+          homeBtn.innerHTML = iconSvg('home', 15, 'currentColor') + '<span>Home</span>';
           homeBtn.onclick = () => { ACTIVE_PAGE = landingIdx; renderAll(); };
           bannerEl.appendChild(homeBtn);
         }
@@ -968,7 +1162,7 @@ export async function generateOfflineInteractiveHtml(
         bannerEl.style.display = 'none';
       }
 
-      // Show Executive Summary on first / landing page
+      // Show Executive Intelligence Brief on first / landing page
       const execBox = document.getElementById('exec-box');
       if (execBox) execBox.style.display = (BUNDLE.dashboard.executiveSummary && (ACTIVE_PAGE === 0 || page.kind === 'landing')) ? 'block' : 'none';
 
@@ -1040,20 +1234,26 @@ export async function generateOfflineInteractiveHtml(
       // Hide empty slicer bar when no slicers/controls exist
       slicerEl.style.display = slicerEl.children.length > 0 ? 'flex' : 'none';
 
-      // Cards Grid (including Landing Page Hub!)
+      // Cards Grid (including Center-Aligned Animated Landing Page Hub!)
       const gridEl = document.getElementById('grid');
       gridEl.innerHTML = '';
       if (page.kind === 'landing') {
-        const accents = ['#2563EB', '#16A34A', '#F97316', '#0EA5E9', '#7C3AED', '#E11D48'];
         BUNDLE.dashboard.pages.forEach((p, idx) => {
           if (p.kind === 'landing') return;
+          const theme = OFFLINE_THEMES[(idx > 0 ? idx - 1 : idx) % OFFLINE_THEMES.length];
+          const iconKey = pickIconKey(p.name, undefined, p.kind);
           const hub = document.createElement('div');
-          hub.className = 'card';
+          hub.className = 'card hub-card wt-fade-up wt-sheen';
           hub.style.gridColumn = 'span 4';
-          hub.style.borderTop = '4px solid ' + accents[idx % accents.length];
-          hub.style.cursor = 'pointer';
+          hub.style.animationDelay = (idx * 65) + 'ms';
           hub.onclick = () => { ACTIVE_PAGE = idx; renderAll(); };
-          hub.innerHTML = '<div class="card-title" style="font-size:16px;margin-bottom:6px;">' + p.name + '</div><div class="card-sub" style="flex:1;">' + (p.description || (p.cards.length + ' interactive visuals')) + '</div><div style="margin-top:12px;font-size:12px;font-weight:700;color:' + accents[idx % accents.length] + ';">Open Dashboard →</div>';
+          hub.innerHTML =
+            '<div class="card-glow" style="top:-40px;left:50%;transform:translateX(-50%);background:' + theme.glow + ';"></div>' +
+            '<span class="hub-pill" style="background:' + theme.soft + ';color:' + theme.color + ';border-color:' + theme.border + ';">' + p.cards.length + ' ' + (p.cards.length === 1 ? 'visual' : 'visuals') + '</span>' +
+            '<div class="wt-icon-float" style="margin-top:8px;animation-delay:' + (idx * 0.45) + 's;">' + iconSvg(iconKey, 44, theme.color, theme.shadow) + '</div>' +
+            '<div class="hub-title font-display">' + escHtml(p.name) + '</div>' +
+            '<div class="hub-desc">' + escHtml(p.description || ('Explore ' + p.cards.length + ' interactive visuals and drill-through metrics.')) + '</div>' +
+            '<div class="hub-cta"><span>Explore View</span><span class="hub-arrow" style="background:' + theme.soft + ';color:' + theme.color + ';">→</span></div>';
           gridEl.appendChild(hub);
         });
         return;
@@ -1062,11 +1262,16 @@ export async function generateOfflineInteractiveHtml(
       const LOCAL_FILTERS = window.__WTBI_LOCAL_FILTERS__ || (window.__WTBI_LOCAL_FILTERS__ = {});
       const CARD_TYPE_OVERRIDES = window.__WTBI_CARD_TYPES__ || (window.__WTBI_CARD_TYPES__ = {});
 
+      let cardCounter = 0;
       for (const card of page.cards) {
         const payload = BUNDLE.cardData[card.id];
         if (!payload) continue;
+        const cIdx = cardCounter++;
+        const theme = OFFLINE_THEMES[cIdx % OFFLINE_THEMES.length];
         const baseRows = computeRowsForCard(payload);
         const cfg = Object.assign({}, payload.chartConfig, CARD_TYPE_OVERRIDES[card.id] ? { chartType: CARD_TYPE_OVERRIDES[card.id] } : {});
+        const isKpi = cfg.chartType === 'kpi' || cfg.chartType === 'gauge';
+        const iconKey = pickIconKey(payload.title, cfg.chartType);
 
         // Per-visual dynamic filter bar (up to 6 filterable dimensions — works universally on ANY dataset!)
         const cardLocal = LOCAL_FILTERS[card.id] || {};
@@ -1084,18 +1289,35 @@ export async function generateOfflineInteractiveHtml(
         );
 
         const el = document.createElement('div');
-        el.className = 'card';
+        el.className = 'card wt-fade-up' + (isKpi ? ' is-kpi wt-sheen' : '');
         el.style.gridColumn = 'span ' + Math.min(12, Math.max(3, card.w || 6));
+        el.style.animationDelay = Math.min(cIdx * 45, 360) + 'ms';
+
+        const glow = document.createElement('div');
+        glow.className = 'card-glow';
+        glow.style.cssText = isKpi
+          ? ('top:-40px;left:50%;transform:translateX(-50%);background:' + theme.glow + ';')
+          : ('top:-48px;right:-48px;background:' + theme.glow + ';');
+        el.appendChild(glow);
 
         const head = document.createElement('div');
         head.className = 'card-head';
-        head.innerHTML = '<div><div class="card-title">' + payload.title + '</div>' + (payload.subtitle ? '<div class="card-sub">' + payload.subtitle + '</div>' : '') + '</div>';
+        head.innerHTML =
+          '<div class="card-head-left">' +
+            '<div class="' + (isKpi ? 'wt-icon-float' : '') + '" style="' + (isKpi ? 'animation-delay:' + (cIdx * 0.4) + 's;' : 'margin-top:2px;') + '">' +
+              iconSvg(iconKey, isKpi ? 36 : 20, theme.color, theme.shadow) +
+            '</div>' +
+            '<div style="min-width:0;">' +
+              '<div class="card-title font-display">' + escHtml(payload.title) + '</div>' +
+              (payload.subtitle ? '<div class="card-sub">' + escHtml(payload.subtitle) + '</div>' : '') +
+            '</div>' +
+          '</div>';
         const actions = document.createElement('div');
         actions.className = 'card-actions';
         if (cfg.chartType !== 'kpi' && cfg.chartType !== 'multi_kpi') {
           const typeSel = document.createElement('select');
           typeSel.className = 'slicer-select';
-          typeSel.style.cssText = 'padding:2px 6px;font-size:11px;';
+          typeSel.style.cssText = 'padding:3px 8px;font-size:11px;';
           const typeOpts = ['bar', 'bar_horizontal', 'donut', 'pie', 'line', 'area', 'treemap', 'funnel', 'map', 'cards', 'table'];
           typeSel.innerHTML = typeOpts.map(t => '<option value="' + t + '"' + (cfg.chartType === t ? ' selected' : '') + '>' + t.replace('_', ' ') + '</option>').join('');
           typeSel.onchange = () => { CARD_TYPE_OVERRIDES[card.id] = typeSel.value; renderAll(); };
@@ -1108,7 +1330,7 @@ export async function generateOfflineInteractiveHtml(
           fBtn.onclick = () => openFocus(payload.title, cfg, rows);
           actions.appendChild(fBtn);
         }
-        head.appendChild(actions);
+        if (actions.children.length > 0) head.appendChild(actions);
         el.appendChild(head);
 
         if (filterDims.length > 0) {
@@ -1147,19 +1369,22 @@ export async function generateOfflineInteractiveHtml(
           const wrap = document.createElement('div');
           wrap.className = 'kpi-wrap';
           const delta = cfg.kpiDeltaPercent;
-          wrap.innerHTML = '<div class="kpi-value">' + fmtNum(val, cfg.numberFormat, cfg.currencySymbol) + '</div>' +
-            (delta !== undefined ? '<div class="kpi-delta ' + (delta >= 0 ? 'pos' : 'neg') + '">' + (delta >= 0 ? '▲ +' : '▼ ') + delta + '% ' + (cfg.kpiComparisonText || '') + '</div>' : '');
+          const niceLabel = (yField || '').replace(/_pct$/i, ' %').replace(/_/g, ' ');
+          wrap.innerHTML =
+            '<div class="kpi-value font-display">' + fmtNum(val, cfg.numberFormat, cfg.currencySymbol) + '</div>' +
+            (niceLabel ? '<div class="kpi-label"><span class="kpi-dot" style="background:' + theme.color + ';"></span><span>' + escHtml(niceLabel) + '</span></div>' : '') +
+            (delta !== undefined ? '<div class="kpi-delta ' + (delta >= 0 ? 'pos' : 'neg') + '">' + (delta >= 0 ? '▲ +' : '▼ ') + delta + '% ' + escHtml(cfg.kpiComparisonText || '') + '</div>' : '');
           el.appendChild(wrap);
         } else if (cfg.chartType === 'multi_kpi') {
           const row = rows[0] || {};
           const pal = BUNDLE.palettes[cfg.palette] || BUNDLE.palettes.powerbi;
           const wrap = document.createElement('div');
-          wrap.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;';
+          wrap.style.cssText = 'position:relative;z-index:2;display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;';
           Object.entries(row).forEach(([k, v], i) => {
             const c = pal[i % pal.length];
             const tile = document.createElement('div');
-            tile.style.cssText = 'padding:14px;border-radius:12px;border:1px solid ' + c + '55;background:' + c + '18;';
-            tile.innerHTML = '<div style="font-size:24px;font-weight:800;">' + fmtNum(v, /pct|share|percent/i.test(k) ? 'percent' : cfg.numberFormat, cfg.currencySymbol) + '</div><div style="font-size:11px;font-weight:700;text-transform:uppercase;opacity:0.75;margin-top:4px;">' + k.replace(/_/g, ' ') + '</div>';
+            tile.style.cssText = 'padding:16px 14px;border-radius:14px;border:1px solid ' + c + '40;background:' + c + '0F;text-align:center;';
+            tile.innerHTML = '<div class="font-display" style="font-size:26px;font-weight:800;font-variant-numeric:tabular-nums;">' + fmtNum(v, /pct|share|percent/i.test(k) ? 'percent' : cfg.numberFormat, cfg.currencySymbol) + '</div><div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.06em;opacity:0.75;margin-top:6px;display:inline-flex;align-items:center;gap:6px;"><span style="width:6px;height:6px;border-radius:999px;background:' + c + ';"></span>' + escHtml(k.replace(/_/g, ' ')) + '</div>';
             wrap.appendChild(tile);
           });
           el.appendChild(wrap);
@@ -1264,9 +1489,9 @@ export async function generateOfflineInteractiveHtml(
 
         if (card.drillFilter && detailsIdx >= 0 && ACTIVE_PAGE !== detailsIdx) {
           const dBtn = document.createElement('button');
-          dBtn.className = 'icon-btn';
-          dBtn.style.cssText = 'margin-top:8px;align-self:flex-start;color:var(--primary);border-color:var(--primary);font-weight:700;';
-          dBtn.textContent = '↗ View Details (' + card.drillFilter.value + ')';
+          dBtn.className = 'drill-pill';
+          dBtn.style.cssText = 'background:' + theme.soft + ';color:' + theme.color + ';border-color:' + theme.border + ';' + (isKpi ? 'align-self:center;' : 'align-self:flex-start;');
+          dBtn.innerHTML = iconSvg('table', 13, theme.color) + '<span>View details (' + escHtml(card.drillFilter.value) + ')</span><span>→</span>';
           dBtn.onclick = () => {
             ACTIVE_FILTERS = Object.assign({}, ACTIVE_FILTERS, { [card.drillFilter.column]: card.drillFilter.value });
             ACTIVE_PAGE = detailsIdx;
@@ -1278,7 +1503,7 @@ export async function generateOfflineInteractiveHtml(
         if (payload.aiInsight) {
           const note = document.createElement('div');
           note.className = 'insight-note';
-          note.textContent = 'Insight: ' + payload.aiInsight;
+          note.innerHTML = iconSvg('sparkles', 14, theme.color) + '<span>' + highlightMetricsHtml(payload.aiInsight) + '</span>';
           el.appendChild(note);
         }
         // Attach card to live DOM BEFORE echarts.init() so container has real width & height!
@@ -1336,8 +1561,38 @@ export async function generateOfflineInteractiveHtml(
       if (bundle.dashboard.executiveSummary) {
         const box = document.getElementById('exec-box');
         box.style.display = 'block';
-        box.innerHTML = '<h3>Executive Summary</h3><p>' + bundle.dashboard.executiveSummary + '</p>' +
-          ((bundle.dashboard.recommendations || []).length ? '<ul class="rec-list">' + bundle.dashboard.recommendations.map(r => '<li>• ' + r + '</li>').join('') + '</ul>' : '');
+        const sentences = splitSentences(bundle.dashboard.executiveSummary);
+        const lead = sentences[0] || bundle.dashboard.executiveSummary;
+        const details = sentences.slice(1);
+        const recIcons = ['trend', 'compass', 'shield'];
+        const recsHtml = (bundle.dashboard.recommendations || []).length
+          ? '<div class="rec-section">' +
+              '<div class="rec-heading font-display">' + iconSvg('bulb', 16, '#d97706') + '<span>Recommended Actions</span></div>' +
+              '<div class="rec-list">' +
+                bundle.dashboard.recommendations.map((r, i) => {
+                  const t = OFFLINE_THEMES[i % 3];
+                  return '<div class="rec-card">' +
+                    '<div class="rec-top">' +
+                      '<span class="rec-pill" style="background:' + t.soft + ';color:' + t.color + ';border-color:' + t.border + ';">Priority 0' + (i + 1) + '</span>' +
+                      iconSvg(recIcons[i % 3], 18, t.color) +
+                    '</div>' +
+                    '<div class="rec-body">' + highlightMetricsHtml(r) + '</div>' +
+                  '</div>';
+                }).join('') +
+              '</div>' +
+            '</div>'
+          : '';
+        box.innerHTML =
+          '<div class="exec-head">' +
+            '<div>' +
+              '<div class="exec-eyebrow">' + iconSvg('sparkles', 14, '#4f46e5') + '<span>Executive Intelligence Brief</span></div>' +
+              '<div class="exec-title font-display">Key Findings &amp; Strategic Takeaways</div>' +
+            '</div>' +
+            (bundle.dashboard.clientSubtitle ? '<span class="pill" style="cursor:default;font-size:11px;">' + escHtml(bundle.dashboard.clientSubtitle) + '</span>' : '') +
+          '</div>' +
+          '<div class="exec-lead">' + highlightMetricsHtml(lead) + '</div>' +
+          (details.length ? '<div class="exec-findings">' + details.map(s => '<div class="exec-finding">' + iconSvg('check', 16, '#059669') + '<span>' + highlightMetricsHtml(s) + '</span></div>').join('') + '</div>' : '') +
+          recsHtml;
       }
 
       document.getElementById('theme-btn').onclick = () => {
