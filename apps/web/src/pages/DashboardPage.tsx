@@ -742,75 +742,63 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
                 const themes = [
                   {
-                    iconBg: 'from-indigo-500 to-blue-600',
-                    iconShadow: 'shadow-indigo-500/30',
-                    iconRing: 'ring-indigo-100 dark:ring-indigo-500/20',
+                    iconColor: 'text-indigo-600 dark:text-indigo-400',
+                    iconDrop: 'drop-shadow-[0_6px_14px_rgba(79,70,229,0.28)] group-hover:drop-shadow-[0_10px_20px_rgba(79,70,229,0.45)]',
                     glow: 'bg-indigo-400/15',
                     pill: 'bg-indigo-50 text-indigo-700 border-indigo-100/80 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-500/25',
                     hoverBorder: 'hover:border-indigo-300/90 dark:hover:border-indigo-500/50',
                     hoverShadow: 'hover:shadow-indigo-500/10',
                     accentText: 'group-hover:text-indigo-600 dark:group-hover:text-indigo-400',
-                    ctaText: 'text-indigo-600 dark:text-indigo-400',
                     ctaPill: 'bg-indigo-50 group-hover:bg-indigo-600 text-indigo-600 group-hover:text-white dark:bg-indigo-500/15 dark:text-indigo-300'
                   },
                   {
-                    iconBg: 'from-emerald-500 to-teal-600',
-                    iconShadow: 'shadow-emerald-500/30',
-                    iconRing: 'ring-emerald-100 dark:ring-emerald-500/20',
+                    iconColor: 'text-emerald-600 dark:text-emerald-400',
+                    iconDrop: 'drop-shadow-[0_6px_14px_rgba(5,150,105,0.28)] group-hover:drop-shadow-[0_10px_20px_rgba(5,150,105,0.45)]',
                     glow: 'bg-emerald-400/15',
                     pill: 'bg-emerald-50 text-emerald-700 border-emerald-100/80 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/25',
                     hoverBorder: 'hover:border-emerald-300/90 dark:hover:border-emerald-500/50',
                     hoverShadow: 'hover:shadow-emerald-500/10',
                     accentText: 'group-hover:text-emerald-600 dark:group-hover:text-emerald-400',
-                    ctaText: 'text-emerald-600 dark:text-emerald-400',
                     ctaPill: 'bg-emerald-50 group-hover:bg-emerald-600 text-emerald-600 group-hover:text-white dark:bg-emerald-500/15 dark:text-emerald-300'
                   },
                   {
-                    iconBg: 'from-sky-500 to-cyan-600',
-                    iconShadow: 'shadow-sky-500/30',
-                    iconRing: 'ring-sky-100 dark:ring-sky-500/20',
+                    iconColor: 'text-sky-600 dark:text-sky-400',
+                    iconDrop: 'drop-shadow-[0_6px_14px_rgba(2,132,199,0.28)] group-hover:drop-shadow-[0_10px_20px_rgba(2,132,199,0.45)]',
                     glow: 'bg-sky-400/15',
                     pill: 'bg-sky-50 text-sky-700 border-sky-100/80 dark:bg-sky-500/15 dark:text-sky-300 dark:border-sky-500/25',
                     hoverBorder: 'hover:border-sky-300/90 dark:hover:border-sky-500/50',
                     hoverShadow: 'hover:shadow-sky-500/10',
                     accentText: 'group-hover:text-sky-600 dark:group-hover:text-sky-400',
-                    ctaText: 'text-sky-600 dark:text-sky-400',
                     ctaPill: 'bg-sky-50 group-hover:bg-sky-600 text-sky-600 group-hover:text-white dark:bg-sky-500/15 dark:text-sky-300'
                   },
                   {
-                    iconBg: 'from-violet-500 to-purple-600',
-                    iconShadow: 'shadow-violet-500/30',
-                    iconRing: 'ring-violet-100 dark:ring-violet-500/20',
+                    iconColor: 'text-violet-600 dark:text-violet-400',
+                    iconDrop: 'drop-shadow-[0_6px_14px_rgba(124,58,237,0.28)] group-hover:drop-shadow-[0_10px_20px_rgba(124,58,237,0.45)]',
                     glow: 'bg-violet-400/15',
                     pill: 'bg-violet-50 text-violet-700 border-violet-100/80 dark:bg-violet-500/15 dark:text-violet-300 dark:border-violet-500/25',
                     hoverBorder: 'hover:border-violet-300/90 dark:hover:border-violet-500/50',
                     hoverShadow: 'hover:shadow-violet-500/10',
                     accentText: 'group-hover:text-violet-600 dark:group-hover:text-violet-400',
-                    ctaText: 'text-violet-600 dark:text-violet-400',
                     ctaPill: 'bg-violet-50 group-hover:bg-violet-600 text-violet-600 group-hover:text-white dark:bg-violet-500/15 dark:text-violet-300'
                   },
                   {
-                    iconBg: 'from-amber-500 to-orange-500',
-                    iconShadow: 'shadow-amber-500/30',
-                    iconRing: 'ring-amber-100 dark:ring-amber-500/20',
+                    iconColor: 'text-amber-500 dark:text-amber-400',
+                    iconDrop: 'drop-shadow-[0_6px_14px_rgba(245,158,11,0.3)] group-hover:drop-shadow-[0_10px_20px_rgba(245,158,11,0.48)]',
                     glow: 'bg-amber-400/15',
                     pill: 'bg-amber-50 text-amber-700 border-amber-100/80 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/25',
                     hoverBorder: 'hover:border-amber-300/90 dark:hover:border-amber-500/50',
                     hoverShadow: 'hover:shadow-amber-500/10',
                     accentText: 'group-hover:text-amber-600 dark:group-hover:text-amber-400',
-                    ctaText: 'text-amber-600 dark:text-amber-400',
                     ctaPill: 'bg-amber-50 group-hover:bg-amber-500 text-amber-600 group-hover:text-white dark:bg-amber-500/15 dark:text-amber-300'
                   },
                   {
-                    iconBg: 'from-rose-500 to-pink-600',
-                    iconShadow: 'shadow-rose-500/30',
-                    iconRing: 'ring-rose-100 dark:ring-rose-500/20',
+                    iconColor: 'text-rose-600 dark:text-rose-400',
+                    iconDrop: 'drop-shadow-[0_6px_14px_rgba(225,29,72,0.28)] group-hover:drop-shadow-[0_10px_20px_rgba(225,29,72,0.45)]',
                     glow: 'bg-rose-400/15',
                     pill: 'bg-rose-50 text-rose-700 border-rose-100/80 dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-500/25',
                     hoverBorder: 'hover:border-rose-300/90 dark:hover:border-rose-500/50',
                     hoverShadow: 'hover:shadow-rose-500/10',
                     accentText: 'group-hover:text-rose-600 dark:group-hover:text-rose-400',
-                    ctaText: 'text-rose-600 dark:text-rose-400',
                     ctaPill: 'bg-rose-50 group-hover:bg-rose-600 text-rose-600 group-hover:text-white dark:bg-rose-500/15 dark:text-rose-300'
                   }
                 ];
@@ -833,16 +821,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                       {p.cards.length} {p.cards.length === 1 ? 'visual' : 'visuals'}
                     </span>
 
-                    {/* Catchy gradient icon badge with gentle continuous float + spring hover */}
+                    {/* Standalone colored icon with smooth float + spring hover */}
                     <div
                       style={{ animationDelay: `${idx * 0.45}s` }}
-                      className="wt-icon-float relative z-10 mb-5 mt-2"
+                      className="wt-icon-float relative z-10 mb-4 mt-2 flex items-center justify-center"
                     >
-                      <div
-                        className={`w-14 h-14 rounded-2xl bg-gradient-to-br ${theme.iconBg} ring-4 ${theme.iconRing} shadow-lg ${theme.iconShadow} group-hover:scale-110 group-hover:-rotate-6 flex items-center justify-center text-white transition-all duration-300 ease-out`}
-                      >
-                        <PageIcon className="w-6 h-6 stroke-[2.1] transition-transform duration-300 group-hover:scale-110" />
-                      </div>
+                      <PageIcon
+                        className={`w-11 h-11 stroke-[1.75] ${theme.iconColor} ${theme.iconDrop} transition-all duration-300 ease-out group-hover:scale-115 group-hover:-rotate-6`}
+                      />
                     </div>
 
                     {/* Crisp Display Title */}
