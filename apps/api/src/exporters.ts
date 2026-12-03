@@ -586,7 +586,12 @@ export async function generateOfflineInteractiveHtml(
       const isNum = (k) => typeof sample[k] === 'number' && !/(^id$|_id$|^sn$|^sno$)/i.test(k);
       const numCols = keys.filter(isNum);
       const textCols = keys.filter(k => !isNum(k) && !/(^id$|_id$|^sn$|^sno$)/i.test(k));
-      const xField = (cfg.xField && keys.includes(cfg.xField)) ? cfg.xField : (textCols[0] || keys[0] || '');
+      let xField = (cfg.xField && keys.includes(cfg.xField)) ? cfg.xField : (textCols[0] || keys[0] || '');
+      // If filtering collapsed xField to a single repeated value (e.g. state='S01' on every row), automatically promote the next varying dimension (e.g. constituency)!
+      if (rows.length > 1 && xField && new Set(rows.map(r => String(r[xField] ?? ''))).size <= 1) {
+        const betterX = textCols.find(tc => tc !== xField && new Set(rows.map(r => String(r[tc] ?? ''))).size > 1);
+        if (betterX) xField = betterX;
+      }
       const validY = (cfg.yFields || []).filter(y => keys.includes(y));
       const yFields = validY.length > 0 ? validY : (numCols.length > 0 ? numCols.slice(0, 2) : [keys[keys.length - 1]].filter(Boolean));
       return { xField, yFields, yField: yFields[0] || '', numCols, textCols, keys };
@@ -805,14 +810,20 @@ export async function generateOfflineInteractiveHtml(
         type: 'category', data: labels,
         axisLabel: isHorizontal
           ? { color: txt, interval: 0, width: 220, overflow: 'break', fontSize: 11 }
-          : { color: txt, interval: labels.length <= 20 ? 0 : 'auto', rotate: labels.length > 6 ? 32 : 0, fontSize: 10.5 }
+          : { color: txt, interval: labels.length <= 22 ? 0 : 'auto', rotate: labels.length > 6 ? 32 : 0, fontSize: 10.5 }
       };
       const valAxis = { type: 'value', axisLabel: { color: txt }, splitLine: { lineStyle: { color: gridLine } } };
+      const needZoom = labels.length > 18;
       return {
         color: palette,
         tooltip: { trigger: 'axis' },
         legend: { top: 0, textStyle: { color: txt } },
-        grid: { containLabel: true, left: 16, right: cfg.secondaryYField ? 48 : 24, top: 36, bottom: 24 },
+        grid: { containLabel: true, left: 16, right: isHorizontal && needZoom ? 44 : (cfg.secondaryYField ? 48 : 24), top: 36, bottom: !isHorizontal && needZoom ? 46 : 24 },
+        dataZoom: needZoom
+          ? (isHorizontal
+              ? [{ type: 'inside', yAxisIndex: 0, startValue: 0, endValue: 15 }, { type: 'slider', yAxisIndex: 0, width: 14, right: 6, startValue: 0, endValue: 15 }]
+              : [{ type: 'inside', xAxisIndex: 0, startValue: 0, endValue: 17 }, { type: 'slider', xAxisIndex: 0, height: 16, bottom: 6, startValue: 0, endValue: 17 }])
+          : undefined,
         xAxis: isHorizontal ? valAxis : catAxis,
         yAxis: isHorizontal
           ? catAxis
@@ -832,7 +843,15 @@ export async function generateOfflineInteractiveHtml(
       const tabsEl = document.getElementById('tabs');
       tabsEl.innerHTML = '';
       const landingIdx = BUNDLE.dashboard.pages.findIndex(p => p.kind === 'landing');
-      const detailsIdx = BUNDLE.dashboard.pages.findIndex(p => p.kind === 'details');
+      let detailsIdx = BUNDLE.dashboard.pages.findIndex(p => p.kind === 'details');
+      if (detailsIdx < 0) {
+        detailsIdx = BUNDLE.dashboard.pages.findIndex(p =>
+          p.cards.some(c => {
+            const cd = BUNDLE.cardData[c.id];
+            return cd && (cd.chartConfig.chartType === 'table' || cd.chartConfig.chartType === 'pivot');
+          })
+        );
+      }
       BUNDLE.dashboard.pages.forEach((p, idx) => {
         const b = document.createElement('button');
         b.className = 'tab' + (idx === ACTIVE_PAGE ? ' active' : '');
@@ -929,10 +948,22 @@ export async function generateOfflineInteractiveHtml(
         grp.querySelector('#wi-range').oninput = (e) => { WHATIF_PCT = Number(e.target.value); renderAll(); };
       }
 
+      if (CROSS_FILTER && detailsIdx >= 0 && ACTIVE_PAGE !== detailsIdx) {
+        const dtBtn = document.createElement('button');
+        dtBtn.className = 'btn btn-primary';
+        dtBtn.textContent = '↗ Drill Through to ' + BUNDLE.dashboard.pages[detailsIdx].name + ' (' + CROSS_FILTER.col.replace(/_/g, ' ') + ' = ' + CROSS_FILTER.val + ')';
+        dtBtn.onclick = () => {
+          ACTIVE_FILTERS = Object.assign({}, ACTIVE_FILTERS, { [CROSS_FILTER.col]: CROSS_FILTER.val });
+          ACTIVE_PAGE = detailsIdx;
+          renderAll();
+        };
+        slicerEl.appendChild(dtBtn);
+      }
+
       if (CROSS_FILTER || Object.values(ACTIVE_FILTERS).some(v => v && v !== 'ALL') || WHATIF_PCT !== 0) {
         const rst = document.createElement('button');
         rst.className = 'btn';
-        rst.textContent = CROSS_FILTER ? ('Clear Cross-Filter: ' + CROSS_FILTER.col + ' = ' + CROSS_FILTER.val) : 'Reset Filters';
+        rst.textContent = CROSS_FILTER ? ('Clear Selection: ' + CROSS_FILTER.col.replace(/_/g, ' ') + ' = ' + CROSS_FILTER.val) : 'Reset Filters';
         rst.onclick = () => { ACTIVE_FILTERS = {}; CROSS_FILTER = null; WHATIF_PCT = 0; renderAll(); };
         slicerEl.appendChild(rst);
       }
@@ -968,15 +999,15 @@ export async function generateOfflineInteractiveHtml(
         const baseRows = computeRowsForCard(payload);
         const cfg = Object.assign({}, payload.chartConfig, CARD_TYPE_OVERRIDES[card.id] ? { chartType: CARD_TYPE_OVERRIDES[card.id] } : {});
 
-        // Per-visual dynamic filter bar (up to 4 filterable dimensions — works universally on ANY dataset!)
+        // Per-visual dynamic filter bar (up to 6 filterable dimensions — works universally on ANY dataset!)
         const cardLocal = LOCAL_FILTERS[card.id] || {};
         const filterDims = [];
         if (baseRows.length > 1 && cfg.chartType !== 'kpi' && cfg.chartType !== 'multi_kpi') {
           const { textCols } = inferFields(cfg, baseRows);
           for (const tc of textCols) {
             const uniq = [...new Set(baseRows.map(r => String(r[tc] ?? '')).filter(Boolean))].sort();
-            if (uniq.length >= 2 && uniq.length <= 600) filterDims.push({ col: tc, vals: uniq });
-            if (filterDims.length >= 4) break;
+            if (uniq.length >= 2 && uniq.length <= 2000) filterDims.push({ col: tc, vals: uniq });
+            if (filterDims.length >= 6) break;
           }
         }
         const rows = baseRows.filter(r =>
@@ -1190,7 +1221,7 @@ export async function generateOfflineInteractiveHtml(
             chart.setOption(buildEChartsOption(cfg, rows));
             chart.on('click', (params) => {
               const { xField } = inferFields(cfg, rows);
-              if (xField && params.name && BUNDLE.slicerOptions[xField]) {
+              if (xField && params.name && !String(params.name).startsWith('Other (')) {
                 if (CROSS_FILTER && CROSS_FILTER.col === xField && CROSS_FILTER.val === params.name) CROSS_FILTER = null;
                 else CROSS_FILTER = { col: xField, val: params.name };
                 renderAll();
