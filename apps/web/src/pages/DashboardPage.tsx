@@ -206,7 +206,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const [copied, setCopied] = useState(false);
   const [deliverMsg, setDeliverMsg] = useState('');
 
-  const [focusCard, setFocusCard] = useState<{ title: string; question: SavedQuestion; result: QueryResult } | null>(null);
+  const [focusCard, setFocusCard] = useState<{ cardId: string; title: string; question: SavedQuestion; result: QueryResult } | null>(null);
   const [addCardOpen, setAddCardOpen] = useState(false);
   const [dragCardId, setDragCardId] = useState<string | null>(null);
   const [formatCardId, setFormatCardId] = useState<string | null>(null);
@@ -1472,9 +1472,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                           >
                             {card.w}/12
                           </button>
-                          {q && res && q.chartConfig.chartType !== 'kpi' && (
+                          {q && res && (
                             <button
-                              onClick={() => setFocusCard({ title: q.name, question: q, result: res })}
+                              onClick={() => setFocusCard({ cardId: card.id, title: cardTitle, question: q, result: res })}
                               title="Expand"
                               className="p-1 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-indigo-600 hover:border-indigo-300 cursor-pointer transition-colors"
                             >
@@ -1819,29 +1819,68 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
         </div>
       )}
 
-      {/* Focus Mode Modal */}
-      {focusCard && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-6">
-          <div className="w-full max-w-5xl h-[82vh] rounded-2xl bg-white dark:bg-slate-900 border border-[#E2E8F0] dark:border-slate-700 shadow-2xl p-6 flex flex-col">
-            <div className="flex items-center justify-between mb-3">
-              <h3 className="text-base font-bold text-[#22242B] dark:text-white">{focusCard.title}</h3>
-              <button onClick={() => setFocusCard(null)} className="px-3 py-1 rounded-lg border border-[#D8E0EA] dark:border-slate-700 text-xs cursor-pointer">
-                Close
-              </button>
-            </div>
-            <div className="flex-1">
-              <VisualRenderer
-                config={focusCard.question.chartConfig}
-                rows={focusCard.result.rows}
-                columns={focusCard.result.columns}
-                darkMode={darkMode}
-                height="100%"
-                whatIfPercent={whatIfPct}
-              />
+      {/* Focus Mode Modal — Always Uses Active Switched Chart Type & Full-Scale Layout */}
+      {focusCard && (() => {
+        const liveCard = activePage?.cards.find((c) => c.id === focusCard.cardId);
+        const effectiveConfig = {
+          ...focusCard.question.chartConfig,
+          ...(liveCard?.overrideChartConfig || {})
+        };
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setFocusCard(null);
+            }}
+          >
+            <div className="wt-fade-up w-full max-w-5xl max-h-[90vh] rounded-2xl sm:rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/90 dark:border-slate-800 shadow-2xl p-4 sm:p-6 flex flex-col">
+              <div className="flex flex-wrap items-center justify-between gap-3 pb-3.5 mb-3.5 border-b border-slate-100 dark:border-slate-800">
+                <div className="min-w-0">
+                  <h3 className="font-display text-base sm:text-lg font-extrabold text-slate-900 dark:text-white truncate">
+                    {liveCard?.title || focusCard.title}
+                  </h3>
+                  {(effectiveConfig.subtitle || focusCard.question.description) && (
+                    <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                      {effectiveConfig.subtitle || focusCard.question.description}
+                    </p>
+                  )}
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {liveCard && (
+                    <select
+                      value={effectiveConfig.chartType}
+                      onChange={(e) => updateCardFormat(liveCard.id, { chartType: e.target.value as ChartType })}
+                      title="Switch visual type"
+                      className="px-2.5 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer focus:outline-none focus:border-indigo-400"
+                    >
+                      {(['bar', 'bar_horizontal', 'bar_stacked', 'line', 'area', 'combo', 'donut', 'pie', 'treemap', 'map', 'decomp_tree', 'small_multiples', 'kpi', 'multi_kpi', 'cards', 'table'] as ChartType[]).map((ct) => (
+                        <option key={ct} value={ct}>{ct.replace(/_/g, ' ')}</option>
+                      ))}
+                    </select>
+                  )}
+                  <button
+                    onClick={() => setFocusCard(null)}
+                    className="px-3.5 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 cursor-pointer transition"
+                  >
+                    <X className="w-3.5 h-3.5" /> Close
+                  </button>
+                </div>
+              </div>
+              <div className="flex-1 min-h-0 overflow-y-auto">
+                <VisualRenderer
+                  config={effectiveConfig}
+                  rows={focusCard.result.rows}
+                  columns={focusCard.result.columns}
+                  darkMode={darkMode}
+                  height={520}
+                  whatIfPercent={whatIfPct}
+                  focusValues={Object.values(selectedFilters).filter((v) => v && v !== 'ALL')}
+                />
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Add Visual Modal — Helpful Empty State (Fixes Screenshot 1!) */}
       {addCardOpen && (
