@@ -183,10 +183,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const [slicerValues, setSlicerValues] = useState<Record<string, string[]>>({});
   const [activePageIdx, setActivePageIdx] = useState(0);
 
-  // Slicer selections are per page (like Power BI); drill-through writes into the target page's filters.
+  // Slicer selections sync across pages by default (Power BI Sync Slicers), with toggle to isolate per page.
+  const [syncFiltersAcrossPages, setSyncFiltersAcrossPages] = useState(true);
+  const [showAllSlicers, setShowAllSlicers] = useState(false);
   const [filtersByPage, setFiltersByPage] = useState<Record<string, Record<string, string>>>({});
   const currentPage = dashboard?.pages[activePageIdx] || dashboard?.pages[0];
-  const pageKey = currentPage?.id || '';
+  const pageKey = syncFiltersAcrossPages ? '__global__' : (currentPage?.id || '');
   const selectedFilters = filtersByPage[pageKey] || {};
   const setSelectedFilters = (
     next: Record<string, string> | ((prev: Record<string, string>) => Record<string, string>)
@@ -1266,55 +1268,92 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   <ChevronRight className="w-3.5 h-3.5" /> Drill through: {dashboard.pages[detailsIdx].name} ({crossFilter.val})
                 </button>
               )}
-              {activePage.slicers.map((sl) => {
-                const opts = slicerValues[sl.column] || [];
-                const isMonthSlicer = sl.column.startsWith('__month__:');
-                const key = `${sl.table}.${sl.column}`;
-                const cur = selectedFilters[key] || selectedFilters[sl.column] || 'ALL';
+              {(() => {
+                const allPageSlicers = activePage.slicers || [];
+                const extraSlicers = allPageSlicers.slice(5);
+                const hasActiveExtra = extraSlicers.some((sl) => {
+                  const key = `${sl.table}.${sl.column}`;
+                  const v = selectedFilters[key] || selectedFilters[sl.column];
+                  return Boolean(v && v !== 'ALL');
+                });
+                const visibleSlicers = showAllSlicers || hasActiveExtra ? allPageSlicers : allPageSlicers.slice(0, 5);
                 return (
-                  <div key={sl.id} className="flex items-center gap-2 flex-wrap">
-                    <span className="text-[11px] font-bold uppercase text-[#696E7B]">{sl.label}:</span>
-                    {sl.type === 'pills' && opts.length <= 6 && !isMonthSlicer ? (
-                      <div className="flex items-center gap-1 flex-wrap">
-                        {['ALL', ...opts].map((o) => (
-                          <button
-                            key={o}
-                            onClick={() => setSelectedFilters((prev) => ({ ...prev, [key]: o }))}
-                            className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border cursor-pointer transition ${
-                              cur === o
-                                ? 'bg-[#509EE3] text-white border-[#509EE3]'
-                                : 'bg-[#F9FBFC] dark:bg-slate-950 border-[#D8E0EA] dark:border-slate-700 text-[#4C5773] dark:text-slate-300'
-                            }`}
-                          >
-                            {o === 'ALL' ? 'All' : o}
-                          </button>
-                        ))}
-                      </div>
-                    ) : (
-                      <select
-                        value={cur}
-                        onChange={(e) => setSelectedFilters((prev) => ({ ...prev, [key]: e.target.value }))}
-                        className="px-2.5 py-1 rounded-lg text-xs bg-[#F9FBFC] dark:bg-slate-950 border border-[#D8E0EA] dark:border-slate-700 font-medium text-[#22242B] dark:text-slate-100"
+                  <>
+                    {visibleSlicers.map((sl) => {
+                      const opts = slicerValues[sl.column] || [];
+                      const isMonthSlicer = sl.column.startsWith('__month__:');
+                      const key = `${sl.table}.${sl.column}`;
+                      const cur = selectedFilters[key] || selectedFilters[sl.column] || 'ALL';
+                      return (
+                        <div key={sl.id} className="flex items-center gap-2 flex-wrap">
+                          <span className="text-[11px] font-bold uppercase text-[#696E7B]">{sl.label}:</span>
+                          {sl.type === 'pills' && opts.length <= 6 && !isMonthSlicer ? (
+                            <div className="flex items-center gap-1 flex-wrap">
+                              {['ALL', ...opts].map((o) => (
+                                <button
+                                  key={o}
+                                  onClick={() => setSelectedFilters((prev) => ({ ...prev, [key]: o }))}
+                                  className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border cursor-pointer transition ${
+                                    cur === o
+                                      ? 'bg-[#509EE3] text-white border-[#509EE3]'
+                                      : 'bg-[#F9FBFC] dark:bg-slate-950 border-[#D8E0EA] dark:border-slate-700 text-[#4C5773] dark:text-slate-300'
+                                  }`}
+                                >
+                                  {o === 'ALL' ? 'All' : o}
+                                </button>
+                              ))}
+                            </div>
+                          ) : (
+                            <select
+                              value={cur}
+                              onChange={(e) => setSelectedFilters((prev) => ({ ...prev, [key]: e.target.value }))}
+                              className="px-2.5 py-1 rounded-lg text-xs bg-[#F9FBFC] dark:bg-slate-950 border border-[#D8E0EA] dark:border-slate-700 font-medium text-[#22242B] dark:text-slate-100 max-w-[185px]"
+                            >
+                              {!sl.defaultFirst && (
+                                <option value="ALL">
+                                  {isMonthSlicer
+                                    ? opts[0]
+                                      ? `All Months (MTD: ${formatMonthOption(opts[0])})`
+                                      : 'All Months'
+                                    : `All ${sl.label}`}
+                                </option>
+                              )}
+                              {opts.map((o) => (
+                                <option key={o} value={o}>
+                                  {isMonthSlicer ? formatMonthOption(o) : o}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                        </div>
+                      );
+                    })}
+                    {extraSlicers.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowAllSlicers((prev) => !prev)}
+                        className="px-2.5 py-1 rounded-full text-[11px] font-bold border border-[#509EE3]/40 bg-[#EEF6FC] dark:bg-sky-500/10 text-[#2C6FA8] dark:text-sky-300 hover:bg-[#509EE3] hover:text-white transition cursor-pointer"
                       >
-                        {!sl.defaultFirst && (
-                          <option value="ALL">
-                            {isMonthSlicer
-                              ? opts[0]
-                                ? `All Months (MTD: ${formatMonthOption(opts[0])})`
-                                : 'All Months'
-                              : `All ${sl.label}`}
-                          </option>
-                        )}
-                        {opts.map((o) => (
-                          <option key={o} value={o}>
-                            {isMonthSlicer ? formatMonthOption(o) : o}
-                          </option>
-                        ))}
-                      </select>
+                        {showAllSlicers || hasActiveExtra ? 'Fewer Filters' : `+ More Filters (${extraSlicers.length})`}
+                      </button>
                     )}
-                  </div>
+                    {dashboard.pages.filter((p) => p.kind !== 'landing').length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => setSyncFiltersAcrossPages((prev) => !prev)}
+                        title="Sync active filter selections across all dashboard pages"
+                        className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border transition cursor-pointer ${
+                          syncFiltersAcrossPages
+                            ? 'border-emerald-300 dark:border-emerald-500/40 bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                            : 'border-[#D8E0EA] dark:border-slate-700 bg-[#F9FBFC] dark:bg-slate-950 text-[#696E7B]'
+                        }`}
+                      >
+                        {syncFiltersAcrossPages ? '✓ Synced Across Pages' : 'Per-Page Filters'}
+                      </button>
+                    )}
+                  </>
                 );
-              })}
+              })()}
 
               {activePage.whatIfParams.map((wi) => (
                 <div key={wi.id} className="flex items-center gap-2 pl-3 border-l border-[#E8EDF3] dark:border-slate-700">

@@ -1094,7 +1094,7 @@ Rules:
 - Monthly trend charts MUST format months as strftime(TRY_CAST(date_col AS DATE), '%Y-%m') AS month (NEVER raw DATE_TRUNC timestamps) and order chronologically ORDER BY 1 ASC.
 - US 2-letter state postal codes (CA, TX, NY, FL, etc.) ARE supported by the united_states_of_america_states GeoJSON map pack — always use chartType "map" with geoMap "united_states_of_america_states" for US state metrics!
 - Dimension output columns MUST keep their real column name (party_alliance, state, party, constituency_name, ...). Never alias dimensions, so clicks cross-filter other visuals and drill-through works.
-- ONLY if the section explicitly says users select/choose a value from a filter (e.g. "Dynamic Selection: select a state", "for a selected constituency"), add ONE slicer on the human-readable name column holding it (e.g. states.state, constituencywise_results.constituency_name; never an id or code column) with defaultFirst true. National/overview pages get NO slicer.
+- Add 5 to 8 high-value business slicers on every report page (covering the key dimensions mentioned in the brief/problem statement such as state/region, status, grade, category, purpose, segment, term, ownership, etc. — never an id column). Always include relevant slicers on summary and overview pages so every KPI card and visual can be dynamically filtered.
 - Detail grids and counts must keep EVERY row of the main entity (e.g. all 543 seats): LEFT JOIN optional rows such as candidate details or runner-ups, never INNER JOIN them (some rows have no match, e.g. uncontested seats).
 - Never use parameters or placeholders (@state, :state, ?, {state}) and never hard-code the selected value: the slicer filters every query on the page automatically.
 - For a KPI about one specific category value (e.g. NDA seats) add drillFilter {table, column, value} so users can open its detail grid.
@@ -1435,32 +1435,23 @@ Return ONLY valid JSON:
     for (const c of kpis) c.w = w;
   }
 
-  // Auto-attach Month Period slicer (when a date column exists) + top categorical slicers
-  const info = findFactAndDims(schemas, session.proposedRelationships);
-  const primaryDateCol = info?.dateCols?.[0];
-  const monthSlicer = primaryDateCol
-    ? {
-        id: newId('sl'),
-        label: 'Month Period',
-        table: primaryDateCol.table,
-        column: `__month__:${primaryDateCol.col}`,
-        type: 'dropdown' as const
-      }
-    : null;
-  const catSlicers = [
-    ...(info?.joinedDims.slice(0, 2) || []),
-    ...(info?.catCols.slice(0, 3).map((c) => ({ table: info!.fact.name, col: c.name })) || [])
-  ]
-    .filter((d, i, arr) => arr.findIndex((x) => x.col === d.col) === i)
-    .slice(0, 3)
-    .map((d) => ({
-      id: newId('sl'),
-      label: d.col.replace(/_/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase()),
-      table: d.table,
-      column: d.col,
-      type: 'dropdown' as const
-    }));
-  const autoSlicers = [...(monthSlicer ? [monthSlicer] : []), ...catSlicers];
+  // Auto-attach 5 to 10 context-scored global slicers (Month Period + problem-statement & schema dimensions)
+  const wsForSlicers = store.data.workspaces.find((w) => w.id === session.workspaceId);
+  const slicerContextText = [
+    wsForSlicers?.name || '',
+    wsForSlicers?.problemStatement || '',
+    session.clientBrief || '',
+    dashboardName || '',
+    ...session.analysisItems.map((a) => `${a.title} ${a.businessQuestion || ''}`)
+  ].join(' ');
+  const autoSlicers = selectSmartWorkspaceSlicers(
+    session.workspaceId,
+    schemas,
+    session.proposedRelationships,
+    slicerContextText,
+    [],
+    10
+  );
 
   const hasMoneyMetric = schemas.some((s) => s.columns.some((c) => c.isMeasure && isMoneyColumn(c.name)));
   const whatIfFor = () =>
@@ -1492,11 +1483,17 @@ Return ONLY valid JSON:
           type: 'dropdown' as const,
           defaultFirst: s.defaultFirst || undefined
         }));
-      const baseSlicers = plan.kind === 'landing' ? [] : plannedSlicers.length > 0 ? plannedSlicers : autoSlicers;
       const slicers =
-        plan.kind !== 'landing' && monthSlicer && !baseSlicers.some((s) => s.column.startsWith('__month__:'))
-          ? [{ ...monthSlicer, id: newId('sl') }, ...baseSlicers]
-          : baseSlicers;
+        plan.kind === 'landing'
+          ? []
+          : selectSmartWorkspaceSlicers(
+              session.workspaceId,
+              schemas,
+              session.proposedRelationships,
+              `${slicerContextText} ${plan.name} ${plan.description || ''}`,
+              plannedSlicers,
+              10
+            );
       pages.push({ id: newId('page'), name: plan.name, kind: plan.kind || 'report', description: plan.description, slicers, whatIfParams: whatIfFor(), cards });
     }
     for (const [name, cards] of pageMap) {
@@ -1755,6 +1752,130 @@ export interface SuggestedAutopilotBrief {
   label: string;
   tag: string;
   brief: string;
+}
+
+/**
+ * Universally selects 5 to 10 high-value global slicers for ANY workspace/project by scoring
+ * every table's columns against the project's Problem Statement, dashboard brief/headings,
+ * Star-Schema relationships, and column cardinality/semantics.
+ */
+export function selectSmartWorkspaceSlicers(
+  workspaceId: string,
+  schemas: TableSchema[],
+  rels: TableRelationship[],
+  contextText = '',
+  existingSlicers: DashboardPage['slicers'] = [],
+  maxSlicers = 10
+): DashboardPage['slicers'] {
+  if (schemas.length === 0) return existingSlicers;
+  const ws = store.data.workspaces.find((w) => w.id === workspaceId);
+  const fullContext = `${ws?.name || ''} ${ws?.industry || ''} ${ws?.problemStatement || ''} ${contextText}`.toLowerCase();
+  const info = findFactAndDims(schemas, rels);
+  const factName = info?.fact.name || schemas.slice().sort((a, b) => b.rowCount - a.rowCount)[0]?.name;
+
+  const result: DashboardPage['slicers'] = [];
+  const usedCols = new Set<string>();
+  const addSlicer = (sl: DashboardPage['slicers'][number]) => {
+    const k = sl.column.toLowerCase();
+    if (usedCols.has(k) || result.length >= maxSlicers) return;
+    usedCols.add(k);
+    result.push(sl);
+  };
+
+  // 1) Primary Month Period slicer first if any date column exists
+  const primaryDate =
+    info?.dateCols?.[0] ||
+    (() => {
+      const f = schemas.find((s) => s.name === factName) || schemas[0];
+      const dc = f?.columns.find((c) => c.semanticType === 'date');
+      return dc ? { table: f.name, col: dc.name } : undefined;
+    })();
+  if (primaryDate) {
+    addSlicer({
+      id: newId('sl'),
+      label: 'Month Period',
+      table: primaryDate.table,
+      column: `__month__:${primaryDate.col}`,
+      type: 'dropdown'
+    });
+  }
+
+  // 2) Keep any explicitly planned/configured slicers next
+  for (const ex of existingSlicers) {
+    addSlicer({ ...ex, id: ex.id || newId('sl') });
+  }
+
+  // 3) Score all filterable dimensions across fact + joined + other tables
+  const joinedSet = new Set<string>([factName || '']);
+  for (const r of rels) {
+    if (r.fromTable === factName) joinedSet.add(r.toTable);
+    if (r.toTable === factName) joinedSet.add(r.fromTable);
+  }
+
+  const HIGH_VALUE_DIM_RE =
+    /(state|region|country|city|province|territory|constituency|location|market|zone|grade|sub_?grade|status|purpose|category|sub_?category|segment|department|channel|type|term|ownership|home_?owner|verif|tier|risk|alliance|party|gender|product|brand|emp_?length|employment|priority|plan|source|payment|method|year|quarter)/i;
+  const SKIP_COL_RE =
+    /(^id$|_id$|^sn$|^sno$|^sr_?no$|uuid|guid|email|phone|url|link|website|address_?line|street|zip|postal|postcode|lat$|latitude|lng|lon$|longitude|description|comment|notes|remark|title$)/i;
+
+  const candidates: { table: string; column: string; label: string; score: number }[] = [];
+
+  for (const t of schemas) {
+    const isFact = t.name === factName;
+    const isJoined = joinedSet.has(t.name);
+    for (const c of t.columns) {
+      if (usedCols.has(c.name.toLowerCase())) continue;
+      if (c.semanticType === 'date' || c.semanticType === 'id') continue;
+      if (SKIP_COL_RE.test(c.name)) continue;
+
+      const isCatOrText = c.semanticType === 'categorical' || c.semanticType === 'text' || c.semanticType === 'boolean';
+      const isDiscreteNum =
+        (c.semanticType === 'numeric' || c.isMeasure) &&
+        c.distinctCount >= 2 &&
+        c.distinctCount <= 25 &&
+        /(year|quarter|term|grade|rating|tier|level|stage|month|week|stars|class|group)/i.test(c.name);
+      if (!isCatOrText && !isDiscreteNum) continue;
+      if (c.distinctCount < 2 || c.distinctCount > 160) continue;
+
+      let score = 0;
+      if (isFact) score += 28;
+      else if (isJoined) score += 24;
+      else score += 8;
+
+      if (HIGH_VALUE_DIM_RE.test(c.name)) score += 22;
+      if (c.distinctCount >= 2 && c.distinctCount <= 60) score += 12;
+      else if (c.distinctCount <= 120) score += 5;
+
+      // Context relevance boost from Problem Statement / Brief / Dashboard Headings
+      const cleanName = c.name.toLowerCase().replace(/_/g, ' ');
+      const words = cleanName.split(/\s+/).filter((w) => w.length >= 3);
+      if (fullContext.includes(cleanName) || fullContext.includes(c.name.toLowerCase())) {
+        score += 42;
+      } else if (words.some((w) => fullContext.includes(w))) {
+        score += 24;
+      }
+
+      candidates.push({
+        table: t.name,
+        column: c.name,
+        label: prettyName(c.name),
+        score
+      });
+    }
+  }
+
+  candidates.sort((a, b) => b.score - a.score);
+  for (const cand of candidates) {
+    if (result.length >= maxSlicers) break;
+    addSlicer({
+      id: newId('sl'),
+      label: cand.label,
+      table: cand.table,
+      column: cand.column,
+      type: 'dropdown'
+    });
+  }
+
+  return result;
 }
 
 export interface SuggestedAutopilotResponse {

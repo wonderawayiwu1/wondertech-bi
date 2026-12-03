@@ -78,6 +78,7 @@ import {
   askAnythingAI,
   getStarterPromptsForWorkspace,
   getSuggestedAutopilotBriefs,
+  selectSmartWorkspaceSlicers,
   generateSqlWithAI,
   getDynamicPowerQuerySuggestions,
   executeNaturalLanguageTransform,
@@ -933,40 +934,23 @@ app.get('/api/v1/workspaces/:workspaceId/dashboards/:id', { preHandler: requireA
   const dash = store.data.dashboards.find((d) => d.id === id && d.workspaceId === workspaceId);
   if (!dash) return reply.code(404).send({ error: 'Dashboard not found' });
 
-  // Auto-enrich existing dashboards with Month Period + key categorical slicers on report pages that lack them
+  // Universally enrich EVERY project's dashboard pages with 5-10 context-scored global slicers
+  // (Month Period + Problem Statement & schema dimensions) without losing any configured slicers.
   const schemas = await getAllTableSchemas(workspaceId);
-  const primaryTable = schemas.slice().sort((a, b) => b.rowCount - a.rowCount)[0];
-  const dateCol = primaryTable?.columns.find((c) => c.semanticType === 'date')?.name;
-  const fallbackCats = (primaryTable?.columns || [])
-    .filter((c) => c.semanticType === 'categorical' && c.distinctCount >= 2 && c.distinctCount <= 80 && !/(^|_)id$/i.test(c.name))
-    .slice(0, 3);
+  const rels = store.data.relationships.filter((r) => r.workspaceId === workspaceId);
+  const wsQuestions = store.data.questions.filter((q) => q.workspaceId === workspaceId);
+  const dashContext = [
+    dash.name,
+    dash.description || '',
+    ...wsQuestions.slice(0, 30).map((q) => q.name)
+  ].join(' ');
 
   const enrichedDash: Dashboard = {
     ...dash,
     pages: dash.pages.map((p) => {
       if (p.kind === 'landing') return p;
-      let nextSlicers = [...p.slicers];
-      if (nextSlicers.length === 0 && primaryTable && fallbackCats.length > 0) {
-        nextSlicers = fallbackCats.map((c) => ({
-          id: `auto_${p.id}_${c.name}`,
-          label: c.name.replace(/_/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase()),
-          table: primaryTable.name,
-          column: c.name,
-          type: 'dropdown' as const
-        }));
-      }
-      if (dateCol && primaryTable && !nextSlicers.some((s) => s.column.startsWith('__month__:'))) {
-        nextSlicers = [
-          {
-            id: `auto_${p.id}_month`,
-            label: 'Month Period',
-            table: primaryTable.name,
-            column: `__month__:${dateCol}`,
-            type: 'dropdown' as const
-          },
-          ...nextSlicers
-        ];
-      }
+      const pageContext = `${dashContext} ${p.name} ${p.description || ''} ${p.cards.map((c) => c.title || '').join(' ')}`;
+      const nextSlicers = selectSmartWorkspaceSlicers(workspaceId, schemas, rels, pageContext, p.slicers || [], 10);
       return { ...p, slicers: nextSlicers };
     })
   };

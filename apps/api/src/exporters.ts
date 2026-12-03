@@ -8,6 +8,7 @@ import { COLOR_PALETTES } from '@wondertech/shared';
 import { store, newId, getUploadsDir } from './store.js';
 import { runRawSql, getAllTableSchemas, quoteIdent, executeStatement, isUsableRelationship, pickFactTable, measureAggregation } from './duckdb.js';
 import { runDashboardFilteredSql } from './queryEngine.js';
+import { selectSmartWorkspaceSlicers } from './aiAnalyst.js';
 
 let cachedEchartsBundle: string | null = null;
 
@@ -298,39 +299,16 @@ export async function generateOfflineInteractiveHtml(
   const rawDashboard = store.data.dashboards.find((d) => d.id === dashboardId && d.workspaceId === workspaceId);
   if (!rawDashboard) throw new Error('Dashboard not found');
 
-  // Auto-enrich report pages with Month Period + key categorical slicers so offline HTML matches the live app!
+  // Universally enrich report pages with 5-10 context-scored global slicers so offline HTML matches the live app!
   const exportSchemas = await getAllTableSchemas(workspaceId);
-  const exportPrimary = exportSchemas.slice().sort((a, b) => b.rowCount - a.rowCount)[0];
-  const exportDateCol = exportPrimary?.columns.find((c) => c.semanticType === 'date')?.name;
-  const exportFallbackCats = (exportPrimary?.columns || [])
-    .filter((c) => c.semanticType === 'categorical' && c.distinctCount >= 2 && c.distinctCount <= 80 && !/(^|_)id$/i.test(c.name))
-    .slice(0, 3);
+  const exportRels = store.data.relationships.filter((r) => r.workspaceId === workspaceId);
+  const exportContext = `${rawDashboard.name} ${rawDashboard.description || ''}`;
   const dashboard: Dashboard = {
     ...rawDashboard,
     pages: rawDashboard.pages.map((p) => {
       if (p.kind === 'landing') return p;
-      let nextSlicers = [...p.slicers];
-      if (nextSlicers.length === 0 && exportPrimary && exportFallbackCats.length > 0) {
-        nextSlicers = exportFallbackCats.map((c) => ({
-          id: `auto_${p.id}_${c.name}`,
-          label: c.name.replace(/_/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase()),
-          table: exportPrimary.name,
-          column: c.name,
-          type: 'dropdown' as const
-        }));
-      }
-      if (exportDateCol && exportPrimary && !nextSlicers.some((s) => s.column.startsWith('__month__:'))) {
-        nextSlicers = [
-          {
-            id: `auto_${p.id}_month`,
-            label: 'Month Period',
-            table: exportPrimary.name,
-            column: `__month__:${exportDateCol}`,
-            type: 'dropdown' as const
-          },
-          ...nextSlicers
-        ];
-      }
+      const pageContext = `${exportContext} ${p.name} ${p.description || ''} ${p.cards.map((c) => c.title || '').join(' ')}`;
+      const nextSlicers = selectSmartWorkspaceSlicers(workspaceId, exportSchemas, exportRels, pageContext, p.slicers || [], 10);
       return { ...p, slicers: nextSlicers };
     })
   };
@@ -1375,7 +1353,11 @@ export async function generateOfflineInteractiveHtml(
         showAll.onclick = () => { ACTIVE_FILTERS = {}; CROSS_FILTER = null; WHATIF_PCT = 0; renderAll(); };
         slicerEl.appendChild(showAll);
       }
-      for (const sl of (page.slicers || [])) {
+      const showMoreSlicers = Boolean(window.__WTBI_MORE_SLICERS__);
+      const pageSlicersAll = page.slicers || [];
+      const hasActiveExtra = pageSlicersAll.slice(5).some(sl => ACTIVE_FILTERS[sl.column] && ACTIVE_FILTERS[sl.column] !== 'ALL');
+      const visibleSlicers = (showMoreSlicers || hasActiveExtra) ? pageSlicersAll : pageSlicersAll.slice(0, 5);
+      for (const sl of visibleSlicers) {
         const grp = document.createElement('div');
         grp.className = 'slicer-group';
         const lbl = document.createElement('span');
@@ -1401,6 +1383,15 @@ export async function generateOfflineInteractiveHtml(
           grp.appendChild(sel);
         }
         slicerEl.appendChild(grp);
+      }
+
+      if (pageSlicersAll.length > 5) {
+        const moreBtn = document.createElement('button');
+        moreBtn.className = 'pill';
+        const expanded = showMoreSlicers || hasActiveExtra;
+        moreBtn.textContent = expanded ? 'Less Filters' : ('+ More Filters (' + (pageSlicersAll.length - 5) + ')');
+        moreBtn.onclick = () => { window.__WTBI_MORE_SLICERS__ = !expanded; renderAll(); };
+        slicerEl.appendChild(moreBtn);
       }
 
       if ((page.whatIfParams || []).length > 0) {
@@ -1482,7 +1473,7 @@ export async function generateOfflineInteractiveHtml(
           for (const tc of textCols) {
             const uniq = [...new Set(baseRows.map(r => String(r[tc] ?? '')).filter(Boolean))].sort();
             if (uniq.length >= 2 && uniq.length <= 2000) filterDims.push({ col: tc, vals: uniq });
-            if (filterDims.length >= 6) break;
+            if (filterDims.length >= 10) break;
           }
         }
         const rows = baseRows.filter(r =>

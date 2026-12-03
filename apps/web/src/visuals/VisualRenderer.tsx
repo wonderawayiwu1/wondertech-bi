@@ -231,22 +231,25 @@ const VisualRendererCore: React.FC<VisualRendererProps> = ({
   onChartReady,
   focusValues
 }) => {
-  // Per-visual dynamic Power BI filters (works universally on any dataset & visual)
+  // Per-visual dynamic Power BI filters (up to 10 filterable columns universally on any dataset & visual)
   const [localFilters, setLocalFilters] = useState<Record<string, string>>({});
   const [filtersOpen, setFiltersOpen] = useState(false);
+  const [showAllLocalDims, setShowAllLocalDims] = useState(false);
 
   // Reset local filters when the underlying dataset columns change
   const colSig = columns.map((c) => c.name).join('|');
   useEffect(() => {
     setLocalFilters({});
+    setShowAllLocalDims(false);
   }, [colSig, config.chartType]);
 
-  // Discover filterable categorical/text columns (2..500 distinct values, non-numeric, non-ID)
+  // Discover up to 10 filterable categorical, text, date, or discrete low-cardinality columns
   const filterableDims = useMemo(() => {
     if (rows.length <= 1 || config.chartType === 'kpi' || config.chartType === 'multi_kpi') return [];
     const dims: { name: string; values: string[] }[] = [];
     for (const c of columns) {
-      if (isNumericCol(c, rows) || isIdName(c.name)) continue;
+      if (isIdName(c.name)) continue;
+      const numeric = isNumericCol(c, rows);
       const uniq = new Set<string>();
       for (const r of rows) {
         const v = r[c.name];
@@ -255,11 +258,13 @@ const VisualRendererCore: React.FC<VisualRendererProps> = ({
           if (uniq.size > 500) break;
         }
       }
-      if (uniq.size >= 2 && uniq.size <= 500) {
+      // Allow discrete low-cardinality numeric dimensions (e.g. year, term, rating) up to 30 distinct values
+      const maxDistinct = numeric ? 30 : 500;
+      if (uniq.size >= 2 && uniq.size <= maxDistinct) {
         dims.push({ name: c.name, values: [...uniq].sort((a, b) => a.localeCompare(b)) });
       }
     }
-    return dims.slice(0, 3);
+    return dims.slice(0, 10);
   }, [rows, columns, config.chartType]);
 
   const activeLocalFilterCount = Object.values(localFilters).filter((v) => v && v !== 'ALL').length;
@@ -318,7 +323,7 @@ const VisualRendererCore: React.FC<VisualRendererProps> = ({
         <span className="inline-flex items-center gap-1 font-bold text-[#509EE3] shrink-0">
           <Filter className="w-3 h-3" /> Filter:
         </span>
-        {filterableDims.map((dim) => (
+        {(showAllLocalDims ? filterableDims : filterableDims.slice(0, 5)).map((dim) => (
           <label key={dim.name} className="inline-flex items-center gap-1.5">
             <span className="text-[#696E7B] dark:text-slate-400 font-semibold">{labelOf(dim.name)}:</span>
             <select
@@ -335,6 +340,15 @@ const VisualRendererCore: React.FC<VisualRendererProps> = ({
             </select>
           </label>
         ))}
+        {filterableDims.length > 5 && (
+          <button
+            type="button"
+            onClick={() => setShowAllLocalDims((prev) => !prev)}
+            className="px-2 py-0.5 rounded-full border border-[#509EE3]/40 bg-[#EEF6FC] dark:bg-sky-500/15 text-[#2C6FA8] dark:text-sky-300 font-bold hover:bg-[#509EE3] hover:text-white transition cursor-pointer"
+          >
+            {showAllLocalDims ? 'Less' : `+${filterableDims.length - 5} More`}
+          </button>
+        )}
         {activeLocalFilterCount > 0 && (
           <button
             type="button"
