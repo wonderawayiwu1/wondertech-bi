@@ -1337,74 +1337,120 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                       dragCardId === card.id ? 'opacity-60 ring-2 ring-indigo-500' : ''
                     }`}
                   >
-                    {/* Soft ambient color glow in top-right corner */}
+                    {/* Soft ambient color glow */}
                     <div
-                      className={`pointer-events-none absolute -top-12 -right-12 w-36 h-36 rounded-full ${theme.glow} blur-2xl opacity-75 group-hover/card:opacity-100 group-hover/card:scale-125 transition-all duration-500`}
+                      className={`pointer-events-none absolute -top-10 ${isKpiCard ? 'left-1/2 -translate-x-1/2' : '-right-12'} w-36 h-36 rounded-full ${theme.glow} blur-2xl opacity-75 group-hover/card:opacity-100 group-hover/card:scale-125 transition-all duration-500`}
                     />
 
                     {/* Card Header with Standalone Colored Animated React Icon */}
-                    <div className="relative z-10 flex items-start justify-between gap-3 mb-3">
-                      <div className="flex items-start gap-3 min-w-0">
-                        <div
-                          style={isKpiCard ? { animationDelay: `${cardIdx * 0.4}s` } : undefined}
-                          className={`${isKpiCard ? 'wt-icon-float' : ''} shrink-0 mt-0.5`}
-                        >
+                    {isKpiCard ? (
+                      <div className="relative z-10 flex flex-col items-center text-center mb-3 pt-1">
+                        {/* Subtle Hover-Reveal Action Controls pinned top-right so header stays dead-center */}
+                        <div className="absolute -top-1.5 -right-1.5 flex items-center gap-1 opacity-30 group-hover/card:opacity-100 focus-within:opacity-100 transition-opacity duration-200 no-print">
+                          <GripVertical className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 cursor-grab mr-0.5" />
+                          <button
+                            type="button"
+                            onClick={() => setFormatCardId((prev) => (prev === card.id ? null : card.id))}
+                            title="Format Visual (Power BI Style)"
+                            className={`p-1 rounded-lg border cursor-pointer transition-colors ${
+                              formatCardId === card.id
+                                ? 'border-indigo-400 bg-indigo-50 text-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-300'
+                                : 'border-slate-200 dark:border-slate-700 text-slate-500 hover:text-indigo-600 hover:border-indigo-300'
+                            }`}
+                          >
+                            <Palette className="w-3 h-3" />
+                          </button>
+                          <button
+                            onClick={() => cycleCardWidth(card.id)}
+                            title="Resize width"
+                            className="px-1.5 py-0.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[10px] font-semibold text-slate-500 hover:text-indigo-600 hover:border-indigo-300 cursor-pointer transition-colors tabular-nums"
+                          >
+                            {card.w}/12
+                          </button>
+                          <button
+                            onClick={() => removeCard(card.id)}
+                            title="Remove"
+                            className="p-1 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-rose-600 hover:border-rose-300 cursor-pointer transition-colors"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        </div>
+
+                        <div style={{ animationDelay: `${cardIdx * 0.4}s` }} className="wt-icon-float mb-2.5 mt-1">
                           <CardIcon
-                            className={`${isKpiCard ? 'w-7 h-7' : 'w-5 h-5'} stroke-[1.9] ${theme.iconColor} ${theme.iconDrop} transition-all duration-300 group-hover/card:scale-110 group-hover/card:-rotate-6`}
+                            className={`w-9 h-9 stroke-[1.8] ${theme.iconColor} ${theme.iconDrop} transition-all duration-300 group-hover/card:scale-115 group-hover/card:-rotate-6`}
                           />
                         </div>
-                        <div className="min-w-0">
-                          <h3 className="font-display text-[15px] font-bold tracking-tight text-slate-900 dark:text-white leading-snug truncate">
-                            {cardTitle}
-                          </h3>
-                          {(q?.chartConfig.subtitle || q?.description) && (
-                            <p className="text-[12px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug line-clamp-1">
-                              {q?.chartConfig.subtitle || q?.description}
-                            </p>
+                        <h3 className="font-display text-[15.5px] font-bold tracking-tight text-slate-900 dark:text-white leading-snug px-4">
+                          {cardTitle}
+                        </h3>
+                        {(q?.chartConfig.subtitle || q?.description) && (
+                          <p className="text-[12px] text-slate-500 dark:text-slate-400 mt-1 leading-snug line-clamp-2 max-w-[260px]">
+                            {q?.chartConfig.subtitle || q?.description}
+                          </p>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="relative z-10 flex items-start justify-between gap-3 mb-3">
+                        <div className="flex items-start gap-3 min-w-0">
+                          <div className="shrink-0 mt-0.5">
+                            <CardIcon
+                              className={`w-5 h-5 stroke-[1.9] ${theme.iconColor} ${theme.iconDrop} transition-all duration-300 group-hover/card:scale-110 group-hover/card:-rotate-6`}
+                            />
+                          </div>
+                          <div className="min-w-0">
+                            <h3 className="font-display text-[15px] font-bold tracking-tight text-slate-900 dark:text-white leading-snug truncate">
+                              {cardTitle}
+                            </h3>
+                            {(q?.chartConfig.subtitle || q?.description) && (
+                              <p className="text-[12px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug line-clamp-1">
+                                {q?.chartConfig.subtitle || q?.description}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Subtle Hover-Reveal Action Controls */}
+                        <div className="flex items-center gap-1 shrink-0 opacity-30 group-hover/card:opacity-100 focus-within:opacity-100 transition-opacity duration-200 no-print">
+                          <GripVertical className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 cursor-grab mr-0.5" />
+                          <button
+                            type="button"
+                            onClick={() => setFormatCardId((prev) => (prev === card.id ? null : card.id))}
+                            title="Format Visual (Power BI Style)"
+                            className={`p-1 rounded-lg border cursor-pointer transition-colors ${
+                              formatCardId === card.id
+                                ? 'border-indigo-400 bg-indigo-50 text-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-300'
+                                : 'border-slate-200 dark:border-slate-700 text-slate-500 hover:text-indigo-600 hover:border-indigo-300'
+                            }`}
+                          >
+                            <Palette className="w-3 h-3" />
+                          </button>
+                          <button
+                            onClick={() => cycleCardWidth(card.id)}
+                            title="Resize width"
+                            className="px-1.5 py-0.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[10px] font-semibold text-slate-500 hover:text-indigo-600 hover:border-indigo-300 cursor-pointer transition-colors tabular-nums"
+                          >
+                            {card.w}/12
+                          </button>
+                          {q && res && q.chartConfig.chartType !== 'kpi' && (
+                            <button
+                              onClick={() => setFocusCard({ title: q.name, question: q, result: res })}
+                              title="Expand"
+                              className="p-1 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-indigo-600 hover:border-indigo-300 cursor-pointer transition-colors"
+                            >
+                              <Maximize2 className="w-3 h-3" />
+                            </button>
                           )}
+                          <button
+                            onClick={() => removeCard(card.id)}
+                            title="Remove"
+                            className="p-1 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-rose-600 hover:border-rose-300 cursor-pointer transition-colors"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
                         </div>
                       </div>
-
-                      {/* Subtle Hover-Reveal Action Controls */}
-                      <div className="flex items-center gap-1 shrink-0 opacity-30 group-hover/card:opacity-100 focus-within:opacity-100 transition-opacity duration-200 no-print">
-                        <GripVertical className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 cursor-grab mr-0.5" />
-                        <button
-                          type="button"
-                          onClick={() => setFormatCardId((prev) => (prev === card.id ? null : card.id))}
-                          title="Format Visual (Power BI Style)"
-                          className={`p-1 rounded-lg border cursor-pointer transition-colors ${
-                            formatCardId === card.id
-                              ? 'border-indigo-400 bg-indigo-50 text-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-300'
-                              : 'border-slate-200 dark:border-slate-700 text-slate-500 hover:text-indigo-600 hover:border-indigo-300'
-                          }`}
-                        >
-                          <Palette className="w-3 h-3" />
-                        </button>
-                        <button
-                          onClick={() => cycleCardWidth(card.id)}
-                          title="Resize width"
-                          className="px-1.5 py-0.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[10px] font-semibold text-slate-500 hover:text-indigo-600 hover:border-indigo-300 cursor-pointer transition-colors tabular-nums"
-                        >
-                          {card.w}/12
-                        </button>
-                        {q && res && q.chartConfig.chartType !== 'kpi' && (
-                          <button
-                            onClick={() => setFocusCard({ title: q.name, question: q, result: res })}
-                            title="Expand"
-                            className="p-1 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-indigo-600 hover:border-indigo-300 cursor-pointer transition-colors"
-                          >
-                            <Maximize2 className="w-3 h-3" />
-                          </button>
-                        )}
-                        <button
-                          onClick={() => removeCard(card.id)}
-                          title="Remove"
-                          className="p-1 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-rose-600 hover:border-rose-300 cursor-pointer transition-colors"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                        </button>
-                      </div>
-                    </div>
+                    )}
 
                     {formatCardId === card.id && q && (
                       <div className="mb-3 p-3 rounded-xl bg-[#F7F9FC] dark:bg-slate-950 border border-[#509EE3]/30 grid sm:grid-cols-4 gap-2 text-[11px] no-print">
@@ -1493,7 +1539,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                     {card.drillFilter && detailsIdx >= 0 && activePageIdx !== detailsIdx && (
                       <button
                         onClick={() => drillThrough(card.drillFilter!)}
-                        className={`relative z-10 mt-3 self-start px-3 py-1 rounded-full border text-[11.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-all no-print ${theme.pill}`}
+                        className={`relative z-10 mt-3 ${isKpiCard ? 'self-center' : 'self-start'} px-3 py-1 rounded-full border text-[11.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-all no-print ${theme.pill}`}
                       >
                         <Table2 className="w-3.5 h-3.5" />
                         <span>View details ({card.drillFilter.value})</span>
@@ -1503,7 +1549,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
                     {/* The saved insight describes the unfiltered data, so hide it while filters are applied */}
                     {q?.aiInsight && !hasActiveFilters && (
-                      <div className="relative z-10 mt-3.5 rounded-xl bg-slate-50/85 dark:bg-slate-950/55 border border-slate-100 dark:border-slate-800/80 px-3.5 py-2.5 flex items-start gap-2 text-[12px] leading-[1.6] text-slate-600 dark:text-slate-300">
+                      <div className={`relative z-10 mt-3.5 rounded-xl bg-slate-50/85 dark:bg-slate-950/55 border border-slate-100 dark:border-slate-800/80 px-3.5 py-2.5 flex items-start gap-2 text-[12px] leading-[1.6] text-slate-600 dark:text-slate-300 ${isKpiCard ? 'text-center justify-center' : ''}`}>
                         <Sparkles className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${theme.iconColor}`} />
                         <p className="min-w-0">
                           {highlightMetrics(q.aiInsight)}

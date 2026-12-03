@@ -482,22 +482,22 @@ const KpiVisual: React.FC<{
   const max = Math.max(...sparkValues.map(Math.abs), 1);
 
   return (
-    <div className="flex flex-col justify-between h-full py-1.5">
-      <div>
+    <div className="flex flex-col items-center justify-center text-center h-full py-2">
+      <div className="flex flex-col items-center">
         <div
-          className="font-display text-[34px] md:text-[38px] font-extrabold tracking-tight tabular-nums leading-none"
+          className="font-display text-[36px] md:text-[42px] font-extrabold tracking-tight tabular-nums leading-none"
           style={{ color: darkMode ? '#f8fafc' : '#0f172a' }}
         >
           {formatMetricValue(val, config.numberFormat, config.currencySymbol)}
         </div>
         {primaryY && (
-          <div className="mt-2 inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+          <div className="mt-2.5 inline-flex items-center justify-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
             <span className="w-1.5 h-1.5 rounded-full bg-indigo-500/75" />
             <span>{labelOf(primaryY)}</span>
           </div>
         )}
         {delta !== undefined && delta !== null && Number.isFinite(delta) && (
-          <div className="mt-2 flex items-center gap-2">
+          <div className="mt-2.5 flex items-center justify-center gap-2">
             <span
               className={`inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full text-xs font-bold ${
                 delta >= 0
@@ -570,13 +570,13 @@ const MultiKpiVisual: React.FC<{
         return (
           <div
             key={c.name}
-            className="rounded-xl px-4 py-3.5 flex flex-col justify-center border bg-white/80 dark:bg-slate-900/80 shadow-2xs hover:-translate-y-0.5 transition-all duration-200"
+            className="rounded-xl px-4 py-3.5 flex flex-col items-center justify-center text-center border bg-white/80 dark:bg-slate-900/80 shadow-2xs hover:-translate-y-0.5 transition-all duration-200"
             style={{ borderColor: `${color}40`, background: `${color}0D` }}
           >
-            <div className="font-display text-2xl md:text-3xl font-extrabold tabular-nums text-slate-900 dark:text-white truncate">
+            <div className="font-display text-2xl md:text-3xl font-extrabold tabular-nums text-slate-900 dark:text-white truncate max-w-full">
               {fmtCell(c.name, row[c.name], config)}
             </div>
-            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mt-1 flex items-center gap-1.5">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mt-1 flex items-center justify-center gap-1.5">
               <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: color }} />
               <span className="truncate">{labelOf(c.name)}</span>
             </div>
