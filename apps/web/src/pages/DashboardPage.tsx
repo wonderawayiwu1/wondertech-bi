@@ -37,7 +37,12 @@ import {
   ShieldCheck,
   CheckCircle2,
   Lightbulb,
-  ChevronDown
+  ChevronDown,
+  Percent,
+  DollarSign,
+  Users,
+  Award,
+  Activity
 } from 'lucide-react';
 import type { Dashboard, DashboardBookmark, SavedQuestion, QueryResult, ShareLink, AISummaryResponse, ChartType, ColorPaletteId } from '@wondertech/shared';
 import { apiFetch, apiDownloadBlob } from '../api';
@@ -76,6 +81,80 @@ function highlightMetrics(text: string): React.ReactNode {
     }
     return <React.Fragment key={idx}>{part}</React.Fragment>;
   });
+}
+
+/** Universal jewel-tone accent pattern shared across all dashboard cards on every project */
+const CARD_THEMES = [
+  {
+    iconColor: 'text-indigo-600 dark:text-indigo-400',
+    iconDrop: 'drop-shadow-[0_4px_10px_rgba(79,70,229,0.25)] group-hover/card:drop-shadow-[0_6px_14px_rgba(79,70,229,0.42)]',
+    glow: 'bg-indigo-400/12',
+    hoverBorder: 'hover:border-indigo-300/85 dark:hover:border-indigo-500/45',
+    hoverShadow: 'hover:shadow-indigo-500/8',
+    pill: 'bg-indigo-50 text-indigo-700 hover:bg-indigo-100 border-indigo-200/70 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-500/30',
+    accentBar: 'from-indigo-500 to-blue-500'
+  },
+  {
+    iconColor: 'text-emerald-600 dark:text-emerald-400',
+    iconDrop: 'drop-shadow-[0_4px_10px_rgba(5,150,105,0.25)] group-hover/card:drop-shadow-[0_6px_14px_rgba(5,150,105,0.42)]',
+    glow: 'bg-emerald-400/12',
+    hoverBorder: 'hover:border-emerald-300/85 dark:hover:border-emerald-500/45',
+    hoverShadow: 'hover:shadow-emerald-500/8',
+    pill: 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border-emerald-200/70 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30',
+    accentBar: 'from-emerald-500 to-teal-500'
+  },
+  {
+    iconColor: 'text-sky-600 dark:text-sky-400',
+    iconDrop: 'drop-shadow-[0_4px_10px_rgba(2,132,199,0.25)] group-hover/card:drop-shadow-[0_6px_14px_rgba(2,132,199,0.42)]',
+    glow: 'bg-sky-400/12',
+    hoverBorder: 'hover:border-sky-300/85 dark:hover:border-sky-500/45',
+    hoverShadow: 'hover:shadow-sky-500/8',
+    pill: 'bg-sky-50 text-sky-700 hover:bg-sky-100 border-sky-200/70 dark:bg-sky-500/15 dark:text-sky-300 dark:border-sky-500/30',
+    accentBar: 'from-sky-500 to-cyan-500'
+  },
+  {
+    iconColor: 'text-violet-600 dark:text-violet-400',
+    iconDrop: 'drop-shadow-[0_4px_10px_rgba(124,58,237,0.25)] group-hover/card:drop-shadow-[0_6px_14px_rgba(124,58,237,0.42)]',
+    glow: 'bg-violet-400/12',
+    hoverBorder: 'hover:border-violet-300/85 dark:hover:border-violet-500/45',
+    hoverShadow: 'hover:shadow-violet-500/8',
+    pill: 'bg-violet-50 text-violet-700 hover:bg-violet-100 border-violet-200/70 dark:bg-violet-500/15 dark:text-violet-300 dark:border-violet-500/30',
+    accentBar: 'from-violet-500 to-purple-500'
+  },
+  {
+    iconColor: 'text-amber-500 dark:text-amber-400',
+    iconDrop: 'drop-shadow-[0_4px_10px_rgba(245,158,11,0.28)] group-hover/card:drop-shadow-[0_6px_14px_rgba(245,158,11,0.45)]',
+    glow: 'bg-amber-400/12',
+    hoverBorder: 'hover:border-amber-300/85 dark:hover:border-amber-500/45',
+    hoverShadow: 'hover:shadow-amber-500/8',
+    pill: 'bg-amber-50 text-amber-700 hover:bg-amber-100 border-amber-200/70 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/30',
+    accentBar: 'from-amber-500 to-orange-500'
+  },
+  {
+    iconColor: 'text-rose-600 dark:text-rose-400',
+    iconDrop: 'drop-shadow-[0_4px_10px_rgba(225,29,72,0.25)] group-hover/card:drop-shadow-[0_6px_14px_rgba(225,29,72,0.42)]',
+    glow: 'bg-rose-400/12',
+    hoverBorder: 'hover:border-rose-300/85 dark:hover:border-rose-500/45',
+    hoverShadow: 'hover:shadow-rose-500/8',
+    pill: 'bg-rose-50 text-rose-700 hover:bg-rose-100 border-rose-200/70 dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-500/30',
+    accentBar: 'from-rose-500 to-pink-500'
+  }
+];
+
+/** Universal contextual React icon picker for any metric or visual across any domain */
+function pickCardIcon(title: string, chartType?: ChartType) {
+  const t = title.toLowerCase();
+  if (chartType === 'map' || /map|state|country|region|geo|location/.test(t)) return Globe2;
+  if (chartType === 'table' || chartType === 'pivot' || /detail|grid|table|record|list/.test(t)) return Table2;
+  if (chartType === 'pie' || chartType === 'donut' || /breakdown|distribution/.test(t)) return PieChart;
+  if (chartType === 'line' || chartType === 'area' || /trend|growth|forecast|over time|monthly|yearly/.test(t)) return TrendingUp;
+  if (/%|share|pct|percent|rate|ratio|margin/.test(t)) return Percent;
+  if (/revenue|sales|profit|cost|price|budget|income|spend|amount|\$/.test(t)) return DollarSign;
+  if (/candidate|user|customer|employee|people|member|voter|audience/.test(t)) return Users;
+  if (/seat|won|win|winner|leader|podium|top|award|champion/.test(t)) return Award;
+  if (/target|goal|constituency|focus|score|gauge/.test(t)) return Target;
+  if (chartType === 'kpi' || chartType === 'multi_kpi') return Activity;
+  return BarChart3;
 }
 
 export const DashboardPage: React.FC<DashboardPageProps> = ({
@@ -1214,8 +1293,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               </div>
             </div>
           ) : (
-            <div className="grid grid-cols-12 gap-4 items-start">
-              {(activePage?.cards || []).map((card) => {
+            <div className="grid grid-cols-12 gap-5 items-stretch">
+              {(activePage?.cards || []).map((card, cardIdx) => {
                 const q = card.questionId ? questions.find((x) => x.id === card.questionId) : undefined;
                 const res = cardResults[card.id];
                 const colSpanClass =
@@ -1229,8 +1308,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                           ? 'col-span-12 lg:col-span-8'
                           : 'col-span-12';
 
-                const isCompact = q?.chartConfig.chartType === 'kpi' || q?.chartConfig.chartType === 'gauge';
-
+                const chartType = card.overrideChartConfig?.chartType || q?.chartConfig.chartType;
+                const isKpiCard = chartType === 'kpi' || chartType === 'gauge';
+                const cardTitle = card.title || q?.chartConfig.title || q?.name || 'Visual';
+                const CardIcon = pickCardIcon(cardTitle, chartType);
+                const theme = CARD_THEMES[cardIdx % CARD_THEMES.length];
                 const cardFormat = card.overrideChartConfig?.format || {};
 
                 return (
@@ -1247,36 +1329,53 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                     }}
                     onDragEnd={() => setDragCardId(null)}
                     style={{
+                      animationDelay: `${Math.min(cardIdx * 45, 360)}ms`,
                       ...(cardFormat.bgColor ? { backgroundColor: cardFormat.bgColor } : {}),
                       ...(cardFormat.borderColor ? { borderColor: cardFormat.borderColor } : {})
                     }}
-                    className={`${colSpanClass} rounded-2xl border border-[#E8EDF3] dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex flex-col shadow-2xs hover:border-[#509EE3]/50 transition print-card ${
-                      dragCardId === card.id ? 'opacity-60 ring-2 ring-[#509EE3]' : ''
+                    className={`${colSpanClass} wt-fade-up ${isKpiCard ? 'wt-card-sheen' : ''} group/card relative overflow-hidden rounded-2xl border border-slate-200/85 dark:border-slate-800 bg-white dark:bg-slate-900/95 p-5 flex flex-col shadow-2xs hover:shadow-xl ${theme.hoverShadow} ${theme.hoverBorder} ${isKpiCard ? 'hover:-translate-y-1' : ''} transition-all duration-300 print-card ${
+                      dragCardId === card.id ? 'opacity-60 ring-2 ring-indigo-500' : ''
                     }`}
                   >
-                    <div className="flex items-start justify-between gap-2 mb-2">
-                      <div className="flex items-start gap-1.5 min-w-0">
-                        <GripVertical className="w-4 h-4 text-slate-300 dark:text-slate-600 shrink-0 mt-0.5 cursor-grab no-print" />
+                    {/* Soft ambient color glow in top-right corner */}
+                    <div
+                      className={`pointer-events-none absolute -top-12 -right-12 w-36 h-36 rounded-full ${theme.glow} blur-2xl opacity-75 group-hover/card:opacity-100 group-hover/card:scale-125 transition-all duration-500`}
+                    />
+
+                    {/* Card Header with Standalone Colored Animated React Icon */}
+                    <div className="relative z-10 flex items-start justify-between gap-3 mb-3">
+                      <div className="flex items-start gap-3 min-w-0">
+                        <div
+                          style={isKpiCard ? { animationDelay: `${cardIdx * 0.4}s` } : undefined}
+                          className={`${isKpiCard ? 'wt-icon-float' : ''} shrink-0 mt-0.5`}
+                        >
+                          <CardIcon
+                            className={`${isKpiCard ? 'w-7 h-7' : 'w-5 h-5'} stroke-[1.9] ${theme.iconColor} ${theme.iconDrop} transition-all duration-300 group-hover/card:scale-110 group-hover/card:-rotate-6`}
+                          />
+                        </div>
                         <div className="min-w-0">
-                          <h3 className="text-sm font-bold text-[#22242B] dark:text-white truncate">
-                            {card.title || q?.chartConfig.title || q?.name || 'Visual'}
+                          <h3 className="font-display text-[15px] font-bold tracking-tight text-slate-900 dark:text-white leading-snug truncate">
+                            {cardTitle}
                           </h3>
                           {(q?.chartConfig.subtitle || q?.description) && (
-                            <p className="text-[11px] text-[#7C8391] dark:text-slate-400 truncate">
+                            <p className="text-[12px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug line-clamp-1">
                               {q?.chartConfig.subtitle || q?.description}
                             </p>
                           )}
                         </div>
                       </div>
-                      <div className="flex items-center gap-1 shrink-0 no-print">
+
+                      {/* Subtle Hover-Reveal Action Controls */}
+                      <div className="flex items-center gap-1 shrink-0 opacity-30 group-hover/card:opacity-100 focus-within:opacity-100 transition-opacity duration-200 no-print">
+                        <GripVertical className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 cursor-grab mr-0.5" />
                         <button
                           type="button"
                           onClick={() => setFormatCardId((prev) => (prev === card.id ? null : card.id))}
                           title="Format Visual (Power BI Style)"
-                          className={`p-1 rounded border cursor-pointer ${
+                          className={`p-1 rounded-lg border cursor-pointer transition-colors ${
                             formatCardId === card.id
-                              ? 'border-[#509EE3] bg-[#EEF6FC] text-[#509EE3]'
-                              : 'border-[#E2E8F0] dark:border-slate-700 text-[#696E7B] hover:text-[#509EE3]'
+                              ? 'border-indigo-400 bg-indigo-50 text-indigo-600 dark:bg-indigo-500/20 dark:text-indigo-300'
+                              : 'border-slate-200 dark:border-slate-700 text-slate-500 hover:text-indigo-600 hover:border-indigo-300'
                           }`}
                         >
                           <Palette className="w-3 h-3" />
@@ -1284,7 +1383,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                         <button
                           onClick={() => cycleCardWidth(card.id)}
                           title="Resize width"
-                          className="px-1.5 py-0.5 rounded border border-[#E2E8F0] dark:border-slate-700 text-[10px] text-[#696E7B] hover:text-[#509EE3] cursor-pointer"
+                          className="px-1.5 py-0.5 rounded-lg border border-slate-200 dark:border-slate-700 text-[10px] font-semibold text-slate-500 hover:text-indigo-600 hover:border-indigo-300 cursor-pointer transition-colors tabular-nums"
                         >
                           {card.w}/12
                         </button>
@@ -1292,7 +1391,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                           <button
                             onClick={() => setFocusCard({ title: q.name, question: q, result: res })}
                             title="Expand"
-                            className="p-1 rounded border border-[#E2E8F0] dark:border-slate-700 text-[#696E7B] hover:text-[#509EE3] cursor-pointer"
+                            className="p-1 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-indigo-600 hover:border-indigo-300 cursor-pointer transition-colors"
                           >
                             <Maximize2 className="w-3 h-3" />
                           </button>
@@ -1300,7 +1399,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                         <button
                           onClick={() => removeCard(card.id)}
                           title="Remove"
-                          className="p-1 rounded border border-[#E2E8F0] dark:border-slate-700 text-[#696E7B] hover:text-rose-500 cursor-pointer"
+                          className="p-1 rounded-lg border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-rose-600 hover:border-rose-300 cursor-pointer transition-colors"
                         >
                           <Trash2 className="w-3 h-3" />
                         </button>
@@ -1394,16 +1493,21 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                     {card.drillFilter && detailsIdx >= 0 && activePageIdx !== detailsIdx && (
                       <button
                         onClick={() => drillThrough(card.drillFilter!)}
-                        className="mt-2 self-start text-[11px] font-bold text-[#509EE3] hover:underline inline-flex items-center gap-1 cursor-pointer no-print"
+                        className={`relative z-10 mt-3 self-start px-3 py-1 rounded-full border text-[11.5px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-all no-print ${theme.pill}`}
                       >
-                        <Table2 className="w-3.5 h-3.5" /> View details ({card.drillFilter.value})
+                        <Table2 className="w-3.5 h-3.5" />
+                        <span>View details ({card.drillFilter.value})</span>
+                        <ArrowRight className="w-3 h-3" />
                       </button>
                     )}
 
                     {/* The saved insight describes the unfiltered data, so hide it while filters are applied */}
                     {q?.aiInsight && !hasActiveFilters && (
-                      <div className="mt-2 pt-2 border-t border-dashed border-[#E8EDF3] dark:border-slate-800 text-[11px] text-[#696E7B] dark:text-slate-400">
-                        <span className="text-[#509EE3] font-semibold">Insight:</span> {q.aiInsight}
+                      <div className="relative z-10 mt-3.5 rounded-xl bg-slate-50/85 dark:bg-slate-950/55 border border-slate-100 dark:border-slate-800/80 px-3.5 py-2.5 flex items-start gap-2 text-[12px] leading-[1.6] text-slate-600 dark:text-slate-300">
+                        <Sparkles className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${theme.iconColor}`} />
+                        <p className="min-w-0">
+                          {highlightMetrics(q.aiInsight)}
+                        </p>
                       </div>
                     )}
                   </div>

@@ -482,15 +482,20 @@ const KpiVisual: React.FC<{
   const max = Math.max(...sparkValues.map(Math.abs), 1);
 
   return (
-    <div className="flex flex-col justify-between h-full py-1 px-1">
+    <div className="flex flex-col justify-between h-full py-1.5">
       <div>
         <div
-          className="text-3xl md:text-4xl font-extrabold tracking-tight tabular-nums"
+          className="font-display text-[34px] md:text-[38px] font-extrabold tracking-tight tabular-nums leading-none"
           style={{ color: darkMode ? '#f8fafc' : '#0f172a' }}
         >
           {formatMetricValue(val, config.numberFormat, config.currencySymbol)}
         </div>
-        {primaryY && <div className="mt-0.5 text-[11px] text-slate-400 capitalize">{primaryY.replace(/_/g, ' ')}</div>}
+        {primaryY && (
+          <div className="mt-2 inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+            <span className="w-1.5 h-1.5 rounded-full bg-indigo-500/75" />
+            <span>{labelOf(primaryY)}</span>
+          </div>
+        )}
         {delta !== undefined && delta !== null && Number.isFinite(delta) && (
           <div className="mt-2 flex items-center gap-2">
             <span
@@ -565,13 +570,16 @@ const MultiKpiVisual: React.FC<{
         return (
           <div
             key={c.name}
-            className="rounded-xl px-4 py-3 flex flex-col justify-center border"
-            style={{ background: `${color}1A`, borderColor: `${color}55` }}
+            className="rounded-xl px-4 py-3.5 flex flex-col justify-center border bg-white/80 dark:bg-slate-900/80 shadow-2xs hover:-translate-y-0.5 transition-all duration-200"
+            style={{ borderColor: `${color}40`, background: `${color}0D` }}
           >
-            <div className="text-2xl md:text-3xl font-extrabold tabular-nums text-[#22242B] dark:text-white truncate">
+            <div className="font-display text-2xl md:text-3xl font-extrabold tabular-nums text-slate-900 dark:text-white truncate">
               {fmtCell(c.name, row[c.name], config)}
             </div>
-            <div className="text-[11px] font-semibold uppercase tracking-wide text-[#696E7B] dark:text-slate-400 mt-0.5">{labelOf(c.name)}</div>
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 mt-1 flex items-center gap-1.5">
+              <span className="w-1.5 h-1.5 rounded-full shrink-0" style={{ background: color }} />
+              <span className="truncate">{labelOf(c.name)}</span>
+            </div>
           </div>
         );
       })}
