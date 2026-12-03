@@ -632,11 +632,14 @@ export async function generateOfflineInteractiveHtml(
     <footer class="footer" id="footer-text"></footer>
   </div>
 
-  <div id="focus-modal" class="modal">
+  <div id="focus-modal" class="modal" onclick="if(event.target===this)closeFocus()">
     <div class="modal-inner">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
-        <h3 id="focus-title">Focus View</h3>
-        <button class="btn" onclick="closeFocus()">Close</button>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;padding-bottom:10px;border-bottom:1px solid var(--border);">
+        <h3 id="focus-title" class="font-display" style="font-size:17px;font-weight:800;">Focus View</h3>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <select id="focus-type-select" class="slicer-select" style="padding:5px 10px;font-size:12px;"></select>
+          <button class="btn" onclick="closeFocus()">Close</button>
+        </div>
       </div>
       <div id="focus-chart" style="flex:1;width:100%;"></div>
     </div>
@@ -1369,16 +1372,15 @@ export async function generateOfflineInteractiveHtml(
           const typeSel = document.createElement('select');
           typeSel.className = 'slicer-select';
           typeSel.style.cssText = 'padding:3px 8px;font-size:11px;';
-          const typeOpts = ['bar', 'bar_horizontal', 'donut', 'pie', 'line', 'area', 'treemap', 'funnel', 'map', 'cards', 'table'];
-          typeSel.innerHTML = typeOpts.map(t => '<option value="' + t + '"' + (cfg.chartType === t ? ' selected' : '') + '>' + t.replace('_', ' ') + '</option>').join('');
+          const typeOpts = ['bar', 'bar_horizontal', 'bar_stacked', 'donut', 'pie', 'line', 'area', 'treemap', 'funnel', 'map', 'cards', 'table'];
+          typeSel.innerHTML = typeOpts.map(t => '<option value="' + t + '"' + (cfg.chartType === t ? ' selected' : '') + '>' + t.replace(/_/g, ' ') + '</option>').join('');
           typeSel.onchange = () => { CARD_TYPE_OVERRIDES[card.id] = typeSel.value; renderAll(); };
           actions.appendChild(typeSel);
-        }
-        if (cfg.chartType !== 'kpi' && cfg.chartType !== 'table' && cfg.chartType !== 'cards' && cfg.chartType !== 'multi_kpi') {
+
           const fBtn = document.createElement('button');
           fBtn.className = 'icon-btn';
           fBtn.textContent = 'Expand';
-          fBtn.onclick = () => openFocus(payload.title, cfg, rows);
+          fBtn.onclick = () => openFocus(card.id, payload.title, cfg, rows);
           actions.appendChild(fBtn);
         }
         if (actions.children.length > 0) head.appendChild(actions);
@@ -1587,16 +1589,50 @@ export async function generateOfflineInteractiveHtml(
     }
 
     let FOCUS_CHART = null;
-    function openFocus(title, cfg, rows) {
+    let FOCUS_CTX = null;
+    function renderFocusContent() {
+      if (!FOCUS_CTX) return;
+      const { cardId, baseCfg, rows } = FOCUS_CTX;
+      const overrides = window.__WTBI_CARD_TYPES__ || (window.__WTBI_CARD_TYPES__ = {});
+      const activeType = overrides[cardId] || baseCfg.chartType;
+      const cfg = Object.assign({}, baseCfg, { chartType: activeType });
+      const box = document.getElementById('focus-chart');
+      if (FOCUS_CHART) { FOCUS_CHART.dispose(); FOCUS_CHART = null; }
+      box.innerHTML = '';
+      if (activeType === 'table' || activeType === 'pivot') {
+        box.style.overflow = 'auto';
+        const cols = rows[0] ? Object.keys(rows[0]) : [];
+        const tbl = document.createElement('table');
+        tbl.innerHTML = '<thead><tr>' + cols.map(c => '<th>' + escHtml(c.replace(/_/g, ' ')) + '</th>').join('') + '</tr></thead><tbody>' +
+          rows.slice(0, 200).map(r => '<tr>' + cols.map(c => '<td>' + escHtml(typeof r[c] === 'number' ? fmtNum(r[c], /pct|share|percent/i.test(c) ? 'percent' : cfg.numberFormat, cfg.currencySymbol) : String(r[c] ?? '')) + '</td>').join('') + '</tr>').join('') + '</tbody>';
+        box.appendChild(tbl);
+      } else {
+        box.style.overflow = 'hidden';
+        FOCUS_CHART = echarts.init(box);
+        FOCUS_CHART.setOption(buildEChartsOption(cfg, rows));
+        requestAnimationFrame(() => { if (FOCUS_CHART) FOCUS_CHART.resize(); });
+      }
+    }
+    function openFocus(cardId, title, baseCfg, rows) {
+      FOCUS_CTX = { cardId, title, baseCfg, rows };
       document.getElementById('focus-title').textContent = title;
+      const sel = document.getElementById('focus-type-select');
+      const overrides = window.__WTBI_CARD_TYPES__ || (window.__WTBI_CARD_TYPES__ = {});
+      const curType = overrides[cardId] || baseCfg.chartType;
+      const typeOpts = ['bar', 'bar_horizontal', 'bar_stacked', 'donut', 'pie', 'line', 'area', 'treemap', 'funnel', 'map', 'table'];
+      sel.innerHTML = typeOpts.map(t => '<option value="' + t + '"' + (curType === t ? ' selected' : '') + '>' + t.replace(/_/g, ' ') + '</option>').join('');
+      sel.onchange = () => {
+        overrides[cardId] = sel.value;
+        renderFocusContent();
+        renderAll();
+      };
       document.getElementById('focus-modal').style.display = 'flex';
-      if (FOCUS_CHART) FOCUS_CHART.dispose();
-      FOCUS_CHART = echarts.init(document.getElementById('focus-chart'));
-      FOCUS_CHART.setOption(buildEChartsOption(cfg, rows));
+      renderFocusContent();
     }
     function closeFocus() {
       document.getElementById('focus-modal').style.display = 'none';
       if (FOCUS_CHART) { FOCUS_CHART.dispose(); FOCUS_CHART = null; }
+      FOCUS_CTX = null;
     }
 
     function boot(bundle) {
