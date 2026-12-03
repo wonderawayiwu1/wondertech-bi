@@ -71,7 +71,65 @@ interface OfflineDashboardBundle {
   cubeRows: Record<string, unknown>[];
   slicerOptions: Record<string, string[]>;
   cardData: Record<string, OfflineCardPayload>;
+  geoMaps: Record<string, unknown>;
   palettes: typeof COLOR_PALETTES;
+}
+
+/** Load any GeoJSON map packs referenced by map cards (or auto-matched by region names) so maps work 100% offline! */
+function collectInlineGeoMaps(cardData: Record<string, OfflineCardPayload>): Record<string, unknown> {
+  const geoDirCandidates = [
+    path.join(EXPORTER_REPO_ROOT, 'apps/web/public/geo'),
+    path.join(EXPORTER_REPO_ROOT, 'apps/web/dist/geo')
+  ];
+  const geoDir = geoDirCandidates.find((d) => fs.existsSync(path.join(d, 'manifest.json')));
+  if (!geoDir) return {};
+
+  const mapCards = Object.values(cardData).filter((c) => c.chartConfig.chartType === 'map');
+  if (mapCards.length === 0) return {};
+
+  let manifest: { maps?: { id: string; file: string; regions: string[] }[] } = {};
+  try {
+    manifest = JSON.parse(fs.readFileSync(path.join(geoDir, 'manifest.json'), 'utf8'));
+  } catch {
+    return {};
+  }
+  const packs = manifest.maps || [];
+  const norm = (s: string) => s.toLowerCase().replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, '');
+  const neededIds = new Set<string>();
+
+  for (const c of mapCards) {
+    if (c.chartConfig.geoMap && packs.some((p) => p.id === c.chartConfig.geoMap)) {
+      neededIds.add(c.chartConfig.geoMap);
+      continue;
+    }
+    // Auto-match best pack from rows
+    const textCols = c.columns.filter((col) => !/(INT|DOUBLE|FLOAT|DECIMAL|NUMERIC)/i.test(col.type)).map((col) => col.name);
+    let bestId = '';
+    let bestHits = 0;
+    for (const p of packs) {
+      const rSet = new Set(p.regions.map(norm));
+      for (const tc of textCols) {
+        const hits = c.rows.filter((r) => rSet.has(norm(String(r[tc] ?? '')))).length;
+        if (hits > bestHits) {
+          bestHits = hits;
+          bestId = p.id;
+        }
+      }
+    }
+    if (bestId) neededIds.add(bestId);
+  }
+
+  const out: Record<string, unknown> = {};
+  for (const id of neededIds) {
+    const p = packs.find((x) => x.id === id);
+    if (!p) continue;
+    try {
+      out[id] = JSON.parse(fs.readFileSync(path.join(geoDir, p.file), 'utf8'));
+    } catch {
+      // ignore missing file
+    }
+  }
+  return out;
 }
 
 async function buildCubeAndSlicers(workspaceId: string, dashboard: Dashboard): Promise<{
@@ -210,6 +268,7 @@ export async function generateOfflineInteractiveHtml(
   }
 
   const { totalSourceRows, cubeMode, cubeRows, slicerOptions } = await buildCubeAndSlicers(workspaceId, dashboard);
+  const geoMaps = collectInlineGeoMaps(cardData);
 
   const bundle: OfflineDashboardBundle = {
     exportedAt: new Date().toISOString(),
@@ -223,6 +282,7 @@ export async function generateOfflineInteractiveHtml(
     cubeRows,
     slicerOptions,
     cardData,
+    geoMaps,
     palettes: COLOR_PALETTES
   };
 
@@ -486,15 +546,104 @@ export async function generateOfflineInteractiveHtml(
       return card.rows || [];
     }
 
+    function inferFields(cfg, rows) {
+      const sample = rows[0] || {};
+      const keys = Object.keys(sample);
+      const isNum = (k) => typeof sample[k] === 'number' && !/(^id$|_id$|^sn$|^sno$)/i.test(k);
+      const numCols = keys.filter(isNum);
+      const textCols = keys.filter(k => !isNum(k) && !/(^id$|_id$|^sn$|^sno$)/i.test(k));
+      const xField = (cfg.xField && keys.includes(cfg.xField)) ? cfg.xField : (textCols[0] || keys[0] || '');
+      const validY = (cfg.yFields || []).filter(y => keys.includes(y));
+      const yFields = validY.length > 0 ? validY : (numCols.length > 0 ? numCols.slice(0, 2) : [keys[keys.length - 1]].filter(Boolean));
+      return { xField, yFields, yField: yFields[0] || '', numCols, textCols, keys };
+    }
+
+    const REGION_ALIASES = {
+      nctofdelhi: 'delhi', orissa: 'odisha', uttaranchal: 'uttarakhand', pondicherry: 'puducherry',
+      andamanandnicobar: 'andamanandnicobarislands', dadraandnagarhaveli: 'dadraandnagarhavelianddamananddiu',
+      usa: 'unitedstatesofamerica', us: 'unitedstatesofamerica', unitedstates: 'unitedstatesofamerica',
+      uk: 'unitedkingdom', greatbritain: 'unitedkingdom', russia: 'russianfederation'
+    };
+    function normRegion(s) {
+      const base = String(s || '').toLowerCase().replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, '');
+      return REGION_ALIASES[base] || base;
+    }
+
     function buildEChartsOption(cfg, rows) {
       const isDark = document.documentElement.getAttribute('data-theme') !== 'light';
       const txt = isDark ? '#cbd5e1' : '#334155';
       const gridLine = isDark ? '#1e293b' : '#e2e8f0';
       const palette = BUNDLE.palettes[cfg.palette] || BUNDLE.palettes.powerbi;
-      const xField = cfg.xField;
-      const yField = cfg.yFields[0];
+      const { xField, yFields, yField, numCols, textCols } = inferFields(cfg, rows);
       const labels = rows.map(r => String(r[xField] ?? ''));
       const vals = rows.map(r => Number(r[yField] ?? 0));
+
+      if (cfg.chartType === 'map') {
+        const geoIds = Object.keys(BUNDLE.geoMaps || {});
+        let chosenId = cfg.geoMap && BUNDLE.geoMaps[cfg.geoMap] ? cfg.geoMap : geoIds[0];
+        let matchedCol = xField;
+        let dataByGeo = new Map();
+        let countByGeo = new Map();
+
+        if (chosenId) {
+          const geo = BUNDLE.geoMaps[chosenId];
+          if (geo && !echarts.getMap(chosenId)) echarts.registerMap(chosenId, geo);
+          const geoNames = (geo.features || []).map(f => f.properties.name);
+          const geoByNorm = new Map(geoNames.map(n => [normRegion(n), n]));
+          for (const col of [xField, ...textCols]) {
+            const tmpData = new Map();
+            const tmpCnt = new Map();
+            for (const r of rows) {
+              const g = geoByNorm.get(normRegion(r[col]));
+              if (g) { tmpData.set(g, r); tmpCnt.set(g, (tmpCnt.get(g) || 0) + 1); }
+            }
+            if (tmpData.size > dataByGeo.size) { matchedCol = col; dataByGeo = tmpData; countByGeo = tmpCnt; }
+          }
+        }
+
+        if (dataByGeo.size > 0 && chosenId) {
+          const catCol = (cfg.colorField && textCols.includes(cfg.colorField))
+            ? cfg.colorField
+            : textCols.find(c => c !== matchedCol && new Set(rows.map(r => String(r[c]))).size <= 8);
+          const cats = catCol ? [...new Set(rows.map(r => String(r[catCol] ?? '')))] : [];
+          const colorOf = (cat) => (cfg.categoryColors && cfg.categoryColors[cat]) || palette[cats.indexOf(cat) % palette.length];
+          const valCol = numCols[0] || '';
+          const mapData = [...dataByGeo.entries()].map(([name, r]) => ({
+            name,
+            value: valCol ? Number(r[valCol] ?? 0) : (countByGeo.get(name) || 1),
+            ...(catCol ? { itemStyle: { areaColor: colorOf(String(r[catCol] ?? '')) } } : {})
+          }));
+          const maxV = Math.max(1, ...mapData.map(d => d.value));
+          return {
+            tooltip: {
+              trigger: 'item',
+              formatter: (p) => {
+                const r = dataByGeo.get(p.name);
+                if (!r) return '<strong>' + p.name + '</strong><br/>No data';
+                const cnt = countByGeo.get(p.name) || 1;
+                const lines = Object.entries(r).filter(([k]) => k !== matchedCol).map(([k, v]) => k.replace(/_/g, ' ') + ': <strong>' + fmtNum(v, 'number', cfg.currencySymbol) + '</strong>');
+                return '<strong>' + p.name + '</strong>' + (cnt > 1 ? '<br/>Records: <strong>' + cnt + '</strong>' : '') + '<br/>' + lines.join('<br/>');
+              }
+            },
+            visualMap: !catCol ? { min: 0, max: maxV, left: 8, bottom: 8, text: ['High', 'Low'], calculable: true, textStyle: { color: txt, fontSize: 10 }, inRange: { color: isDark ? ['#1e3a8a', '#60a5fa'] : ['#dbeafe', palette[0] || '#1d4ed8'] } } : undefined,
+            series: [{
+              type: 'map', map: chosenId, roam: true, layoutCenter: ['50%', '50%'], layoutSize: '92%',
+              itemStyle: { areaColor: isDark ? '#1e293b' : '#e2e8f0', borderColor: isDark ? '#0f172a' : '#fff', borderWidth: 0.6 },
+              emphasis: { label: { show: true, color: '#0f172a', fontSize: 10 }, itemStyle: { areaColor: '#facc15' } },
+              data: mapData
+            }]
+          };
+        }
+        // Fallback when granular sub-regions aren't in GeoJSON: clean horizontal bar chart!
+        const topRows = rows.slice(0, 20);
+        return {
+          color: palette, tooltip: { trigger: 'axis' },
+          grid: { containLabel: true, left: 16, right: 32, top: 20, bottom: 20 },
+          xAxis: { type: 'value', axisLabel: { color: txt }, splitLine: { lineStyle: { color: gridLine } } },
+          yAxis: { type: 'category', data: topRows.map(r => String(r[xField] ?? '')), axisLabel: { color: txt, interval: 0, width: 200, overflow: 'break' } },
+          series: [{ name: yField || 'Count', type: 'bar', itemStyle: { borderRadius: [0,5,5,0] }, data: topRows.map(r => Number(r[yField] ?? 1)) }]
+        };
+      }
 
       if (cfg.chartType === 'gauge') {
         const v = Number(rows[0]?.[yField] ?? 0);
@@ -581,13 +730,16 @@ export async function generateOfflineInteractiveHtml(
         };
       }
 
-      // Bar, Line, Area, Combo
-      const series = cfg.yFields.map((yf, idx) => ({
+      // Bar, Horizontal Bar, Stacked Bar, Line, Area, Combo
+      const isHorizontal = cfg.chartType === 'bar_horizontal';
+      const isStacked = cfg.chartType === 'bar_stacked' || cfg.chartType === 'area_stacked';
+      const series = yFields.map((yf) => ({
         name: yf,
-        type: (cfg.chartType === 'line' || cfg.chartType === 'area') ? 'line' : 'bar',
+        type: (cfg.chartType === 'line' || cfg.chartType === 'area' || cfg.chartType === 'area_stacked') ? 'line' : 'bar',
+        stack: isStacked ? 'stack1' : undefined,
         smooth: cfg.smoothLine !== false,
-        areaStyle: cfg.chartType === 'area' ? { opacity: 0.25 } : undefined,
-        itemStyle: { borderRadius: cfg.chartType.startsWith('bar') ? [5,5,0,0] : 0 },
+        areaStyle: (cfg.chartType === 'area' || cfg.chartType === 'area_stacked') ? { opacity: 0.25 } : undefined,
+        itemStyle: { borderRadius: isHorizontal ? [0,5,5,0] : (cfg.chartType.startsWith('bar') ? [5,5,0,0] : 0) },
         data: rows.map(r => Number(r[yf] ?? 0))
       }));
       if (cfg.chartType === 'combo' && cfg.secondaryYField) {
@@ -596,18 +748,24 @@ export async function generateOfflineInteractiveHtml(
           lineStyle: { width: 3 }, data: rows.map(r => Number(r[cfg.secondaryYField] ?? 0))
         });
       }
+      const catAxis = {
+        type: 'category', data: labels,
+        axisLabel: isHorizontal
+          ? { color: txt, interval: 0, width: 220, overflow: 'break', fontSize: 11 }
+          : { color: txt, interval: labels.length <= 20 ? 0 : 'auto', rotate: labels.length > 6 ? 32 : 0, fontSize: 10.5 }
+      };
+      const valAxis = { type: 'value', axisLabel: { color: txt }, splitLine: { lineStyle: { color: gridLine } } };
       return {
         color: palette,
         tooltip: { trigger: 'axis' },
         legend: { top: 0, textStyle: { color: txt } },
-        grid: { left: 58, right: cfg.secondaryYField ? 58 : 20, top: 36, bottom: 36 },
-        xAxis: { type: 'category', data: labels, axisLabel: { color: txt } },
-        yAxis: cfg.secondaryYField
-          ? [
-              { type: 'value', axisLabel: { color: txt }, splitLine: { lineStyle: { color: gridLine } } },
-              { type: 'value', axisLabel: { color: txt }, splitLine: { show: false } }
-            ]
-          : { type: 'value', axisLabel: { color: txt }, splitLine: { lineStyle: { color: gridLine } } },
+        grid: { containLabel: true, left: 16, right: cfg.secondaryYField ? 48 : 24, top: 36, bottom: 24 },
+        xAxis: isHorizontal ? valAxis : catAxis,
+        yAxis: isHorizontal
+          ? catAxis
+          : cfg.secondaryYField
+            ? [valAxis, { type: 'value', axisLabel: { color: txt }, splitLine: { show: false } }]
+            : valAxis,
         series
       };
     }
@@ -674,9 +832,25 @@ export async function generateOfflineInteractiveHtml(
         slicerEl.appendChild(rst);
       }
 
-      // Cards Grid
+      // Cards Grid (including Landing Page Hub!)
       const gridEl = document.getElementById('grid');
       gridEl.innerHTML = '';
+      if (page.kind === 'landing') {
+        const accents = ['#2563EB', '#16A34A', '#F97316', '#0EA5E9', '#7C3AED', '#E11D48'];
+        BUNDLE.dashboard.pages.forEach((p, idx) => {
+          if (p.kind === 'landing') return;
+          const hub = document.createElement('div');
+          hub.className = 'card';
+          hub.style.gridColumn = 'span 4';
+          hub.style.borderTop = '4px solid ' + accents[idx % accents.length];
+          hub.style.cursor = 'pointer';
+          hub.onclick = () => { ACTIVE_PAGE = idx; renderAll(); };
+          hub.innerHTML = '<div class="card-title" style="font-size:16px;margin-bottom:6px;">' + p.name + '</div><div class="card-sub" style="flex:1;">' + (p.description || (p.cards.length + ' interactive visuals')) + '</div><div style="margin-top:12px;font-size:12px;font-weight:700;color:' + accents[idx % accents.length] + ';">Open Dashboard →</div>';
+          gridEl.appendChild(hub);
+        });
+        return;
+      }
+
       for (const card of page.cards) {
         const payload = BUNDLE.cardData[card.id];
         if (!payload) continue;
@@ -692,7 +866,7 @@ export async function generateOfflineInteractiveHtml(
         head.innerHTML = '<div><div class="card-title">' + payload.title + '</div>' + (payload.subtitle ? '<div class="card-sub">' + payload.subtitle + '</div>' : '') + '</div>';
         const actions = document.createElement('div');
         actions.className = 'card-actions';
-        if (cfg.chartType !== 'kpi' && cfg.chartType !== 'table') {
+        if (cfg.chartType !== 'kpi' && cfg.chartType !== 'table' && cfg.chartType !== 'cards' && cfg.chartType !== 'multi_kpi') {
           const fBtn = document.createElement('button');
           fBtn.className = 'icon-btn';
           fBtn.textContent = 'Expand';
@@ -703,12 +877,56 @@ export async function generateOfflineInteractiveHtml(
         el.appendChild(head);
 
         if (cfg.chartType === 'kpi') {
-          const val = rows[0]?.[cfg.yFields[0]] ?? 0;
+          const { yField } = inferFields(cfg, rows);
+          const val = rows[0]?.[yField] ?? Object.values(rows[0] || {})[0] ?? 0;
           const wrap = document.createElement('div');
           wrap.className = 'kpi-wrap';
           const delta = cfg.kpiDeltaPercent;
           wrap.innerHTML = '<div class="kpi-value">' + fmtNum(val, cfg.numberFormat, cfg.currencySymbol) + '</div>' +
             (delta !== undefined ? '<div class="kpi-delta ' + (delta >= 0 ? 'pos' : 'neg') + '">' + (delta >= 0 ? '▲ +' : '▼ ') + delta + '% ' + (cfg.kpiComparisonText || '') + '</div>' : '');
+          el.appendChild(wrap);
+        } else if (cfg.chartType === 'multi_kpi') {
+          const row = rows[0] || {};
+          const pal = BUNDLE.palettes[cfg.palette] || BUNDLE.palettes.powerbi;
+          const wrap = document.createElement('div');
+          wrap.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;';
+          Object.entries(row).forEach(([k, v], i) => {
+            const c = pal[i % pal.length];
+            const tile = document.createElement('div');
+            tile.style.cssText = 'padding:14px;border-radius:12px;border:1px solid ' + c + '55;background:' + c + '18;';
+            tile.innerHTML = '<div style="font-size:24px;font-weight:800;">' + fmtNum(v, /pct|share|percent/i.test(k) ? 'percent' : cfg.numberFormat, cfg.currencySymbol) + '</div><div style="font-size:11px;font-weight:700;text-transform:uppercase;opacity:0.75;margin-top:4px;">' + k.replace(/_/g, ' ') + '</div>';
+            wrap.appendChild(tile);
+          });
+          el.appendChild(wrap);
+        } else if (cfg.chartType === 'cards') {
+          const { textCols, numCols } = inferFields(cfg, rows);
+          const pal = BUNDLE.palettes[cfg.palette] || BUNDLE.palettes.powerbi;
+          const isRecord = cfg.cardStyle === 'record' || (rows.length <= 4 && Object.keys(rows[0] || {}).length >= 4);
+          const wrap = document.createElement('div');
+          if (isRecord) {
+            wrap.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;';
+            const podiumColors = ['#16A34A', '#2563EB', '#F97316'];
+            rows.slice(0, 6).forEach((r, i) => {
+              const badge = textCols[0] ? String(r[textCols[0]] ?? '') : '';
+              const title = textCols[1] ? String(r[textCols[1]] ?? '') : badge;
+              const col = /won|winner|1st/i.test(badge) ? '#16A34A' : /2nd|3rd/i.test(badge) ? '#F97316' : /runner/i.test(badge) ? '#2563EB' : podiumColors[i % 3];
+              const cardDiv = document.createElement('div');
+              cardDiv.style.cssText = 'border:2px solid ' + col + ';border-radius:14px;overflow:hidden;text-align:center;';
+              const subHtml = textCols.slice(2).map(tc => '<div style="font-size:11px;color:#509EE3;font-weight:600;margin-top:3px;">' + String(r[tc] ?? '') + '</div>').join('');
+              const numHtml = numCols.map(nc => '<div style="display:flex;justify-content:space-between;font-size:12px;margin-top:4px;"><span style="opacity:0.75;">' + nc.replace(/_/g, ' ') + '</span><strong>' + fmtNum(r[nc], /pct|share|percent/i.test(nc) ? 'percent' : 'number', cfg.currencySymbol) + '</strong></div>').join('');
+              cardDiv.innerHTML = '<div style="background:' + col + ';color:#fff;padding:7px;font-weight:800;font-size:12px;text-transform:uppercase;">' + (badge || ('#' + (i + 1))) + '</div><div style="padding:14px;"><div style="font-size:15px;font-weight:800;">' + title + '</div>' + subHtml + '<div style="margin-top:10px;padding-top:8px;border-top:1px solid var(--border);">' + numHtml + '</div></div>';
+              wrap.appendChild(cardDiv);
+            });
+          } else {
+            wrap.style.cssText = 'display:flex;gap:10px;overflow-x:auto;padding-bottom:6px;';
+            rows.forEach((r, i) => {
+              const c = pal[i % pal.length];
+              const tile = document.createElement('div');
+              tile.style.cssText = 'min-width:104px;flex-shrink:0;border:1px solid var(--border);border-top:4px solid ' + c + ';border-radius:12px;padding:10px;text-align:center;';
+              tile.innerHTML = '<div style="font-size:11px;font-weight:700;">' + String(r[textCols[0]] ?? '').replace(/^.* - /, '') + '</div><div style="font-size:20px;font-weight:800;color:' + c + ';margin-top:4px;">' + fmtNum(r[numCols[0]], 'number', cfg.currencySymbol) + '</div>';
+              wrap.appendChild(tile);
+            });
+          }
           el.appendChild(wrap);
         } else if (cfg.chartType === 'table' || cfg.chartType === 'pivot') {
           const search = document.createElement('input');
