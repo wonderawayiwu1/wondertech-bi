@@ -670,11 +670,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-white/10 border border-white/10 text-[10.5px] font-semibold uppercase tracking-widest text-indigo-200 mb-2">
                   {activePage.name}
                 </div>
-                <div className="text-lg md:text-2xl font-bold tracking-tight text-white leading-snug">
+                <div className="font-display text-xl md:text-2xl font-extrabold tracking-tight text-white leading-snug">
                   {dashboard.name}
                 </div>
                 {activePage.description && (
-                  <div className="text-xs text-slate-300/90 mt-1 max-w-2xl leading-relaxed line-clamp-2">
+                  <div className="text-[13px] text-slate-300/95 mt-1.5 max-w-2xl leading-relaxed line-clamp-2 font-normal">
                     {activePage.description}
                   </div>
                 )}
@@ -740,32 +740,127 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                             ? PieChart
                             : BarChart3;
 
+                const themes = [
+                  {
+                    iconBg: 'from-indigo-500 to-blue-600',
+                    iconShadow: 'shadow-indigo-500/30',
+                    iconRing: 'ring-indigo-100 dark:ring-indigo-500/20',
+                    glow: 'bg-indigo-400/15',
+                    pill: 'bg-indigo-50 text-indigo-700 border-indigo-100/80 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-500/25',
+                    hoverBorder: 'hover:border-indigo-300/90 dark:hover:border-indigo-500/50',
+                    hoverShadow: 'hover:shadow-indigo-500/10',
+                    accentText: 'group-hover:text-indigo-600 dark:group-hover:text-indigo-400',
+                    ctaText: 'text-indigo-600 dark:text-indigo-400',
+                    ctaPill: 'bg-indigo-50 group-hover:bg-indigo-600 text-indigo-600 group-hover:text-white dark:bg-indigo-500/15 dark:text-indigo-300'
+                  },
+                  {
+                    iconBg: 'from-emerald-500 to-teal-600',
+                    iconShadow: 'shadow-emerald-500/30',
+                    iconRing: 'ring-emerald-100 dark:ring-emerald-500/20',
+                    glow: 'bg-emerald-400/15',
+                    pill: 'bg-emerald-50 text-emerald-700 border-emerald-100/80 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/25',
+                    hoverBorder: 'hover:border-emerald-300/90 dark:hover:border-emerald-500/50',
+                    hoverShadow: 'hover:shadow-emerald-500/10',
+                    accentText: 'group-hover:text-emerald-600 dark:group-hover:text-emerald-400',
+                    ctaText: 'text-emerald-600 dark:text-emerald-400',
+                    ctaPill: 'bg-emerald-50 group-hover:bg-emerald-600 text-emerald-600 group-hover:text-white dark:bg-emerald-500/15 dark:text-emerald-300'
+                  },
+                  {
+                    iconBg: 'from-sky-500 to-cyan-600',
+                    iconShadow: 'shadow-sky-500/30',
+                    iconRing: 'ring-sky-100 dark:ring-sky-500/20',
+                    glow: 'bg-sky-400/15',
+                    pill: 'bg-sky-50 text-sky-700 border-sky-100/80 dark:bg-sky-500/15 dark:text-sky-300 dark:border-sky-500/25',
+                    hoverBorder: 'hover:border-sky-300/90 dark:hover:border-sky-500/50',
+                    hoverShadow: 'hover:shadow-sky-500/10',
+                    accentText: 'group-hover:text-sky-600 dark:group-hover:text-sky-400',
+                    ctaText: 'text-sky-600 dark:text-sky-400',
+                    ctaPill: 'bg-sky-50 group-hover:bg-sky-600 text-sky-600 group-hover:text-white dark:bg-sky-500/15 dark:text-sky-300'
+                  },
+                  {
+                    iconBg: 'from-violet-500 to-purple-600',
+                    iconShadow: 'shadow-violet-500/30',
+                    iconRing: 'ring-violet-100 dark:ring-violet-500/20',
+                    glow: 'bg-violet-400/15',
+                    pill: 'bg-violet-50 text-violet-700 border-violet-100/80 dark:bg-violet-500/15 dark:text-violet-300 dark:border-violet-500/25',
+                    hoverBorder: 'hover:border-violet-300/90 dark:hover:border-violet-500/50',
+                    hoverShadow: 'hover:shadow-violet-500/10',
+                    accentText: 'group-hover:text-violet-600 dark:group-hover:text-violet-400',
+                    ctaText: 'text-violet-600 dark:text-violet-400',
+                    ctaPill: 'bg-violet-50 group-hover:bg-violet-600 text-violet-600 group-hover:text-white dark:bg-violet-500/15 dark:text-violet-300'
+                  },
+                  {
+                    iconBg: 'from-amber-500 to-orange-500',
+                    iconShadow: 'shadow-amber-500/30',
+                    iconRing: 'ring-amber-100 dark:ring-amber-500/20',
+                    glow: 'bg-amber-400/15',
+                    pill: 'bg-amber-50 text-amber-700 border-amber-100/80 dark:bg-amber-500/15 dark:text-amber-300 dark:border-amber-500/25',
+                    hoverBorder: 'hover:border-amber-300/90 dark:hover:border-amber-500/50',
+                    hoverShadow: 'hover:shadow-amber-500/10',
+                    accentText: 'group-hover:text-amber-600 dark:group-hover:text-amber-400',
+                    ctaText: 'text-amber-600 dark:text-amber-400',
+                    ctaPill: 'bg-amber-50 group-hover:bg-amber-500 text-amber-600 group-hover:text-white dark:bg-amber-500/15 dark:text-amber-300'
+                  },
+                  {
+                    iconBg: 'from-rose-500 to-pink-600',
+                    iconShadow: 'shadow-rose-500/30',
+                    iconRing: 'ring-rose-100 dark:ring-rose-500/20',
+                    glow: 'bg-rose-400/15',
+                    pill: 'bg-rose-50 text-rose-700 border-rose-100/80 dark:bg-rose-500/15 dark:text-rose-300 dark:border-rose-500/25',
+                    hoverBorder: 'hover:border-rose-300/90 dark:hover:border-rose-500/50',
+                    hoverShadow: 'hover:shadow-rose-500/10',
+                    accentText: 'group-hover:text-rose-600 dark:group-hover:text-rose-400',
+                    ctaText: 'text-rose-600 dark:text-rose-400',
+                    ctaPill: 'bg-rose-50 group-hover:bg-rose-600 text-rose-600 group-hover:text-white dark:bg-rose-500/15 dark:text-rose-300'
+                  }
+                ];
+                const theme = themes[(idx > 0 ? idx - 1 : idx) % themes.length];
+
                 return (
                   <button
                     key={p.id}
                     onClick={() => goToPage(idx)}
-                    style={{ animationDelay: `${idx * 55}ms` }}
-                    className="wt-fade-up group relative text-center rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900/95 p-6 shadow-2xs hover:shadow-xl hover:shadow-indigo-500/5 hover:border-indigo-300 dark:hover:border-indigo-500/40 hover:-translate-y-1 transition-all duration-300 cursor-pointer flex flex-col items-center"
+                    style={{ animationDelay: `${idx * 65}ms` }}
+                    className={`wt-fade-up wt-card-sheen group relative overflow-hidden text-center rounded-2xl border border-slate-200/85 dark:border-slate-800 bg-white dark:bg-slate-900/95 px-6 py-7 shadow-2xs hover:shadow-xl ${theme.hoverShadow} ${theme.hoverBorder} hover:-translate-y-1.5 transition-all duration-300 cursor-pointer flex flex-col items-center`}
                   >
-                    <span className="absolute top-4 right-4 text-[10.5px] font-semibold px-2.5 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
+                    {/* Soft ambient color glow behind the icon */}
+                    <div
+                      className={`pointer-events-none absolute -top-10 left-1/2 -translate-x-1/2 w-36 h-28 rounded-full ${theme.glow} blur-2xl opacity-75 group-hover:opacity-100 group-hover:scale-125 transition-all duration-500`}
+                    />
+
+                    {/* Tinted visual count pill */}
+                    <span className={`absolute top-4 right-4 z-10 text-[11px] font-semibold px-2.5 py-0.5 rounded-full border ${theme.pill}`}>
                       {p.cards.length} {p.cards.length === 1 ? 'visual' : 'visuals'}
                     </span>
 
-                    <div className="w-14 h-14 rounded-2xl bg-slate-50 dark:bg-slate-800/80 border border-slate-200/70 dark:border-slate-700/70 group-hover:bg-indigo-600 group-hover:border-indigo-600 group-hover:scale-110 group-hover:shadow-md group-hover:shadow-indigo-500/25 flex items-center justify-center text-slate-700 dark:text-slate-200 group-hover:text-white transition-all duration-300 mb-4 mt-1">
-                      <PageIcon className="w-6 h-6 transition-transform duration-300 group-hover:scale-105" />
+                    {/* Catchy gradient icon badge with gentle continuous float + spring hover */}
+                    <div
+                      style={{ animationDelay: `${idx * 0.45}s` }}
+                      className="wt-icon-float relative z-10 mb-5 mt-2"
+                    >
+                      <div
+                        className={`w-14 h-14 rounded-2xl bg-gradient-to-br ${theme.iconBg} ring-4 ${theme.iconRing} shadow-lg ${theme.iconShadow} group-hover:scale-110 group-hover:-rotate-6 flex items-center justify-center text-white transition-all duration-300 ease-out`}
+                      >
+                        <PageIcon className="w-6 h-6 stroke-[2.1] transition-transform duration-300 group-hover:scale-110" />
+                      </div>
                     </div>
 
-                    <div className="text-[15px] font-bold tracking-tight text-slate-900 dark:text-white group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors">
+                    {/* Crisp Display Title */}
+                    <div className={`relative z-10 font-display text-[16px] font-bold tracking-tight text-slate-900 dark:text-white ${theme.accentText} transition-colors`}>
                       {p.name}
                     </div>
 
-                    <div className="text-xs text-slate-500 dark:text-slate-400 mt-2 leading-relaxed line-clamp-3 max-w-[280px] flex-1">
+                    {/* Clean, high-legibility description */}
+                    <div className="relative z-10 text-[13px] font-normal text-slate-600 dark:text-slate-300/90 mt-2 leading-[1.6] line-clamp-3 max-w-[300px] flex-1">
                       {p.description || `Explore ${p.cards.length} interactive visuals and drill-through metrics.`}
                     </div>
 
-                    <div className="mt-5 pt-3.5 border-t border-slate-100 dark:border-slate-800/80 w-full flex items-center justify-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 group-hover:text-indigo-600 dark:group-hover:text-indigo-400 transition-colors">
-                      <span>Explore View</span>
-                      <ArrowRight className="w-3.5 h-3.5 transition-transform duration-200 group-hover:translate-x-1" />
+                    {/* Interactive Explore footer with animated pill arrow */}
+                    <div className="relative z-10 mt-5 pt-4 border-t border-slate-100 dark:border-slate-800/80 w-full flex items-center justify-center gap-2 text-[12.5px] font-semibold text-slate-700 dark:text-slate-200 transition-colors">
+                      <span className={`${theme.accentText} transition-colors`}>Explore View</span>
+                      <span className={`w-5 h-5 rounded-full flex items-center justify-center transition-all duration-300 ${theme.ctaPill}`}>
+                        <ArrowRight className="w-3 h-3 transition-transform duration-300 group-hover:translate-x-0.5" />
+                      </span>
                     </div>
                   </button>
                 );
@@ -775,19 +870,19 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
           {/* Executive Summary Banner (first page only) */}
           {dashboard.executiveSummary && (activePageIdx === 0 || activePage?.kind === 'landing') && (
-            <div className="rounded-2xl border border-[#E8EDF3] dark:border-slate-800 bg-white dark:bg-slate-900 p-5 shadow-2xs print-card">
-              <div className="text-[11px] font-extrabold uppercase tracking-wider text-[#509EE3] flex items-center gap-1.5 mb-1">
+            <div className="rounded-2xl border border-slate-200/85 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-2xs print-card wt-fade-up">
+              <div className="text-[11px] font-bold uppercase tracking-widest text-indigo-600 dark:text-indigo-400 flex items-center gap-1.5 mb-2">
                 <Sparkles className="w-3.5 h-3.5" /> Executive Summary • {dashboard.clientSubtitle || dashboard.name}
               </div>
-              <p className="text-xs md:text-sm text-[#3B3F4C] dark:text-slate-200 leading-relaxed">{dashboard.executiveSummary}</p>
+              <p className="text-[13.5px] text-slate-700 dark:text-slate-200 leading-[1.65]">{dashboard.executiveSummary}</p>
               {dashboard.recommendations && dashboard.recommendations.length > 0 && (
-                <div className="mt-3 grid md:grid-cols-3 gap-2.5">
+                <div className="mt-4 grid md:grid-cols-3 gap-3">
                   {dashboard.recommendations.map((rec, i) => (
                     <div
                       key={i}
-                      className="text-[11.5px] px-3.5 py-2.5 rounded-xl bg-[#F9FBFC] dark:bg-slate-950 border border-[#E8EDF3] dark:border-slate-800"
+                      className="text-[12.5px] leading-relaxed px-4 py-3 rounded-xl bg-slate-50/90 dark:bg-slate-950/70 border border-slate-200/75 dark:border-slate-800 text-slate-700 dark:text-slate-300"
                     >
-                      <span className="font-bold text-[#509EE3] mr-1">#{i + 1}</span> {rec}
+                      <span className="font-display font-bold text-indigo-600 dark:text-indigo-400 mr-1.5">0{i + 1}.</span> {rec}
                     </div>
                   ))}
                 </div>
