@@ -497,9 +497,36 @@ export async function applyDataPrepTransform(
   op:
     | { type: 'rename_column'; table: string; column: string; newName: string }
     | { type: 'drop_column'; table: string; column: string }
+    | { type: 'duplicate_column'; table: string; column: string; newName: string }
     | { type: 'cast_numeric'; table: string; column: string }
+    | { type: 'cast_int'; table: string; column: string }
+    | { type: 'cast_text'; table: string; column: string }
     | { type: 'cast_date'; table: string; column: string }
     | { type: 'trim'; table: string; column: string }
+    | { type: 'text_case'; table: string; column: string; mode: 'upper' | 'lower' | 'title' }
+    | { type: 'replace_value'; table: string; column: string; findValue: string; replaceWith: string }
+    | { type: 'split_column'; table: string; column: string; delimiter: string }
+    | { type: 'remove_empty_rows'; table: string; column: string }
+    | {
+        type: 'filter_rows';
+        table: string;
+        column: string;
+        operator: 'equals' | 'not_equals' | 'contains' | 'not_contains' | 'gt' | 'lt' | 'in' | 'not_in';
+        value: string | string[];
+      }
+    | { type: 'sort_table'; table: string; column: string; direction: 'ASC' | 'DESC' }
+    | {
+        type: 'group_by';
+        table: string;
+        groupColumns: string[];
+        aggColumn: string;
+        aggFunc: 'SUM' | 'AVG' | 'COUNT' | 'MIN' | 'MAX' | 'COUNT_DISTINCT';
+        outputColumn: string;
+        outputTable: string;
+      }
+    | { type: 'rename_table'; table: string; newName: string }
+    | { type: 'duplicate_table'; table: string; newName: string }
+    | { type: 'drop_table'; table: string }
     | { type: 'dedupe'; table: string }
     | { type: 'fill_null'; table: string; column: string; fillValue: string }
     | { type: 'calculated_column'; table: string; newColumn: string; expression: string }
@@ -515,14 +542,91 @@ export async function applyDataPrepTransform(
     case 'drop_column':
       sql = `ALTER TABLE ${quoteIdent(op.table)} DROP COLUMN ${quoteIdent(op.column)}`;
       break;
+    case 'duplicate_column':
+      sql = `CREATE OR REPLACE TABLE ${quoteIdent(op.table)} AS SELECT *, ${quoteIdent(op.column)} AS ${quoteIdent(op.newName)} FROM ${quoteIdent(op.table)}`;
+      break;
     case 'cast_numeric':
       sql = `CREATE OR REPLACE TABLE ${quoteIdent(op.table)} AS SELECT * REPLACE (TRY_CAST(regexp_replace(CAST(${quoteIdent(op.column)} AS VARCHAR), '[^0-9.\\-]', '', 'g') AS DOUBLE) AS ${quoteIdent(op.column)}) FROM ${quoteIdent(op.table)}`;
+      break;
+    case 'cast_int':
+      sql = `CREATE OR REPLACE TABLE ${quoteIdent(op.table)} AS SELECT * REPLACE (TRY_CAST(ROUND(TRY_CAST(regexp_replace(CAST(${quoteIdent(op.column)} AS VARCHAR), '[^0-9.\\-]', '', 'g') AS DOUBLE)) AS BIGINT) AS ${quoteIdent(op.column)}) FROM ${quoteIdent(op.table)}`;
+      break;
+    case 'cast_text':
+      sql = `CREATE OR REPLACE TABLE ${quoteIdent(op.table)} AS SELECT * REPLACE (CAST(${quoteIdent(op.column)} AS VARCHAR) AS ${quoteIdent(op.column)}) FROM ${quoteIdent(op.table)}`;
       break;
     case 'cast_date':
       sql = `CREATE OR REPLACE TABLE ${quoteIdent(op.table)} AS SELECT * REPLACE (TRY_CAST(${quoteIdent(op.column)} AS DATE) AS ${quoteIdent(op.column)}) FROM ${quoteIdent(op.table)}`;
       break;
     case 'trim':
       sql = `CREATE OR REPLACE TABLE ${quoteIdent(op.table)} AS SELECT * REPLACE (TRIM(CAST(${quoteIdent(op.column)} AS VARCHAR)) AS ${quoteIdent(op.column)}) FROM ${quoteIdent(op.table)}`;
+      break;
+    case 'text_case': {
+      const expr =
+        op.mode === 'upper'
+          ? `UPPER(CAST(${quoteIdent(op.column)} AS VARCHAR))`
+          : op.mode === 'lower'
+            ? `LOWER(CAST(${quoteIdent(op.column)} AS VARCHAR))`
+            : `UPPER(SUBSTR(CAST(${quoteIdent(op.column)} AS VARCHAR), 1, 1)) || LOWER(SUBSTR(CAST(${quoteIdent(op.column)} AS VARCHAR), 2))`;
+      sql = `CREATE OR REPLACE TABLE ${quoteIdent(op.table)} AS SELECT * REPLACE (${expr} AS ${quoteIdent(op.column)}) FROM ${quoteIdent(op.table)}`;
+      break;
+    }
+    case 'replace_value':
+      sql = `CREATE OR REPLACE TABLE ${quoteIdent(op.table)} AS SELECT * REPLACE (REPLACE(CAST(${quoteIdent(op.column)} AS VARCHAR), ${escapeSqlLiteral(op.findValue)}, ${escapeSqlLiteral(op.replaceWith)}) AS ${quoteIdent(op.column)}) FROM ${quoteIdent(op.table)}`;
+      break;
+    case 'split_column': {
+      const d = escapeSqlLiteral(op.delimiter || ',');
+      sql = `CREATE OR REPLACE TABLE ${quoteIdent(op.table)} AS SELECT *, TRIM(SPLIT_PART(CAST(${quoteIdent(op.column)} AS VARCHAR), ${d}, 1)) AS ${quoteIdent(`${op.column}_1`)}, TRIM(SPLIT_PART(CAST(${quoteIdent(op.column)} AS VARCHAR), ${d}, 2)) AS ${quoteIdent(`${op.column}_2`)} FROM ${quoteIdent(op.table)}`;
+      break;
+    }
+    case 'remove_empty_rows':
+      sql = `CREATE OR REPLACE TABLE ${quoteIdent(op.table)} AS SELECT * FROM ${quoteIdent(op.table)} WHERE ${quoteIdent(op.column)} IS NOT NULL AND TRIM(CAST(${quoteIdent(op.column)} AS VARCHAR)) <> ''`;
+      break;
+    case 'filter_rows': {
+      const c = quoteIdent(op.column);
+      let cond = '1=1';
+      if (op.operator === 'in' || op.operator === 'not_in') {
+        const vals = Array.isArray(op.value) ? op.value : String(op.value).split(',').map((s) => s.trim());
+        const list = vals.map(escapeSqlLiteral).join(', ');
+        cond = op.operator === 'in' ? `CAST(${c} AS VARCHAR) IN (${list})` : `CAST(${c} AS VARCHAR) NOT IN (${list})`;
+      } else if (op.operator === 'contains') {
+        cond = `CAST(${c} AS VARCHAR) ILIKE ${escapeSqlLiteral(`%${op.value}%`)}`;
+      } else if (op.operator === 'not_contains') {
+        cond = `CAST(${c} AS VARCHAR) NOT ILIKE ${escapeSqlLiteral(`%${op.value}%`)}`;
+      } else if (op.operator === 'gt') {
+        cond = `TRY_CAST(${c} AS DOUBLE) > ${Number(op.value) || 0}`;
+      } else if (op.operator === 'lt') {
+        cond = `TRY_CAST(${c} AS DOUBLE) < ${Number(op.value) || 0}`;
+      } else if (op.operator === 'not_equals') {
+        cond = `CAST(${c} AS VARCHAR) <> ${escapeSqlLiteral(op.value)}`;
+      } else {
+        cond = `CAST(${c} AS VARCHAR) = ${escapeSqlLiteral(op.value)}`;
+      }
+      sql = `CREATE OR REPLACE TABLE ${quoteIdent(op.table)} AS SELECT * FROM ${quoteIdent(op.table)} WHERE ${cond}`;
+      break;
+    }
+    case 'sort_table':
+      sql = `CREATE OR REPLACE TABLE ${quoteIdent(op.table)} AS SELECT * FROM ${quoteIdent(op.table)} ORDER BY ${quoteIdent(op.column)} ${op.direction === 'DESC' ? 'DESC' : 'ASC'} NULLS LAST`;
+      break;
+    case 'group_by': {
+      const grpCols = op.groupColumns.map(quoteIdent).join(', ');
+      const aggExpr =
+        op.aggFunc === 'COUNT_DISTINCT'
+          ? `COUNT(DISTINCT ${quoteIdent(op.aggColumn)})`
+          : op.aggFunc === 'COUNT'
+            ? `COUNT(${quoteIdent(op.aggColumn)})`
+            : `ROUND(${op.aggFunc}(TRY_CAST(${quoteIdent(op.aggColumn)} AS DOUBLE)), 2)`;
+      const dest = op.outputTable || `${op.table}_grouped`;
+      sql = `CREATE OR REPLACE TABLE ${quoteIdent(dest)} AS SELECT ${grpCols}, ${aggExpr} AS ${quoteIdent(op.outputColumn || `${op.aggFunc.toLowerCase()}_${op.aggColumn}`)} FROM ${quoteIdent(op.table)} GROUP BY ${grpCols}`;
+      break;
+    }
+    case 'rename_table':
+      sql = `ALTER TABLE ${quoteIdent(op.table)} RENAME TO ${quoteIdent(op.newName)}`;
+      break;
+    case 'duplicate_table':
+      sql = `CREATE OR REPLACE TABLE ${quoteIdent(op.newName)} AS SELECT * FROM ${quoteIdent(op.table)}`;
+      break;
+    case 'drop_table':
+      sql = `DROP TABLE IF EXISTS ${quoteIdent(op.table)}`;
       break;
     case 'dedupe':
       sql = `CREATE OR REPLACE TABLE ${quoteIdent(op.table)} AS SELECT DISTINCT * FROM ${quoteIdent(op.table)}`;

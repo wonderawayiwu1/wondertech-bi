@@ -13,7 +13,17 @@ import {
   RefreshCw,
   Merge,
   Cloud,
-  Play
+  Play,
+  ArrowUpDown,
+  Filter,
+  Copy,
+  Calculator,
+  Edit3,
+  FileText,
+  ChevronDown,
+  X,
+  Scissors,
+  Replace
 } from 'lucide-react';
 import type { TableSchema, CleaningSuggestion, QueryResult, PrepStep, CloudConnectorSource, CloudConnectorKind } from '@wondertech/shared';
 import { apiFetch } from '../api';
@@ -56,7 +66,7 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
   const [extTables, setExtTables] = useState<string[]>([]);
   const [selectedExtTables, setSelectedExtTables] = useState<string[]>([]);
 
-  // Power Query Merge / Calculated Column
+  // Power Query Merge / Calculated Column / Power BI Ribbon & Enter Data
   const [calcCol, setCalcCol] = useState({ newColumn: 'profit_margin_pct', expression: 'ROUND(100.0 * profit / NULLIF(revenue, 0), 2)' });
   const [mergeCfg, setMergeCfg] = useState({ leftTable: '', rightTable: '', leftKey: '', rightKey: '', joinType: 'LEFT' as 'LEFT' | 'INNER' | 'FULL', outputTable: 'joined_master' });
   const [appendTables, setAppendTables] = useState<string[]>([]);
@@ -64,6 +74,34 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
   const [customPrepSql, setCustomPrepSql] = useState('');
   const [benchRows, setBenchRows] = useState(1000000);
   const [benchBusy, setBenchBusy] = useState(false);
+
+  // Power BI Enter Data (Paste Table), Column Selection, Column Filter Popover, Group By & Measures
+  const [enterDataOpen, setEnterDataOpen] = useState(false);
+  const [enterTableName, setEnterTableName] = useState('custom_table');
+  const [enterContent, setEnterContent] = useState('region,category,revenue,profit\nNorth America,Technology,125000,42000\nEurope,Furniture,88000,26500\nAsia Pacific,Services,143000,61000');
+  const [enterBusy, setEnterBusy] = useState(false);
+
+  const [selectedCol, setSelectedCol] = useState<string>('');
+  const [colMenuOpen, setColMenuOpen] = useState<string | null>(null);
+  const [colMenuSearch, setColMenuSearch] = useState('');
+  const [colMenuSelectedVals, setColMenuSelectedVals] = useState<string[]>([]);
+
+  const [groupByOpen, setGroupByOpen] = useState(false);
+  const [groupByCfg, setGroupByCfg] = useState({
+    groupCol: '',
+    aggCol: '',
+    aggFunc: 'SUM' as 'SUM' | 'AVG' | 'COUNT' | 'MIN' | 'MAX' | 'COUNT_DISTINCT',
+    outputCol: 'total_metric',
+    outputTable: ''
+  });
+
+  const [measureOpen, setMeasureOpen] = useState(false);
+  const [measureForm, setMeasureForm] = useState({
+    name: 'Total Revenue',
+    expression: 'SUM(revenue)',
+    format: 'number' as 'number' | 'currency' | 'percent',
+    description: ''
+  });
 
   const loadAll = async () => {
     const t = await apiFetch<TableSchema[]>(`/api/v1/workspaces/${workspaceId}/tables`);
@@ -131,12 +169,71 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
     try {
       await apiFetch(`/api/v1/workspaces/${workspaceId}/prep`, {
         method: 'POST',
-        body: JSON.stringify(payload)
+        body: JSON.stringify({ ...payload, _label: label })
       });
       setStatusMsg(`Applied: ${label}`);
       await loadAll();
+      const targetTbl =
+        payload.type === 'rename_table' && typeof payload.newName === 'string'
+          ? payload.newName
+          : selectedTable;
+      if (payload.type === 'rename_table' && typeof payload.newName === 'string') {
+        setSelectedTable(payload.newName);
+      }
+      if (targetTbl && payload.type !== 'drop_table') {
+        apiFetch<QueryResult>(`/api/v1/workspaces/${workspaceId}/tables/${encodeURIComponent(targetTbl)}/preview?limit=100`)
+          .then(setPreview)
+          .catch(() => {});
+      }
     } catch (err) {
       setStatusMsg(`Transform failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const submitEnterData = async () => {
+    if (!enterContent.trim()) return;
+    setEnterBusy(true);
+    setStatusMsg(`Creating table "${enterTableName || 'custom_table'}" from pasted data...`);
+    try {
+      const res = await apiFetch<{ tablesCreated: TableSchema[] }>(
+        `/api/v1/workspaces/${workspaceId}/data/enter`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ tableName: enterTableName.trim() || 'custom_table', content: enterContent })
+        }
+      );
+      setStatusMsg(
+        `Created table "${res.tablesCreated[0]?.name || enterTableName}" (${res.tablesCreated[0]?.rowCount?.toLocaleString() || 0} rows) in DuckDB!`
+      );
+      setEnterDataOpen(false);
+      await loadAll();
+      if (res.tablesCreated[0]?.name) setSelectedTable(res.tablesCreated[0].name);
+    } catch (err) {
+      setStatusMsg(`Enter Data error: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setEnterBusy(false);
+    }
+  };
+
+  const createSemanticMeasure = async () => {
+    if (!measureForm.name.trim() || !measureForm.expression.trim()) return;
+    setStatusMsg(`Saving semantic measure "${measureForm.name}"...`);
+    try {
+      await apiFetch(`/api/v1/workspaces/${workspaceId}/measures`, {
+        method: 'POST',
+        body: JSON.stringify({
+          name: measureForm.name.trim(),
+          expression: measureForm.expression.trim(),
+          table: selectedTable || undefined,
+          format: measureForm.format,
+          description: measureForm.description.trim() || `Custom measure on ${selectedTable}`
+        })
+      });
+      setStatusMsg(`Saved Measure "${measureForm.name}" to workspace Semantic Model!`);
+      setMeasureOpen(false);
+      setMeasureForm({ name: '', expression: '', format: 'number', description: '' });
+    } catch (err) {
+      setStatusMsg(`Measure error: ${err instanceof Error ? err.message : String(err)}`);
     }
   };
 
@@ -289,22 +386,120 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
             )}
           </div>
 
-          <label className="flex flex-col items-center justify-center border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-blue-500 rounded-xl p-8 cursor-pointer transition bg-slate-50/50 dark:bg-slate-950/40">
-            <UploadCloud className="w-10 h-10 text-blue-500 mb-2" />
-            <span className="text-sm font-bold">
-              {uploading ? 'Ingesting with DuckDB C++ engine...' : 'Drop up to 25 files here — CSV, Excel (.xlsx), Parquet, or JSON'}
+          <label className="flex flex-col items-center justify-center border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-indigo-500 rounded-xl p-7 cursor-pointer transition bg-slate-50/60 dark:bg-slate-950/40">
+            <UploadCloud className="w-10 h-10 text-indigo-600 dark:text-indigo-400 mb-2" />
+            <span className="font-display text-sm font-bold text-slate-900 dark:text-white text-center">
+              {uploading
+                ? 'Ingesting with DuckDB parallel engine...'
+                : 'Drop up to 25 files — CSV, Excel (.xlsx/.xls/.ods), Text (.txt/.tsv/.log), SQL (.sql), SQLite (.db), Parquet, JSON, XML'}
             </span>
-            <span className="text-xs text-slate-400 mt-1">
-              Supports multi-file client deliverables (e.g., 10 monthly spreadsheets) &amp; multi-million row CSV/Parquet files.
+            <span className="text-xs text-slate-500 dark:text-slate-400 mt-1 text-center">
+              Auto-detects delimiters, unwraps nested JSON/XML, executes SQL dumps, attaches SQLite/DuckDB files, and handles 10M+ rows.
             </span>
             <input
               type="file"
               multiple
-              accept=".csv,.tsv,.xlsx,.xls,.parquet,.json,.ndjson,.jsonl"
+              accept=".csv,.tsv,.txt,.dat,.psv,.log,.xlsx,.xls,.xlsb,.ods,.fods,.parquet,.pq,.json,.ndjson,.jsonl,.xml,.sql,.sqlite,.sqlite3,.db,.duckdb"
               className="hidden"
               onChange={(e) => handleFiles(e.target.files)}
             />
           </label>
+
+          {/* Power BI-Style "Get Data" Quick-Connect Strip */}
+          <div className="mt-4 pt-4 border-t border-slate-100 dark:border-slate-800">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-2.5">
+              Power BI &ldquo;Get Data&rdquo; — All Supported Sources
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+              <button
+                type="button"
+                onClick={() => setEnterDataOpen((v) => !v)}
+                className={`p-3 rounded-xl border text-left transition cursor-pointer ${
+                  enterDataOpen
+                    ? 'border-indigo-400 bg-indigo-50/70 dark:bg-indigo-500/15'
+                    : 'border-slate-200 dark:border-slate-800 hover:border-indigo-300 bg-white dark:bg-slate-900'
+                }`}
+              >
+                <FileText className="w-5 h-5 text-indigo-600 dark:text-indigo-400 mb-1.5" />
+                <div className="text-xs font-bold text-slate-900 dark:text-white">Enter / Paste Data</div>
+                <div className="text-[10.5px] text-slate-500 mt-0.5">Paste Excel/CSV/TSV</div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab('external')}
+                className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 hover:border-emerald-300 bg-white dark:bg-slate-900 text-left transition cursor-pointer"
+              >
+                <Database className="w-5 h-5 text-emerald-600 dark:text-emerald-400 mb-1.5" />
+                <div className="text-xs font-bold text-slate-900 dark:text-white">Live SQL DBs</div>
+                <div className="text-[10.5px] text-slate-500 mt-0.5">Postgres, MySQL, SQLite</div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab('cloud')}
+                className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 hover:border-sky-300 bg-white dark:bg-slate-900 text-left transition cursor-pointer"
+              >
+                <Cloud className="w-5 h-5 text-sky-600 dark:text-sky-400 mb-1.5" />
+                <div className="text-xs font-bold text-slate-900 dark:text-white">Web / OData / Sheets</div>
+                <div className="text-[10.5px] text-slate-500 mt-0.5">REST JSON, CSV, S3</div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab('prep')}
+                className="p-3 rounded-xl border border-slate-200 dark:border-slate-800 hover:border-violet-300 bg-white dark:bg-slate-900 text-left transition cursor-pointer"
+              >
+                <Wand2 className="w-5 h-5 text-violet-600 dark:text-violet-400 mb-1.5" />
+                <div className="text-xs font-bold text-slate-900 dark:text-white">Power Query Editor</div>
+                <div className="text-[10.5px] text-slate-500 mt-0.5">Transform &amp; Clean</div>
+              </button>
+              <div className="p-3 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 text-left">
+                <Layers className="w-5 h-5 text-amber-500 mb-1.5" />
+                <div className="text-xs font-bold text-slate-900 dark:text-white">SQL &amp; DB Files</div>
+                <div className="text-[10.5px] text-slate-500 mt-0.5">.sql, .db, .duckdb</div>
+              </div>
+              <div className="p-3 rounded-xl border border-slate-200/80 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/40 text-left">
+                <TableIcon className="w-5 h-5 text-rose-500 mb-1.5" />
+                <div className="text-xs font-bold text-slate-900 dark:text-white">Text / XML / JSON</div>
+                <div className="text-[10.5px] text-slate-500 mt-0.5">.txt, .xml, .parquet</div>
+              </div>
+            </div>
+          </div>
+
+          {/* Inline Power BI "Enter Data" Paste Table Panel */}
+          {enterDataOpen && (
+            <div className="mt-4 p-4 rounded-xl border border-indigo-200 dark:border-indigo-500/35 bg-indigo-50/40 dark:bg-indigo-950/20 space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="text-xs font-bold text-indigo-700 dark:text-indigo-300 flex items-center gap-1.5">
+                  <FileText className="w-4 h-4" /> Enter Data — Paste CSV, TSV, Pipe, or Excel Rows Directly
+                </div>
+                <button type="button" onClick={() => setEnterDataOpen(false)} className="text-slate-400 hover:text-slate-700 cursor-pointer">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  value={enterTableName}
+                  onChange={(e) => setEnterTableName(e.target.value)}
+                  placeholder="New Table Name"
+                  className="px-3 py-1.5 rounded-lg text-xs bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 font-semibold"
+                />
+                <button
+                  type="button"
+                  disabled={enterBusy || !enterContent.trim()}
+                  onClick={submitEnterData}
+                  className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold cursor-pointer disabled:opacity-40"
+                >
+                  {enterBusy ? 'Loading into DuckDB...' : 'Load Table into Workspace'}
+                </button>
+              </div>
+              <textarea
+                rows={5}
+                value={enterContent}
+                onChange={(e) => setEnterContent(e.target.value)}
+                placeholder="Paste rows copied from Excel, Google Sheets, CSV, or plain text..."
+                className="w-full px-3 py-2 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700 font-mono text-xs"
+              />
+            </div>
+          )}
         </div>
       )}
 
@@ -914,17 +1109,49 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
                     {t.rowCount.toLocaleString()} rows • {t.columns.length} cols
                   </div>
                 </div>
-                <button
-                  onClick={async (e) => {
-                    e.stopPropagation();
-                    if (!confirm(`Delete table "${t.name}"?`)) return;
-                    await apiFetch(`/api/v1/workspaces/${workspaceId}/tables/${encodeURIComponent(t.name)}`, { method: 'DELETE' });
-                    await loadAll();
-                  }}
-                  className="text-slate-500 hover:text-rose-400 p-1 cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
+                <div className="flex items-center gap-0.5 shrink-0">
+                  <button
+                    type="button"
+                    title="Rename table"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const next = prompt(`Rename table "${t.name}" to:`, t.name);
+                      if (next && next.trim() && next.trim() !== t.name) {
+                        applyPrep({ type: 'rename_table', table: t.name, newName: next.trim() }, `Rename table ${t.name} → ${next.trim()}`);
+                      }
+                    }}
+                    className="text-slate-400 hover:text-indigo-500 p-1 cursor-pointer"
+                  >
+                    <Edit3 className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    title="Duplicate table"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const next = prompt(`Duplicate "${t.name}" as:`, `${t.name}_copy`);
+                      if (next && next.trim()) {
+                        applyPrep({ type: 'duplicate_table', table: t.name, newName: next.trim() }, `Duplicate table ${t.name} → ${next.trim()}`);
+                      }
+                    }}
+                    className="text-slate-400 hover:text-emerald-500 p-1 cursor-pointer"
+                  >
+                    <Copy className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    title="Delete table"
+                    onClick={async (e) => {
+                      e.stopPropagation();
+                      if (!confirm(`Delete table "${t.name}"?`)) return;
+                      await apiFetch(`/api/v1/workspaces/${workspaceId}/tables/${encodeURIComponent(t.name)}`, { method: 'DELETE' });
+                      await loadAll();
+                    }}
+                    className="text-slate-400 hover:text-rose-500 p-1 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
             ))}
           </div>
@@ -1041,40 +1268,493 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
                 </div>
               </div>
 
-              {/* Live Row Preview */}
-              {preview && (
-                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-4">
-                  <div className="text-xs font-bold text-slate-400 mb-2">
-                    Live Data Preview (first {preview.rowCount} rows • {preview.executionMs}ms)
-                  </div>
-                  <div className="overflow-auto max-h-64 rounded-lg border border-slate-200 dark:border-slate-800">
-                    <table className="w-full text-xs text-left">
-                      <thead className="bg-slate-100 dark:bg-slate-800 sticky top-0">
-                        <tr>
-                          {preview.columns.map((col) => (
-                            <th key={col.name} className="px-3 py-2 font-semibold whitespace-nowrap">{col.name}</th>
-                          ))}
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-200/50 dark:divide-slate-800/50">
-                        {preview.rows.map((r, i) => (
-                          <tr key={i}>
-                            {preview.columns.map((col) => (
-                              <td key={col.name} className="px-3 py-1.5 whitespace-nowrap">
-                                {String(r[col.name] ?? '—')}
-                              </td>
-                            ))}
+              {/* Interactive Power BI-Style Power Query Editor & Live Grid */}
+              {preview && (() => {
+                const activeCol = selectedCol && activeSchema.columns.some((c) => c.name === selectedCol)
+                  ? selectedCol
+                  : activeSchema.columns[0]?.name || '';
+                const openColVals = colMenuOpen
+                  ? [...new Set(preview.rows.map((r) => String(r[colMenuOpen] ?? '(Blank)')))].sort()
+                  : [];
+                const filteredMenuVals = colMenuSearch.trim()
+                  ? openColVals.filter((v) => v.toLowerCase().includes(colMenuSearch.toLowerCase()))
+                  : openColVals;
+
+                return (
+                  <div className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-4 space-y-3 shadow-2xs">
+                    {/* Power Query Ribbon */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-100 dark:border-slate-800">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-display text-xs font-extrabold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+                          Power Query Editor
+                        </span>
+                        <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-semibold">
+                          Selected Column: <strong className="font-mono text-indigo-600 dark:text-indigo-400">{activeCol || 'None'}</strong>
+                        </span>
+                        <span className="text-[11px] text-slate-400">
+                          ({preview.rowCount} preview rows · {preview.executionMs}ms)
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setGroupByCfg((prev) => ({
+                              ...prev,
+                              groupCol: prev.groupCol || activeCol,
+                              aggCol: prev.aggCol || activeSchema.columns.find((c) => c.isMeasure)?.name || activeCol,
+                              outputTable: prev.outputTable || `${activeSchema.name}_grouped`
+                            }));
+                            setGroupByOpen((v) => !v);
+                            setMeasureOpen(false);
+                          }}
+                          className="px-2.5 py-1 rounded-lg border border-indigo-200 dark:border-indigo-500/35 bg-indigo-50/70 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Layers className="w-3.5 h-3.5" /> Group By
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const numCol = activeSchema.columns.find((c) => c.isMeasure)?.name || activeCol;
+                            setMeasureForm({
+                              name: `Total ${numCol.replace(/_/g, ' ')}`,
+                              expression: `SUM(${numCol})`,
+                              format: 'number',
+                              description: ''
+                            });
+                            setMeasureOpen((v) => !v);
+                            setGroupByOpen(false);
+                          }}
+                          className="px-2.5 py-1 rounded-lg border border-emerald-200 dark:border-emerald-500/35 bg-emerald-50/70 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Calculator className="w-3.5 h-3.5" /> + New Measure
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Ribbon Action Buttons for Selected Column */}
+                    {activeCol && (
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] bg-slate-50/90 dark:bg-slate-950/60 border border-slate-200/75 dark:border-slate-800 rounded-xl p-2">
+                        <button
+                          type="button"
+                          onClick={() => applyPrep({ type: 'sort_table', table: activeSchema.name, column: activeCol, direction: 'ASC' }, `Sort ${activeCol} A→Z`)}
+                          className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <ArrowUpDown className="w-3 h-3 text-indigo-500" /> A→Z
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => applyPrep({ type: 'sort_table', table: activeSchema.name, column: activeCol, direction: 'DESC' }, `Sort ${activeCol} Z→A`)}
+                          className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 font-semibold cursor-pointer"
+                        >
+                          Z→A
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => applyPrep({ type: 'remove_empty_rows', table: activeSchema.name, column: activeCol }, `Remove empty rows in ${activeCol}`)}
+                          className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 font-semibold cursor-pointer"
+                        >
+                          Remove Empty
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const findValue = prompt(`Find text in "${activeCol}":`, '');
+                            if (findValue === null) return;
+                            const replaceWith = prompt(`Replace "${findValue}" with:`, '');
+                            if (replaceWith === null) return;
+                            applyPrep({ type: 'replace_value', table: activeSchema.name, column: activeCol, findValue, replaceWith }, `Replace "${findValue}" → "${replaceWith}" in ${activeCol}`);
+                          }}
+                          className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Replace className="w-3 h-3 text-sky-500" /> Replace
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const delimiter = prompt(`Split "${activeCol}" by delimiter (creates ${activeCol}_1 & ${activeCol}_2):`, '-');
+                            if (delimiter !== null && delimiter.length > 0) {
+                              applyPrep({ type: 'split_column', table: activeSchema.name, column: activeCol, delimiter }, `Split ${activeCol} by "${delimiter}"`);
+                            }
+                          }}
+                          className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Scissors className="w-3 h-3 text-violet-500" /> Split
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => applyPrep({ type: 'trim', table: activeSchema.name, column: activeCol }, `Trim ${activeCol}`)}
+                          className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 font-semibold cursor-pointer"
+                        >
+                          Trim
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => applyPrep({ type: 'text_case', table: activeSchema.name, column: activeCol, mode: 'upper' }, `UPPERCASE ${activeCol}`)}
+                          className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 font-semibold cursor-pointer"
+                        >
+                          UPPER
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => applyPrep({ type: 'text_case', table: activeSchema.name, column: activeCol, mode: 'lower' }, `lowercase ${activeCol}`)}
+                          className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 font-semibold cursor-pointer"
+                        >
+                          lower
+                        </button>
+                        <span className="text-slate-300 dark:text-slate-700 mx-0.5">|</span>
+                        <select
+                          value=""
+                          onChange={(e) => {
+                            const v = e.target.value;
+                            if (!v) return;
+                            applyPrep({ type: v, table: activeSchema.name, column: activeCol }, `Change type of ${activeCol} (${v})`);
+                          }}
+                          className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-semibold cursor-pointer"
+                        >
+                          <option value="">Change Type...</option>
+                          <option value="cast_text">ABC Text (VARCHAR)</option>
+                          <option value="cast_int">123 Whole Number (INT)</option>
+                          <option value="cast_numeric">1.2 Decimal (DOUBLE)</option>
+                          <option value="cast_date">📅 Date (DATE)</option>
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const newName = prompt(`Duplicate "${activeCol}" as:`, `${activeCol}_copy`);
+                            if (newName && newName.trim()) {
+                              applyPrep({ type: 'duplicate_column', table: activeSchema.name, column: activeCol, newName: newName.trim() }, `Duplicate ${activeCol} → ${newName.trim()}`);
+                            }
+                          }}
+                          className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 font-semibold cursor-pointer"
+                        >
+                          Duplicate Col
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const newName = prompt(`Rename "${activeCol}" to:`, activeCol);
+                            if (newName && newName.trim() && newName.trim() !== activeCol) {
+                              applyPrep({ type: 'rename_column', table: activeSchema.name, column: activeCol, newName: newName.trim() }, `Rename ${activeCol} → ${newName.trim()}`);
+                              setSelectedCol(newName.trim());
+                            }
+                          }}
+                          className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 font-semibold cursor-pointer"
+                        >
+                          Rename Col
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (confirm(`Remove column "${activeCol}" from "${activeSchema.name}"?`)) {
+                              applyPrep({ type: 'drop_column', table: activeSchema.name, column: activeCol }, `Remove column ${activeCol}`);
+                              setSelectedCol('');
+                            }
+                          }}
+                          className="px-2 py-1 rounded-lg bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 text-rose-600 dark:text-rose-400 hover:bg-rose-600 hover:text-white font-semibold cursor-pointer"
+                        >
+                          Remove Col
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Inline Power BI Group By Builder */}
+                    {groupByOpen && (
+                      <div className="p-3 rounded-xl border border-indigo-200 dark:border-indigo-500/35 bg-indigo-50/40 dark:bg-indigo-950/25 flex flex-wrap items-center gap-2 text-xs">
+                        <span className="font-bold text-indigo-700 dark:text-indigo-300">Group By:</span>
+                        <select
+                          value={groupByCfg.groupCol}
+                          onChange={(e) => setGroupByCfg({ ...groupByCfg, groupCol: e.target.value })}
+                          className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                        >
+                          {activeSchema.columns.map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}
+                        </select>
+                        <select
+                          value={groupByCfg.aggFunc}
+                          onChange={(e) => setGroupByCfg({ ...groupByCfg, aggFunc: e.target.value as typeof groupByCfg.aggFunc })}
+                          className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-bold"
+                        >
+                          <option value="SUM">SUM</option>
+                          <option value="AVG">AVG</option>
+                          <option value="COUNT">COUNT</option>
+                          <option value="COUNT_DISTINCT">COUNT DISTINCT</option>
+                          <option value="MIN">MIN</option>
+                          <option value="MAX">MAX</option>
+                        </select>
+                        <select
+                          value={groupByCfg.aggCol}
+                          onChange={(e) => setGroupByCfg({ ...groupByCfg, aggCol: e.target.value })}
+                          className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                        >
+                          {activeSchema.columns.map((c) => <option key={c.name} value={c.name}>{c.name}</option>)}
+                        </select>
+                        <input
+                          value={groupByCfg.outputTable}
+                          onChange={(e) => setGroupByCfg({ ...groupByCfg, outputTable: e.target.value })}
+                          placeholder="Output table name"
+                          className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => {
+                            applyPrep(
+                              {
+                                type: 'group_by',
+                                table: activeSchema.name,
+                                groupColumns: [groupByCfg.groupCol],
+                                aggColumn: groupByCfg.aggCol,
+                                aggFunc: groupByCfg.aggFunc,
+                                outputColumn: `${groupByCfg.aggFunc.toLowerCase()}_${groupByCfg.aggCol}`,
+                                outputTable: groupByCfg.outputTable.trim() || `${activeSchema.name}_grouped`
+                              },
+                              `Group ${activeSchema.name} by ${groupByCfg.groupCol}`
+                            );
+                            setGroupByOpen(false);
+                          }}
+                          className="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold cursor-pointer"
+                        >
+                          Apply Group By
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Inline Power BI Semantic Measure Creator */}
+                    {measureOpen && (
+                      <div className="p-3 rounded-xl border border-emerald-200 dark:border-emerald-500/35 bg-emerald-50/40 dark:bg-emerald-950/25 flex flex-wrap items-center gap-2 text-xs">
+                        <span className="font-bold text-emerald-700 dark:text-emerald-300">New Measure:</span>
+                        <input
+                          value={measureForm.name}
+                          onChange={(e) => setMeasureForm({ ...measureForm, name: e.target.value })}
+                          placeholder="Measure Name (e.g. Win Rate %)"
+                          className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                        />
+                        <input
+                          value={measureForm.expression}
+                          onChange={(e) => setMeasureForm({ ...measureForm, expression: e.target.value })}
+                          placeholder="SQL/DAX Expr (e.g. SUM(profit) / NULLIF(SUM(revenue), 0))"
+                          className="flex-1 min-w-[220px] px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-mono"
+                        />
+                        <select
+                          value={measureForm.format}
+                          onChange={(e) => setMeasureForm({ ...measureForm, format: e.target.value as 'number' | 'currency' | 'percent' })}
+                          className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                        >
+                          <option value="number">Number</option>
+                          <option value="currency">Currency ($)</option>
+                          <option value="percent">Percent (%)</option>
+                        </select>
+                        <button
+                          type="button"
+                          onClick={createSemanticMeasure}
+                          className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold cursor-pointer"
+                        >
+                          Save Measure
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Interactive Power Query Table Grid with Column Quality Bars & Filter Popovers */}
+                    <div className="overflow-auto max-h-80 rounded-xl border border-slate-200 dark:border-slate-800 relative">
+                      <table className="w-full text-xs text-left border-collapse">
+                        <thead className="bg-slate-50 dark:bg-slate-800/95 sticky top-0 z-10">
+                          <tr>
+                            <th className="px-2.5 py-2 text-[10px] font-bold text-slate-400 border-b border-r border-slate-200 dark:border-slate-700 w-10 text-center">
+                              #
+                            </th>
+                            {preview.columns.map((col) => {
+                              const prof = activeSchema.columns.find((x) => x.name === col.name);
+                              const validPct = prof ? Math.max(0, 100 - prof.nullPercent) : 100;
+                              const isSelected = activeCol === col.name;
+                              const typeBadge = /INT|DOUBLE|FLOAT|DECIMAL|NUM|BIGINT/i.test(col.type)
+                                ? '123'
+                                : /DATE|TIME/i.test(col.type)
+                                  ? '📅'
+                                  : 'ABC';
+
+                              return (
+                                <th
+                                  key={col.name}
+                                  onClick={() => setSelectedCol(col.name)}
+                                  className={`px-3 py-2 border-b border-r border-slate-200 dark:border-slate-700 whitespace-nowrap cursor-pointer select-none transition relative ${
+                                    isSelected
+                                      ? 'bg-indigo-50/90 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-200'
+                                      : 'hover:bg-slate-100/80 dark:hover:bg-slate-800'
+                                  }`}
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="inline-flex items-center gap-1.5 font-bold">
+                                      <span className="text-[9.5px] font-mono px-1 py-0.5 rounded bg-slate-200/75 dark:bg-slate-700 text-slate-600 dark:text-slate-300">
+                                        {typeBadge}
+                                      </span>
+                                      <span>{col.name}</span>
+                                    </span>
+                                    <button
+                                      type="button"
+                                      title="Sort & Filter column"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setSelectedCol(col.name);
+                                        if (colMenuOpen === col.name) {
+                                          setColMenuOpen(null);
+                                        } else {
+                                          const vals = [...new Set(preview.rows.map((r) => String(r[col.name] ?? '(Blank)')))].sort();
+                                          setColMenuSelectedVals(vals);
+                                          setColMenuSearch('');
+                                          setColMenuOpen(col.name);
+                                        }
+                                      }}
+                                      className="p-0.5 rounded hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-500 cursor-pointer"
+                                    >
+                                      <ChevronDown className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+
+                                  {/* Power BI Column Quality Mini-Bar (Valid % vs Empty %) */}
+                                  <div className="mt-1.5 flex items-center gap-1.5">
+                                    <div className="flex-1 h-1.5 rounded-full bg-rose-200 dark:bg-rose-900/50 overflow-hidden">
+                                      <div className="h-full bg-emerald-500 rounded-full" style={{ width: `${validPct}%` }} />
+                                    </div>
+                                    <span className="text-[9.5px] font-medium text-slate-400 tabular-nums">
+                                      {validPct}% • {prof ? prof.distinctCount.toLocaleString() : '—'} dist
+                                    </span>
+                                  </div>
+
+                                  {/* Power BI Column Filter & Sort Dropdown Popover */}
+                                  {colMenuOpen === col.name && (
+                                    <div
+                                      onClick={(e) => e.stopPropagation()}
+                                      className="absolute left-0 top-full mt-1 w-60 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl p-2.5 z-30 text-left font-normal space-y-2"
+                                    >
+                                      <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-1.5">
+                                        <span className="text-[11px] font-bold text-slate-800 dark:text-white truncate">{col.name}</span>
+                                        <button type="button" onClick={() => setColMenuOpen(null)} className="text-slate-400 hover:text-slate-700 cursor-pointer">
+                                          <X className="w-3.5 h-3.5" />
+                                        </button>
+                                      </div>
+                                      <div className="grid grid-cols-2 gap-1 text-[11px]">
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setColMenuOpen(null);
+                                            applyPrep({ type: 'sort_table', table: activeSchema.name, column: col.name, direction: 'ASC' }, `Sort ${col.name} ASC`);
+                                          }}
+                                          className="px-2 py-1 rounded-lg bg-slate-50 dark:bg-slate-800 hover:bg-indigo-50 text-slate-700 dark:text-slate-200 font-semibold cursor-pointer"
+                                        >
+                                          ↑ Sort A→Z
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setColMenuOpen(null);
+                                            applyPrep({ type: 'sort_table', table: activeSchema.name, column: col.name, direction: 'DESC' }, `Sort ${col.name} DESC`);
+                                          }}
+                                          className="px-2 py-1 rounded-lg bg-slate-50 dark:bg-slate-800 hover:bg-indigo-50 text-slate-700 dark:text-slate-200 font-semibold cursor-pointer"
+                                        >
+                                          ↓ Sort Z→A
+                                        </button>
+                                      </div>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setColMenuOpen(null);
+                                          applyPrep({ type: 'remove_empty_rows', table: activeSchema.name, column: col.name }, `Remove empty in ${col.name}`);
+                                        }}
+                                        className="w-full text-left px-2 py-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-600 dark:text-slate-300 cursor-pointer"
+                                      >
+                                        <Filter className="w-3 h-3 inline mr-1 text-indigo-500" /> Remove Empty / NULLs
+                                      </button>
+                                      <input
+                                        value={colMenuSearch}
+                                        onChange={(e) => setColMenuSearch(e.target.value)}
+                                        placeholder="Search values..."
+                                        className="w-full px-2 py-1 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-[11px]"
+                                      />
+                                      <div className="max-h-32 overflow-y-auto space-y-1 text-[11px]">
+                                        {filteredMenuVals.slice(0, 40).map((val) => {
+                                          const checked = colMenuSelectedVals.includes(val);
+                                          return (
+                                            <label key={val} className="flex items-center gap-1.5 px-1 py-0.5 rounded hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer">
+                                              <input
+                                                type="checkbox"
+                                                checked={checked}
+                                                onChange={(e) =>
+                                                  setColMenuSelectedVals((prev) =>
+                                                    e.target.checked ? [...prev, val] : prev.filter((x) => x !== val)
+                                                  )
+                                                }
+                                                className="accent-indigo-600"
+                                              />
+                                              <span className="truncate">{val}</span>
+                                            </label>
+                                          );
+                                        })}
+                                      </div>
+                                      <div className="flex items-center justify-between gap-1.5 pt-1 border-t border-slate-100 dark:border-slate-800">
+                                        <button
+                                          type="button"
+                                          onClick={() => setColMenuSelectedVals(colMenuSelectedVals.length === openColVals.length ? [] : openColVals)}
+                                          className="text-[10.5px] font-semibold text-indigo-600 cursor-pointer"
+                                        >
+                                          {colMenuSelectedVals.length === openColVals.length ? 'Clear All' : 'Select All'}
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={colMenuSelectedVals.length === 0}
+                                          onClick={() => {
+                                            const vals = colMenuSelectedVals.filter((v) => v !== '(Blank)');
+                                            setColMenuOpen(null);
+                                            if (vals.length > 0) {
+                                              applyPrep(
+                                                { type: 'filter_rows', table: activeSchema.name, column: col.name, operator: 'in', value: vals },
+                                                `Filter ${col.name} (${vals.length} values)`
+                                              );
+                                            }
+                                          }}
+                                          className="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-semibold disabled:opacity-40 cursor-pointer"
+                                        >
+                                          Apply Filter
+                                        </button>
+                                      </div>
+                                    </div>
+                                  )}
+                                </th>
+                              );
+                            })}
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                        </thead>
+                        <tbody className="divide-y divide-slate-200/50 dark:divide-slate-800/50">
+                          {preview.rows.map((r, i) => (
+                            <tr key={i} className="hover:bg-slate-50/80 dark:hover:bg-slate-800/40">
+                              <td className="px-2.5 py-1.5 text-[10.5px] text-slate-400 border-r border-slate-100 dark:border-slate-800 text-center tabular-nums">
+                                {i + 1}
+                              </td>
+                              {preview.columns.map((col) => (
+                                <td
+                                  key={col.name}
+                                  className={`px-3 py-1.5 whitespace-nowrap border-r border-slate-100/80 dark:border-slate-800/60 ${
+                                    activeCol === col.name ? 'bg-indigo-50/35 dark:bg-indigo-500/5' : ''
+                                  }`}
+                                >
+                                  {r[col.name] === null || r[col.name] === undefined ? (
+                                    <span className="italic text-slate-400">null</span>
+                                  ) : (
+                                    String(r[col.name])
+                                  )}
+                                </td>
+                              ))}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
                   </div>
-                </div>
-              )}
+                );
+              })()}
             </>
           ) : (
             <div className="rounded-2xl border border-dashed border-slate-700 p-12 text-center text-sm text-slate-400">
-              Upload one or more CSV / Excel / Parquet files above to inspect their schema and preview rows.
+              Upload CSV, Excel, Text, SQL, SQLite, Parquet, JSON, or XML files above — or click &ldquo;Enter / Paste Data&rdquo; — to transform and model them.
             </div>
           )}
         </div>

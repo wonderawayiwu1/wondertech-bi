@@ -431,6 +431,34 @@ app.post('/api/v1/workspaces/:workspaceId/upload', { preHandler: requireRole(['a
   }
 });
 
+// Power BI "Enter Data" — Paste CSV / TSV / Excel / Text table directly into DuckDB
+app.post('/api/v1/workspaces/:workspaceId/data/enter', { preHandler: requireRole(['admin', 'editor']) }, async (request, reply) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const { tableName, content } = (request.body || {}) as { tableName?: string; content?: string };
+  if (!content || !content.trim()) {
+    return reply.code(400).send({ error: 'Please paste tabular data (CSV, TSV, or Excel cells).' });
+  }
+  const cleanName = sanitizeTableName(tableName || 'entered_data');
+  const tempPath = path.join(getUploadsDir(), `${newId('enter')}.txt`);
+  fs.writeFileSync(tempPath, content.trim(), 'utf-8');
+  try {
+    const result = await ingestUploadedFiles(
+      workspaceId,
+      [{ tempPath, originalName: `${cleanName}.txt` }],
+      'separate',
+      cleanName
+    );
+    await revalidateWorkspaceRelationships(workspaceId).catch(() => undefined);
+    return result;
+  } finally {
+    try {
+      fs.unlinkSync(tempPath);
+    } catch {
+      // ignore
+    }
+  }
+});
+
 // Benchmark / Stress-Test Generator: Generate N rows (e.g., 1,000,000 rows) in DuckDB to prove speed!
 app.post('/api/v1/workspaces/:workspaceId/generate-benchmark', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
   const { workspaceId } = request.params as { workspaceId: string };

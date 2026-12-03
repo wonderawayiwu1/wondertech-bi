@@ -309,30 +309,197 @@ export interface IngestFileSpec {
   tempPath: string;
 }
 
+/** Lightweight zero-dependency XML repeating-element extractor to CSV for DuckDB ingestion */
+function parseXmlRecordsToCsv(xmlText: string): string | null {
+  const cleaned = xmlText.replace(/<\?xml[\s\S]*?\?>/gi, '').replace(/<!--[\s\S]*?-->/g, '');
+  // Find repeating record tags that contain child tags
+  const tagCounts = new Map<string, number>();
+  const openTagRe = /<([a-zA-Z_][\w:.-]*)(?:\s[^>]*)?>/g;
+  let m: RegExpExecArray | null;
+  while ((m = openTagRe.exec(cleaned)) !== null) {
+    tagCounts.set(m[1], (tagCounts.get(m[1]) || 0) + 1);
+  }
+  const candidates = [...tagCounts.entries()]
+    .filter(([, cnt]) => cnt >= 2)
+    .sort((a, b) => b[1] - a[1]);
+
+  for (const [recTag] of candidates) {
+    const recRe = new RegExp(`<${recTag}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${recTag}>`, 'gi');
+    const records: Record<string, string>[] = [];
+    const colSet = new Set<string>();
+    let rm: RegExpExecArray | null;
+    while ((rm = recRe.exec(cleaned)) !== null) {
+      const inner = rm[1];
+      const fieldRe = /<([a-zA-Z_][\w:.-]*)(?:\s[^>]*)?>([^<]*)<\/\1>/g;
+      const row: Record<string, string> = {};
+      let fm: RegExpExecArray | null;
+      let fieldCount = 0;
+      while ((fm = fieldRe.exec(inner)) !== null) {
+        const k = fm[1].replace(/[^a-zA-Z0-9_]/g, '_');
+        row[k] = fm[2].replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').trim();
+        colSet.add(k);
+        fieldCount++;
+      }
+      if (fieldCount >= 2) records.push(row);
+      if (records.length >= 100000) break;
+    }
+    if (records.length >= 2 && colSet.size >= 2) {
+      const cols = [...colSet];
+      const esc = (s: string) => `"${(s || '').replace(/"/g, '""')}"`;
+      return [cols.map(esc).join(','), ...records.map((r) => cols.map((c) => esc(r[c] || '')).join(','))].join('\n');
+    }
+  }
+  return null;
+}
+
+/** Detect delimiter for .txt / .dat / .psv / .csv files */
+function detectTextDelimiter(sampleText: string): string | null {
+  const lines = sampleText.split(/\r?\n/).filter((l) => l.trim().length > 0).slice(0, 12);
+  if (lines.length < 2) return null;
+  const delims = [',', '\t', '|', ';'];
+  let best: { d: string; score: number } | null = null;
+  for (const d of delims) {
+    const counts = lines.map((l) => l.split(d).length - 1);
+    const minC = Math.min(...counts);
+    const maxC = Math.max(...counts);
+    if (minC >= 1 && maxC - minC <= 2) {
+      const score = minC * 10 - (maxC - minC);
+      if (!best || score > best.score) best = { d, score };
+    }
+  }
+  return best ? best.d : null;
+}
+
 export async function ingestUploadedFiles(
   workspaceId: string,
   files: IngestFileSpec[],
   mode: 'separate' | 'append',
   targetTableName?: string
 ): Promise<{ tablesCreated: TableSchema[]; mode: string }> {
-  const preparedPaths: { path: string; ext: string; name: string }[] = [];
-  const tempCsvs: string[] = [];
+  const preparedPaths: { path: string; ext: string; name: string; delim?: string }[] = [];
+  const tempFiles: string[] = [];
+  const createdNames: string[] = [];
+
+  const beforeTables = new Set(await listTables(workspaceId));
 
   for (const f of files) {
     const ext = path.extname(f.originalName).toLowerCase();
-    if (ext === '.xlsx' || ext === '.xls') {
+    const baseName = sanitizeTableName(path.basename(f.originalName, ext));
+
+    if (ext === '.xlsx' || ext === '.xls' || ext === '.xlsb' || ext === '.ods' || ext === '.fods') {
       const wb = XLSX.readFile(f.tempPath, { cellDates: true });
       for (const sheetName of wb.SheetNames) {
         const csvText = XLSX.utils.sheet_to_csv(wb.Sheets[sheetName], { dateNF: 'yyyy-mm-dd' });
         if (!csvText.trim()) continue;
         const outCsv = path.join(getUploadsDir(), `${newId('sheet')}.csv`);
         fs.writeFileSync(outCsv, csvText, 'utf-8');
-        tempCsvs.push(outCsv);
+        tempFiles.push(outCsv);
         const label = wb.SheetNames.length > 1 ? `${path.basename(f.originalName, ext)}_${sheetName}` : path.basename(f.originalName, ext);
         preparedPaths.push({ path: outCsv, ext: '.csv', name: sanitizeTableName(label) });
       }
+    } else if (ext === '.xml') {
+      const xmlText = fs.readFileSync(f.tempPath, 'utf-8');
+      const csvText = parseXmlRecordsToCsv(xmlText);
+      if (!csvText) throw new Error(`Could not find repeating tabular XML records in ${f.originalName}`);
+      const outCsv = path.join(getUploadsDir(), `${newId('xml')}.csv`);
+      fs.writeFileSync(outCsv, csvText, 'utf-8');
+      tempFiles.push(outCsv);
+      preparedPaths.push({ path: outCsv, ext: '.csv', name: baseName });
+    } else if (ext === '.json') {
+      // Unwrap common API object wrappers like { data: [...] }, { rows: [...] }, { results: [...] }, { items: [...] }
+      try {
+        const raw = fs.readFileSync(f.tempPath, 'utf-8').trim();
+        if (raw.startsWith('{')) {
+          const parsed = JSON.parse(raw) as Record<string, unknown>;
+          const arrKey = ['data', 'rows', 'results', 'items', 'records', 'value'].find((k) => Array.isArray(parsed[k]));
+          if (arrKey && Array.isArray(parsed[arrKey])) {
+            const outJson = path.join(getUploadsDir(), `${newId('unwrap')}.json`);
+            fs.writeFileSync(outJson, JSON.stringify(parsed[arrKey]), 'utf-8');
+            tempFiles.push(outJson);
+            preparedPaths.push({ path: outJson, ext: '.json', name: baseName });
+            continue;
+          }
+        }
+      } catch {
+        // fall through to native DuckDB read_json_auto
+      }
+      preparedPaths.push({ path: f.tempPath, ext: '.json', name: baseName });
+    } else if (ext === '.sql') {
+      // Execute SQL dump (CREATE TABLE / INSERT INTO) cleanly into DuckDB
+      const rawSql = fs.readFileSync(f.tempPath, 'utf-8');
+      const cleanedSql = rawSql
+        .replace(/\/\*![\s\S]*?\*\//g, '') // MySQL conditional comments
+        .replace(/^\s*(SET|USE|LOCK TABLES|UNLOCK TABLES|BEGIN|COMMIT|START TRANSACTION|PRAGMA|GO\b)[^;]*;?/gim, '')
+        .replace(/`([^`]+)`/g, '"$1"') // MySQL backticks -> standard double quotes
+        .replace(/\[([^\]]+)\]/g, '"$1"') // T-SQL brackets -> standard double quotes
+        .replace(/\bAUTO_INCREMENT\b/gi, '')
+        .replace(/\bUNSIGNED\b/gi, '')
+        .replace(/\bENGINE\s*=\s*\w+[^;]*/gi, '')
+        .replace(/\bDEFAULT\s+CHARSET\s*=\s*\w+[^;]*/gi, '')
+        .replace(/\bCOLLATE\s*=?\s*[\w_]+/gi, '');
+
+      const stmts = cleanedSql
+        .split(/;\s*(?:\r?\n|$)/)
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0 && /^(CREATE|INSERT|WITH|ALTER|DROP)/i.test(s));
+
+      await withConnection(workspaceId, async (conn) => {
+        for (const stmt of stmts) {
+          try {
+            await conn.run(stmt);
+          } catch {
+            // Skip dialect-specific non-essential statements (e.g. KEY/INDEX hints)
+          }
+        }
+      });
+      invalidateSchema(workspaceId);
+      const afterTables = await listTables(workspaceId);
+      for (const t of afterTables) {
+        if (!beforeTables.has(t)) createdNames.push(t);
+      }
+    } else if (ext === '.sqlite' || ext === '.sqlite3' || ext === '.db' || ext === '.duckdb') {
+      const ep = escapeSqlPath(f.tempPath);
+      const alias = sanitizeTableName(`ext_${newId('db')}`);
+      await withConnection(workspaceId, async (conn) => {
+        const isDuck = ext === '.duckdb';
+        if (!isDuck) {
+          try {
+            await conn.run(`INSTALL sqlite; LOAD sqlite;`);
+          } catch {
+            // extension may already be installed/loaded
+          }
+        }
+        await conn.run(`ATTACH '${ep}' AS ${quoteIdent(alias)} (${isDuck ? 'READ_ONLY' : 'TYPE SQLITE, READ_ONLY'})`);
+        try {
+          const tblReader = await conn.runAndReadAll(
+            `SELECT table_name FROM information_schema.tables WHERE table_catalog = '${alias}' AND table_schema = 'main' AND table_type = 'BASE TABLE'`
+          );
+          const extTables = tblReader.getRowObjects().map((r) => String(r.table_name));
+          for (const et of extTables) {
+            const dest = sanitizeTableName(et);
+            await conn.run(`CREATE OR REPLACE TABLE ${quoteIdent(dest)} AS SELECT * FROM ${quoteIdent(alias)}.main.${quoteIdent(et)}`);
+            createdNames.push(dest);
+          }
+        } finally {
+          await conn.run(`DETACH ${quoteIdent(alias)}`).catch(() => {});
+        }
+      });
+    } else if (ext === '.txt' || ext === '.dat' || ext === '.psv' || ext === '.log') {
+      const sample = fs.readFileSync(f.tempPath, 'utf-8').slice(0, 8192);
+      const delim = detectTextDelimiter(sample);
+      if (delim) {
+        preparedPaths.push({ path: f.tempPath, ext: '.csv', name: baseName, delim });
+      } else {
+        // Unstructured plain text / log file -> import as line_number + text_line table!
+        const lines = fs.readFileSync(f.tempPath, 'utf-8').split(/\r?\n/).filter((l) => l.trim().length > 0);
+        const csvLines = ['line_number,content', ...lines.map((l, i) => `${i + 1},"${l.replace(/"/g, '""')}"`)];
+        const outCsv = path.join(getUploadsDir(), `${newId('txt')}.csv`);
+        fs.writeFileSync(outCsv, csvLines.join('\n'), 'utf-8');
+        tempFiles.push(outCsv);
+        preparedPaths.push({ path: outCsv, ext: '.csv', name: baseName });
+      }
     } else {
-      preparedPaths.push({ path: f.tempPath, ext, name: sanitizeTableName(f.originalName) });
+      preparedPaths.push({ path: f.tempPath, ext, name: baseName });
     }
   }
 
@@ -344,34 +511,36 @@ export async function ingestUploadedFiles(
     if (n > 0) p.name = `${p.name}_${n + 1}`;
   }
 
-  const readerExpr = (p: { path: string; ext: string }): string => {
+  const readerExpr = (p: { path: string; ext: string; delim?: string }): string => {
     const ep = escapeSqlPath(p.path);
-    if (p.ext === '.parquet') return `read_parquet('${ep}')`;
-    if (p.ext === '.json' || p.ext === '.ndjson' || p.ext === '.jsonl') return `read_json_auto('${ep}')`;
-    if (p.ext === '.tsv') return `read_csv('${ep}', delim='\t', header=true, sample_size=-1)`;
+    if (p.ext === '.parquet' || p.ext === '.pq') return `read_parquet('${ep}')`;
+    if (p.ext === '.json' || p.ext === '.ndjson' || p.ext === '.jsonl') return `read_json_auto('${ep}', ignore_errors=true)`;
+    if (p.ext === '.tsv' || p.delim === '\t') return `read_csv('${ep}', delim='\t', header=true, sample_size=-1, ignore_errors=true, normalize_names=true)`;
+    if (p.delim) return `read_csv('${ep}', delim='${p.delim}', header=true, sample_size=-1, ignore_errors=true, normalize_names=true)`;
     return `read_csv('${ep}', header=true, sample_size=-1, ignore_errors=true, normalize_names=true)`;
   };
 
-  const createdNames: string[] = [];
   try {
-    await withConnection(workspaceId, async (conn) => {
-      if (mode === 'append' && preparedPaths.length > 0) {
-        const tblName = sanitizeTableName(targetTableName || preparedPaths[0].name || 'merged_dataset');
-        const selects = preparedPaths.map(
-          (p) => `SELECT *, '${p.name.replace(/'/g, "''")}' AS _source_file FROM ${readerExpr(p)}`
-        );
-        await conn.run(`CREATE OR REPLACE TABLE ${quoteIdent(tblName)} AS ${selects.join('\nUNION ALL BY NAME\n')}`);
-        createdNames.push(tblName);
-      } else {
-        for (const p of preparedPaths) {
-          const tblName = files.length === 1 && targetTableName ? sanitizeTableName(targetTableName) : p.name;
-          await conn.run(`CREATE OR REPLACE TABLE ${quoteIdent(tblName)} AS SELECT * FROM ${readerExpr(p)}`);
+    if (preparedPaths.length > 0) {
+      await withConnection(workspaceId, async (conn) => {
+        if (mode === 'append') {
+          const tblName = sanitizeTableName(targetTableName || preparedPaths[0].name || 'merged_dataset');
+          const selects = preparedPaths.map(
+            (p) => `SELECT *, '${p.name.replace(/'/g, "''")}' AS _source_file FROM ${readerExpr(p)}`
+          );
+          await conn.run(`CREATE OR REPLACE TABLE ${quoteIdent(tblName)} AS ${selects.join('\nUNION ALL BY NAME\n')}`);
           createdNames.push(tblName);
+        } else {
+          for (const p of preparedPaths) {
+            const tblName = files.length === 1 && targetTableName ? sanitizeTableName(targetTableName) : p.name;
+            await conn.run(`CREATE OR REPLACE TABLE ${quoteIdent(tblName)} AS SELECT * FROM ${readerExpr(p)}`);
+            createdNames.push(tblName);
+          }
         }
-      }
-    });
+      });
+    }
   } finally {
-    for (const t of tempCsvs) {
+    for (const t of tempFiles) {
       try {
         fs.unlinkSync(t);
       } catch {
