@@ -214,7 +214,7 @@ export const WonderBotSidecar: React.FC<WonderBotSidecarProps> = ({
     : [];
 
   return (
-    <aside className="w-full md:w-[375px] xl:w-[400px] shrink-0 border-l border-[#E8EDF3] dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col h-full select-text no-print">
+    <aside className="fixed inset-y-0 right-0 z-50 w-full sm:w-[400px] lg:static lg:z-auto lg:w-[365px] xl:w-[395px] shrink-0 border-l border-slate-200/85 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl lg:shadow-none flex flex-col h-full select-text no-print">
       {/* Top Metabase-style Disclaimer Header */}
       <div className="px-4 py-3 border-b border-[#F0F3F6] dark:border-slate-800 flex items-center justify-between text-[11.5px] text-[#7C8391] dark:text-slate-400">
         <span>WonderBot isn&apos;t perfect. Double-check results.</span>

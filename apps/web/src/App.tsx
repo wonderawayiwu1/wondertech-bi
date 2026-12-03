@@ -91,9 +91,10 @@ export function App() {
     return saved as NavTab;
   });
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [sidecarOpen, setSidecarOpen] = useState<boolean>(
-    () => localStorage.getItem('wtbi_sidecar_open') !== 'false'
-  );
+  const [sidecarOpen, setSidecarOpen] = useState<boolean>(() => {
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) return false;
+    return localStorage.getItem('wtbi_sidecar_open') !== 'false';
+  });
   const [newMenuOpen, setNewMenuOpen] = useState(false);
 
   // Persistent WonderBot Chat Visuals (shown on dedicated WonderBot Canvas without interrupting Autopilot/Dashboards!)
@@ -317,13 +318,13 @@ export function App() {
       {/* ==================================================================== */}
       {/* EXACT METABASE TOP HEADER BAR (Screenshots 1, 2, 3, 9, 10)           */}
       {/* ==================================================================== */}
-      <header className="h-13 shrink-0 bg-white dark:bg-slate-900 border-b border-[#E8EDF3] dark:border-slate-800 px-4 flex items-center justify-between gap-3 z-30 no-print">
+      <header className="h-14 shrink-0 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xs border-b border-slate-200/80 dark:border-slate-800 px-3 sm:px-4 flex items-center justify-between gap-2 sm:gap-3 z-30 no-print">
         {/* Left: Hamburger + Dotted/WT Logo + Workspace Switcher */}
-        <div className="flex items-center gap-3 min-w-0">
+        <div className="flex items-center gap-2 sm:gap-3 min-w-0">
           <button
             onClick={() => setSidebarOpen(!sidebarOpen)}
             title="Toggle navigation sidebar"
-            className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-[#696E7B] dark:text-slate-300 cursor-pointer"
+            className="p-2 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer shrink-0"
           >
             <Menu className="w-4 h-4" />
           </button>
@@ -331,7 +332,7 @@ export function App() {
           {/* Signature Dotted Grid + Brand Mark */}
           <button
             onClick={() => setNav('explore')}
-            className="flex items-center gap-2 cursor-pointer"
+            className="flex items-center gap-2 cursor-pointer shrink-0"
           >
             <div className="grid grid-cols-3 gap-[2.5px] p-1">
               {[0, 1, 2, 3, 4, 5, 6, 7, 8].map((dot) => (
@@ -344,15 +345,15 @@ export function App() {
                 />
               ))}
             </div>
-            <span className="text-sm font-extrabold tracking-tight hidden sm:inline text-[#22242B] dark:text-white">
+            <span className="font-display text-sm font-extrabold tracking-tight hidden sm:inline text-slate-900 dark:text-white">
               {branding.appName}
             </span>
           </button>
 
-          <span className="text-slate-300 dark:text-slate-700">|</span>
+          <span className="text-slate-300 dark:text-slate-700 hidden sm:inline">|</span>
 
-          {/* Workspace Selector Pill (e.g. b2b-dataset / sales / Northstar) */}
-          <div className="relative flex items-center">
+          {/* Workspace Selector Pill */}
+          <div className="relative flex items-center min-w-0">
             <select
               value={activeWorkspaceId}
               onChange={(e) => {
@@ -360,7 +361,7 @@ export function App() {
                 setDrivenPayload(null);
                 setJumpDashboardId(undefined);
               }}
-              className="appearance-none pl-2.5 pr-7 py-1 rounded-lg text-xs font-semibold text-[#4C5773] dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 bg-transparent focus:outline-none cursor-pointer"
+              className="appearance-none pl-2 pr-6 py-1 rounded-lg text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 bg-transparent focus:outline-none cursor-pointer max-w-[130px] sm:max-w-[200px] truncate"
             >
               {workspaces.map((w) => (
                 <option key={w.id} value={w.id} className="bg-white dark:bg-slate-900 text-slate-900 dark:text-white">
@@ -368,7 +369,7 @@ export function App() {
                 </option>
               ))}
             </select>
-            <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none -ml-5" />
+            <ChevronDown className="w-3.5 h-3.5 text-slate-400 pointer-events-none -ml-5 shrink-0" />
           </div>
         </div>
 
@@ -492,7 +493,7 @@ export function App() {
           <button
             onClick={() => setNav(nav === 'governance' ? 'explore' : 'governance')}
             title="AI Governance, MCP & Embedded SDK"
-            className={`p-2 rounded-lg border transition cursor-pointer ${
+            className={`hidden sm:inline-flex p-2 rounded-lg border transition cursor-pointer ${
               nav === 'governance'
                 ? 'border-[#509EE3] bg-[#EEF6FC] dark:bg-sky-500/15 text-[#509EE3]'
                 : 'border-[#E2E8F0] dark:border-slate-700 text-[#696E7B] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -513,16 +514,23 @@ export function App() {
       </header>
 
       {/* ==================================================================== */}
-      {/* BODY: COLLAPSIBLE LEFT SIDEBAR + MAIN CANVAS + RIGHT WONDERBOT       */}
-      {/* ==================================================================== */}
-      <div className="flex-1 flex min-h-0 overflow-hidden">
-        {/* Left Navigation Drawer */}
+      {/* BODY: RESPONSIVE MOBILE-FIRST DRAWER + MAIN CANVAS + OVERLAY WONDERBOT */}
+      <div className="flex-1 flex min-h-0 overflow-hidden relative">
+        {/* Mobile Backdrop for Left Sidebar */}
         {sidebarOpen && (
-          <aside className="w-60 shrink-0 border-r border-[#E8EDF3] dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col justify-between p-3 overflow-y-auto no-print">
+          <div
+            onClick={() => setSidebarOpen(false)}
+            className="fixed inset-0 z-40 bg-slate-900/40 backdrop-blur-xs lg:hidden no-print"
+          />
+        )}
+
+        {/* Left Navigation Drawer (Slide-over on mobile/tablet, docked on lg+) */}
+        {sidebarOpen && (
+          <aside className="fixed inset-y-0 left-0 z-50 w-72 max-w-[85vw] lg:static lg:z-auto lg:w-60 shrink-0 border-r border-slate-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl lg:shadow-none flex flex-col justify-between p-3.5 overflow-y-auto no-print">
             <div className="space-y-4">
               <div className="px-2 pt-1 flex items-center justify-between">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-[#8D93A5]">Navigation</span>
-                <label className="text-[10px] text-[#509EE3] hover:underline cursor-pointer inline-flex items-center gap-1">
+                <span className="text-[10.5px] font-bold uppercase tracking-wider text-slate-400">Navigation</span>
+                <label className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer inline-flex items-center gap-1">
                   <Upload className="w-3 h-3" /> Import .wtbi
                   <input
                     type="file"
@@ -537,11 +545,14 @@ export function App() {
                 {navItems.map((item) => (
                   <button
                     key={item.id}
-                    onClick={() => setNav(item.id)}
-                    className={`w-full px-3 py-2 rounded-xl text-xs font-bold flex items-center justify-between transition cursor-pointer ${
+                    onClick={() => {
+                      setNav(item.id);
+                      if (window.innerWidth < 1024) setSidebarOpen(false);
+                    }}
+                    className={`w-full px-3 py-2.5 lg:py-2 rounded-xl text-[13px] lg:text-xs font-semibold flex items-center justify-between transition cursor-pointer ${
                       nav === item.id
-                        ? 'bg-[#EEF6FC] dark:bg-sky-500/15 text-[#509EE3]'
-                        : 'text-[#4C5773] dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        ? 'bg-indigo-50 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-400'
+                        : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                     }`}
                   >
                     <span className="flex items-center gap-2.5">
@@ -549,7 +560,7 @@ export function App() {
                       {item.label}
                     </span>
                     {item.badge && (
-                      <span className="text-[9px] px-1.5 py-0.5 rounded-full bg-[#509EE3]/15 text-[#509EE3] font-extrabold">
+                      <span className="text-[9.5px] px-1.5 py-0.5 rounded-full bg-indigo-100 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 font-bold">
                         {item.badge}
                       </span>
                     )}
@@ -598,7 +609,7 @@ export function App() {
         )}
 
         {/* Center Main Workspace Canvas */}
-        <main className="flex-1 min-w-0 overflow-y-auto p-4 md:p-5">
+        <main className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden p-3 sm:p-5 lg:p-6 pb-20 sm:pb-6">
           <ErrorBoundary resetKey={`${activeWorkspaceId}_${nav}`}>
             {activeWorkspaceId ? (
               <>
@@ -683,7 +694,15 @@ export function App() {
           </ErrorBoundary>
         </main>
 
-        {/* Right Docked WonderBot AI Sidecar (Exact Screenshots 1, 2, 3, 15!) */}
+        {/* Mobile Backdrop for Right WonderBot Sidecar */}
+        {sidecarOpen && activeWorkspaceId && (
+          <div
+            onClick={() => setSidecarOpen(false)}
+            className="fixed inset-0 z-40 bg-slate-900/40 backdrop-blur-xs lg:hidden no-print"
+          />
+        )}
+
+        {/* Right Docked WonderBot AI Sidecar (Overlay drawer on < lg, docked on lg+) */}
         {sidecarOpen && activeWorkspaceId && (
           <WonderBotSidecar
             workspaceId={activeWorkspaceId}
@@ -771,6 +790,41 @@ export function App() {
           </form>
         </div>
       )}
+      {/* Sleek Mobile Bottom Quick-Navigation Bar (< sm phones) */}
+      <nav className="sm:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200/85 dark:border-slate-800 px-2 py-1.5 flex items-center justify-around no-print">
+        {(
+          [
+            { id: 'dashboards' as NavTab, label: 'Reports', icon: <LayoutDashboard className="w-4 h-4" /> },
+            { id: 'explore' as NavTab, label: 'Explore', icon: <BarChart3 className="w-4 h-4" /> },
+            { id: 'autopilot' as NavTab, label: 'Autopilot', icon: <Sparkles className="w-4 h-4" /> },
+            { id: 'data' as NavTab, label: 'Data', icon: <Database className="w-4 h-4" /> }
+          ]
+        ).map((m) => (
+          <button
+            key={m.id}
+            onClick={() => setNav(m.id)}
+            className={`flex flex-col items-center gap-0.5 px-3 py-1 rounded-xl text-[10.5px] font-semibold transition cursor-pointer ${
+              nav === m.id
+                ? 'text-indigo-600 dark:text-indigo-400 bg-indigo-50/80 dark:bg-indigo-500/15'
+                : 'text-slate-500 dark:text-slate-400'
+            }`}
+          >
+            {m.icon}
+            <span>{m.label}</span>
+          </button>
+        ))}
+        <button
+          onClick={() => setSidecarOpen((v) => !v)}
+          className={`flex flex-col items-center gap-0.5 px-3 py-1 rounded-xl text-[10.5px] font-semibold transition cursor-pointer ${
+            sidecarOpen
+              ? 'text-indigo-600 dark:text-indigo-400 bg-indigo-50/80 dark:bg-indigo-500/15'
+              : 'text-slate-500 dark:text-slate-400'
+          }`}
+        >
+          <Bot className="w-4 h-4" />
+          <span>AI Chat</span>
+        </button>
+      </nav>
     </div>
   );
 }

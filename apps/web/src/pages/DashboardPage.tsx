@@ -612,7 +612,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   return (
     <div className="space-y-4 relative">
       {/* Unified Executive Workspace Command Bar */}
-      <div className="rounded-2xl border border-slate-200/85 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 px-4 py-3 shadow-2xs no-print space-y-3">
+      <div className="rounded-2xl border border-slate-200/85 dark:border-slate-800 bg-white/95 dark:bg-slate-900/95 px-3.5 py-3 sm:px-4 shadow-2xs no-print space-y-3">
         {/* Top Row: Dashboard Switcher + Action Cluster */}
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2 flex-wrap min-w-0">
@@ -776,10 +776,10 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
           </div>
         </div>
 
-        {/* Second Row: Clean Segmented Page Navigation Bar */}
+        {/* Second Row: Clean Segmented Page Navigation Bar (swipeable on mobile) */}
         {dashboard && (
-          <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-2 flex-wrap">
-            <div className="inline-flex items-center gap-1 flex-wrap bg-slate-100/80 dark:bg-slate-800/60 p-1 rounded-xl">
+          <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800/80 flex items-center justify-between gap-2 overflow-x-auto no-scrollbar">
+            <div className="inline-flex items-center gap-1 bg-slate-100/80 dark:bg-slate-800/60 p-1 rounded-xl shrink-0">
               {dashboard.pages.map((p, idx) => (
                 <button
                   key={p.id}
@@ -878,7 +878,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             const heroTheme = CARD_THEMES[activePageIdx % CARD_THEMES.length];
 
             return (
-              <div className="wt-fade-up wt-card-sheen group relative overflow-hidden rounded-2xl bg-gradient-to-br from-white via-slate-50/75 to-indigo-50/55 dark:from-slate-900 dark:via-slate-900 dark:to-indigo-950/60 border border-slate-200/85 dark:border-slate-800 px-6 py-5 md:px-7 md:py-6 flex flex-wrap items-center justify-between gap-5 shadow-2xs hover:shadow-md hover:border-indigo-200/90 dark:hover:border-indigo-500/40 transition-all duration-300 print-card">
+              <div className="wt-fade-up wt-card-sheen group relative overflow-hidden rounded-2xl bg-gradient-to-br from-white via-slate-50/75 to-indigo-50/55 dark:from-slate-900 dark:via-slate-900 dark:to-indigo-950/60 border border-slate-200/85 dark:border-slate-800 p-4 sm:px-6 sm:py-5 md:px-7 md:py-6 flex flex-col md:flex-row md:items-center justify-between gap-4 sm:gap-5 shadow-2xs hover:shadow-md hover:border-indigo-200/90 dark:hover:border-indigo-500/40 transition-all duration-300 print-card">
                 {/* Soft pastel ambient glows */}
                 <div className={`pointer-events-none absolute -left-12 -top-12 w-48 h-48 rounded-full ${heroTheme.glow} blur-3xl opacity-80`} />
                 <div className="pointer-events-none absolute -right-14 -bottom-14 w-56 h-56 rounded-full bg-sky-400/10 blur-3xl opacity-80" />
@@ -907,7 +907,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 </div>
 
                 {/* Right: Clean Light Slicer Controls + Elevated Home Pill */}
-                <div className="relative z-10 flex items-center gap-2.5 shrink-0 no-print flex-wrap justify-end">
+                <div className="relative z-10 flex items-center gap-2.5 shrink-0 no-print flex-wrap w-full md:w-auto justify-start md:justify-end">
                   {activePage.slicers.slice(0, 2).map((sl) => {
                     const opts = slicerValues[sl.column] || [];
                     const key = `${sl.table}.${sl.column}`;
@@ -915,7 +915,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                     return (
                       <div
                         key={sl.id}
-                        className="flex flex-col bg-white/95 dark:bg-slate-900/90 border border-slate-200/90 dark:border-slate-700 hover:border-indigo-300 dark:hover:border-indigo-500/50 rounded-xl px-3.5 py-2 min-w-[180px] shadow-2xs transition-all"
+                        className="flex flex-col flex-1 sm:flex-initial bg-white/95 dark:bg-slate-900/90 border border-slate-200/90 dark:border-slate-700 hover:border-indigo-300 dark:hover:border-indigo-500/50 rounded-xl px-3.5 py-2 min-w-[160px] sm:min-w-[180px] shadow-2xs transition-all"
                       >
                         <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400 flex items-center gap-1">
                           <Sliders className="w-3 h-3" /> {sl.label}
@@ -1333,7 +1333,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               </div>
             </div>
           ) : (
-            <div className="grid grid-cols-12 gap-5 items-stretch">
+            <div className="grid grid-cols-12 gap-3.5 sm:gap-5 items-stretch">
               {(activePage?.cards || []).map((card, cardIdx) => {
                 const q = card.questionId ? questions.find((x) => x.id === card.questionId) : undefined;
                 const res = cardResults[card.id];
@@ -1341,7 +1341,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   card.w <= 3
                     ? 'col-span-12 sm:col-span-6 lg:col-span-3'
                     : card.w <= 4
-                      ? 'col-span-12 md:col-span-4'
+                      ? 'col-span-12 sm:col-span-6 lg:col-span-4'
                       : card.w <= 6
                         ? 'col-span-12 lg:col-span-6'
                         : card.w <= 8
