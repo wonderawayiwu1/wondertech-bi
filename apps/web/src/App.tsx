@@ -5,7 +5,6 @@ import {
   GitBranch,
   BarChart3,
   Bot,
-  MessageSquareText,
   Settings,
   Sun,
   Moon,
@@ -41,7 +40,6 @@ import { DataSourcesPage } from './pages/DataSourcesPage';
 import { ModelViewPage } from './pages/ModelViewPage';
 import { ExploreStudioPage } from './pages/ExploreStudioPage';
 import { AgentAutopilotPage } from './pages/AgentAutopilotPage';
-import { AskAIPage } from './pages/AskAIPage';
 import { WonderBotCanvasPage, type SavedBotVisual } from './pages/WonderBotCanvasPage';
 import { SqlDaxWorkbenchPage } from './pages/SqlDaxWorkbenchPage';
 import { EnterpriseAutomationPage } from './pages/EnterpriseAutomationPage';
@@ -56,7 +54,6 @@ type NavTab =
   | 'bot_canvas'
   | 'workbench'
   | 'automation'
-  | 'ask'
   | 'data'
   | 'model'
   | 'governance'
@@ -88,9 +85,11 @@ export function App() {
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string>(
     () => localStorage.getItem('wtbi_active_ws') || ''
   );
-  const [nav, setNav] = useState<NavTab>(
-    () => (localStorage.getItem('wtbi_active_nav') as NavTab) || 'dashboards'
-  );
+  const [nav, setNav] = useState<NavTab>(() => {
+    const saved = localStorage.getItem('wtbi_active_nav');
+    if (!saved || saved === 'ask') return 'dashboards';
+    return saved as NavTab;
+  });
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidecarOpen, setSidecarOpen] = useState<boolean>(
     () => localStorage.getItem('wtbi_sidecar_open') !== 'false'
@@ -307,7 +306,6 @@ export function App() {
     },
     { id: 'workbench', label: 'SQL & DAX Studio', icon: <Terminal className="w-4 h-4" />, badge: 'SQL/DAX' },
     { id: 'automation', label: 'AI Visuals & Alerts', icon: <Zap className="w-4 h-4" />, badge: 'RLS' },
-    { id: 'ask', label: 'Ask Anything Feed', icon: <MessageSquareText className="w-4 h-4" /> },
     { id: 'data', label: 'Data Hub & Upload', icon: <Database className="w-4 h-4" /> },
     { id: 'model', label: 'Data Studio (Model)', icon: <GitBranch className="w-4 h-4" /> },
     { id: 'governance', label: 'AI Governance & MCP', icon: <ShieldCheck className="w-4 h-4" /> },
@@ -661,7 +659,6 @@ export function App() {
                 {nav === 'automation' && (
                   <EnterpriseAutomationPage workspaceId={activeWorkspaceId} darkMode={darkMode} />
                 )}
-                {nav === 'ask' && <AskAIPage workspaceId={activeWorkspaceId} darkMode={darkMode} />}
                 {nav === 'data' && <DataSourcesPage workspaceId={activeWorkspaceId} />}
                 {nav === 'model' && <ModelViewPage workspaceId={activeWorkspaceId} />}
                 {nav === 'governance' && (
