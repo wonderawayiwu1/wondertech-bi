@@ -492,6 +492,120 @@ export async function explainSpikeOrDrop(
   };
 }
 
+// ============================================================================
+// Power BI Time-Travel Snapshot History (Undo / Redo / Jump to Any Step)
+// ============================================================================
+
+export interface PrepHistoryEntry {
+  id: string;
+  table: string;
+  label: string;
+  snapName: string;
+  sql?: string;
+  timestamp: string;
+}
+
+interface WorkspaceHistoryState {
+  cursor: number;
+  entries: PrepHistoryEntry[];
+}
+
+const prepHistoryByWs = new Map<string, WorkspaceHistoryState>();
+
+function getWsHistory(workspaceId: string): WorkspaceHistoryState {
+  let state = prepHistoryByWs.get(workspaceId);
+  if (!state) {
+    state = { cursor: -1, entries: [] };
+    prepHistoryByWs.set(workspaceId, state);
+  }
+  return state;
+}
+
+async function createDuckSnapshot(workspaceId: string, tableName: string, snapName: string): Promise<boolean> {
+  try {
+    await executeStatement(workspaceId, `CREATE SCHEMA IF NOT EXISTS _wt_hist`);
+    await executeStatement(
+      workspaceId,
+      `CREATE OR REPLACE TABLE _wt_hist.${quoteIdent(snapName)} AS SELECT * FROM main.${quoteIdent(tableName)}`
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function getPrepHistory(workspaceId: string): {
+  cursor: number;
+  canUndo: boolean;
+  canRedo: boolean;
+  entries: PrepHistoryEntry[];
+} {
+  const st = getWsHistory(workspaceId);
+  return {
+    cursor: st.cursor,
+    canUndo: st.cursor > 0,
+    canRedo: st.cursor >= 0 && st.cursor < st.entries.length - 1,
+    entries: st.entries
+  };
+}
+
+export async function restorePrepHistoryStep(
+  workspaceId: string,
+  targetIndex: number
+): Promise<{ ok: boolean; restored: PrepHistoryEntry; history: ReturnType<typeof getPrepHistory> }> {
+  const st = getWsHistory(workspaceId);
+  if (targetIndex < 0 || targetIndex >= st.entries.length) {
+    throw new Error('Requested history step is out of range.');
+  }
+  const entry = st.entries[targetIndex];
+  await executeStatement(
+    workspaceId,
+    `CREATE OR REPLACE TABLE main.${quoteIdent(entry.table)} AS SELECT * FROM _wt_hist.${quoteIdent(entry.snapName)}`
+  );
+  st.cursor = targetIndex;
+  return { ok: true, restored: entry, history: getPrepHistory(workspaceId) };
+}
+
+export async function undoPrepStep(workspaceId: string) {
+  const st = getWsHistory(workspaceId);
+  if (st.cursor <= 0) throw new Error('Nothing to undo yet.');
+  return restorePrepHistoryStep(workspaceId, st.cursor - 1);
+}
+
+export async function redoPrepStep(workspaceId: string) {
+  const st = getWsHistory(workspaceId);
+  if (st.cursor < 0 || st.cursor >= st.entries.length - 1) throw new Error('Nothing to redo.');
+  return restorePrepHistoryStep(workspaceId, st.cursor + 1);
+}
+
+export async function recordCustomHistorySnapshot(
+  workspaceId: string,
+  table: string,
+  label: string,
+  sql?: string
+): Promise<void> {
+  const st = getWsHistory(workspaceId);
+  // If user undid and then applied a new transform, trim forward redo branch
+  if (st.cursor < st.entries.length - 1) {
+    st.entries = st.entries.slice(0, st.cursor + 1);
+  }
+  const snapName = `s_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  const ok = await createDuckSnapshot(workspaceId, table, snapName);
+  if (!ok) return;
+  st.entries.push({
+    id: snapName,
+    table,
+    label,
+    snapName,
+    sql,
+    timestamp: new Date().toISOString()
+  });
+  if (st.entries.length > 35) {
+    st.entries.shift();
+  }
+  st.cursor = st.entries.length - 1;
+}
+
 export async function applyDataPrepTransform(
   workspaceId: string,
   op:
@@ -515,6 +629,19 @@ export async function applyDataPrepTransform(
         value: string | string[];
       }
     | { type: 'sort_table'; table: string; column: string; direction: 'ASC' | 'DESC' }
+    | { type: 'index_column'; table: string; newColumn?: string }
+    | { type: 'round_column'; table: string; column: string; decimals?: number }
+    | { type: 'extract_date_part'; table: string; column: string; part: 'year' | 'month' | 'quarter' | 'day' }
+    | {
+        type: 'conditional_column';
+        table: string;
+        newColumn: string;
+        sourceColumn: string;
+        operator: 'equals' | 'contains' | 'gt' | 'lt';
+        compareValue: string;
+        thenValue: string;
+        elseValue: string;
+      }
     | {
         type: 'group_by';
         table: string;
@@ -532,9 +659,24 @@ export async function applyDataPrepTransform(
     | { type: 'calculated_column'; table: string; newColumn: string; expression: string }
     | { type: 'merge_tables'; leftTable: string; rightTable: string; leftKey: string; rightKey: string; joinType: 'LEFT' | 'INNER' | 'FULL'; outputTable: string }
     | { type: 'append_tables'; tables: string[]; outputTable: string }
-    | { type: 'custom_sql'; sql: string }
-): Promise<{ ok: boolean; executedSql: string }> {
+    | { type: 'custom_sql'; sql: string; table?: string },
+  stepLabel?: string
+): Promise<{ ok: boolean; executedSql: string; history: ReturnType<typeof getPrepHistory> }> {
+  // Capture pre-transform "Source (Original)" snapshot if this table has no snapshot yet (enables 1-click Undo!)
+  const sourceTable =
+    'table' in op && op.table
+      ? op.table
+      : op.type === 'merge_tables'
+        ? op.leftTable
+        : undefined;
+  const st = getWsHistory(workspaceId);
+  if (sourceTable && !st.entries.some((e) => e.table === sourceTable)) {
+    await recordCustomHistorySnapshot(workspaceId, sourceTable, `Source (${sourceTable})`);
+  }
+
   let sql = '';
+  let postSnapshotTable = sourceTable;
+
   switch (op.type) {
     case 'rename_column':
       sql = `ALTER TABLE ${quoteIdent(op.table)} RENAME COLUMN ${quoteIdent(op.column)} TO ${quoteIdent(op.newName)}`;
@@ -607,6 +749,40 @@ export async function applyDataPrepTransform(
     case 'sort_table':
       sql = `CREATE OR REPLACE TABLE ${quoteIdent(op.table)} AS SELECT * FROM ${quoteIdent(op.table)} ORDER BY ${quoteIdent(op.column)} ${op.direction === 'DESC' ? 'DESC' : 'ASC'} NULLS LAST`;
       break;
+    case 'index_column':
+      sql = `CREATE OR REPLACE TABLE ${quoteIdent(op.table)} AS SELECT ROW_NUMBER() OVER () AS ${quoteIdent(op.newColumn || 'row_index')}, * FROM ${quoteIdent(op.table)}`;
+      break;
+    case 'round_column': {
+      const dec = Math.max(0, Math.min(6, Number(op.decimals ?? 2)));
+      sql = `CREATE OR REPLACE TABLE ${quoteIdent(op.table)} AS SELECT * REPLACE (ROUND(TRY_CAST(${quoteIdent(op.column)} AS DOUBLE), ${dec}) AS ${quoteIdent(op.column)}) FROM ${quoteIdent(op.table)}`;
+      break;
+    }
+    case 'extract_date_part': {
+      const c = quoteIdent(op.column);
+      const expr =
+        op.part === 'year'
+          ? `EXTRACT(YEAR FROM TRY_CAST(${c} AS DATE))`
+          : op.part === 'month'
+            ? `strftime(TRY_CAST(${c} AS DATE), '%Y-%m')`
+            : op.part === 'quarter'
+              ? `'Q' || CAST(EXTRACT(QUARTER FROM TRY_CAST(${c} AS DATE)) AS VARCHAR)`
+              : `EXTRACT(DAY FROM TRY_CAST(${c} AS DATE))`;
+      sql = `CREATE OR REPLACE TABLE ${quoteIdent(op.table)} AS SELECT *, (${expr}) AS ${quoteIdent(`${op.column}_${op.part}`)} FROM ${quoteIdent(op.table)}`;
+      break;
+    }
+    case 'conditional_column': {
+      const sc = quoteIdent(op.sourceColumn);
+      const cond =
+        op.operator === 'gt'
+          ? `TRY_CAST(${sc} AS DOUBLE) > ${Number(op.compareValue) || 0}`
+          : op.operator === 'lt'
+            ? `TRY_CAST(${sc} AS DOUBLE) < ${Number(op.compareValue) || 0}`
+            : op.operator === 'contains'
+              ? `CAST(${sc} AS VARCHAR) ILIKE ${escapeSqlLiteral(`%${op.compareValue}%`)}`
+              : `CAST(${sc} AS VARCHAR) = ${escapeSqlLiteral(op.compareValue)}`;
+      sql = `CREATE OR REPLACE TABLE ${quoteIdent(op.table)} AS SELECT *, CASE WHEN ${cond} THEN ${escapeSqlLiteral(op.thenValue)} ELSE ${escapeSqlLiteral(op.elseValue)} END AS ${quoteIdent(op.newColumn)} FROM ${quoteIdent(op.table)}`;
+      break;
+    }
     case 'group_by': {
       const grpCols = op.groupColumns.map(quoteIdent).join(', ');
       const aggExpr =
@@ -616,16 +792,20 @@ export async function applyDataPrepTransform(
             ? `COUNT(${quoteIdent(op.aggColumn)})`
             : `ROUND(${op.aggFunc}(TRY_CAST(${quoteIdent(op.aggColumn)} AS DOUBLE)), 2)`;
       const dest = op.outputTable || `${op.table}_grouped`;
+      postSnapshotTable = dest;
       sql = `CREATE OR REPLACE TABLE ${quoteIdent(dest)} AS SELECT ${grpCols}, ${aggExpr} AS ${quoteIdent(op.outputColumn || `${op.aggFunc.toLowerCase()}_${op.aggColumn}`)} FROM ${quoteIdent(op.table)} GROUP BY ${grpCols}`;
       break;
     }
     case 'rename_table':
+      postSnapshotTable = op.newName;
       sql = `ALTER TABLE ${quoteIdent(op.table)} RENAME TO ${quoteIdent(op.newName)}`;
       break;
     case 'duplicate_table':
+      postSnapshotTable = op.newName;
       sql = `CREATE OR REPLACE TABLE ${quoteIdent(op.newName)} AS SELECT * FROM ${quoteIdent(op.table)}`;
       break;
     case 'drop_table':
+      postSnapshotTable = undefined;
       sql = `DROP TABLE IF EXISTS ${quoteIdent(op.table)}`;
       break;
     case 'dedupe':
@@ -638,15 +818,24 @@ export async function applyDataPrepTransform(
       sql = `CREATE OR REPLACE TABLE ${quoteIdent(op.table)} AS SELECT *, (${op.expression}) AS ${quoteIdent(op.newColumn)} FROM ${quoteIdent(op.table)}`;
       break;
     case 'merge_tables':
+      postSnapshotTable = op.outputTable;
       sql = `CREATE OR REPLACE TABLE ${quoteIdent(op.outputTable)} AS SELECT l.*, r.* EXCLUDE (${quoteIdent(op.rightKey)}) FROM ${quoteIdent(op.leftTable)} l ${op.joinType} JOIN ${quoteIdent(op.rightTable)} r ON l.${quoteIdent(op.leftKey)} = r.${quoteIdent(op.rightKey)}`;
       break;
     case 'append_tables':
+      postSnapshotTable = op.outputTable;
       sql = `CREATE OR REPLACE TABLE ${quoteIdent(op.outputTable)} AS ${op.tables.map((t) => `SELECT *, '${t.replace(/'/g, "''")}' AS _source_table FROM ${quoteIdent(t)}`).join(' UNION ALL BY NAME ')}`;
       break;
     case 'custom_sql':
       sql = op.sql;
       break;
   }
+
   await executeStatement(workspaceId, sql);
-  return { ok: true, executedSql: sql };
+
+  // Record post-transform snapshot so user can time-travel forward & backward to ANY step!
+  if (postSnapshotTable) {
+    await recordCustomHistorySnapshot(workspaceId, postSnapshotTable, stepLabel || op.type, sql);
+  }
+
+  return { ok: true, executedSql: sql, history: getPrepHistory(workspaceId) };
 }

@@ -33,6 +33,7 @@ import {
   isMoneyColumn
 } from './duckdb.js';
 import { store, newId } from './store.js';
+import { applyDataPrepTransform, undoPrepStep, redoPrepStep, getPrepHistory } from './queryEngine.js';
 import { normalizeAISettings, providerConfig } from './aiProviders.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -1756,6 +1757,60 @@ export async function askAnythingAI(req: AskAIRequest, userEmail?: string): Prom
     /\b(audit|data quality|check (my |the )?data|data health|find duplicates|check (for )?(duplicates|missing|nulls?|errors|dirty|cleaning))\b/i.test(qLower) &&
     qLower.length < 180;
 
+  // 0b. Chat-driven Power Query Transform, Undo/Redo, & Auto-Model Execution
+  const wantsPowerQueryTransform =
+    /\b(rename (the )?(column|table)|drop (the )?(column|table)|delete (the )?(column|table)|remove (the )?(column|table)|split (the )?column|add (a )?(calculated|index|conditional) column|create (a )?(calculated|index|conditional) column|replace values?|convert .* to (number|date|text|integer)|uppercase|lowercase|undo (last )?(transform|step)|redo (last )?(transform|step)|auto[\s-]?detect relationships?|build (the )?(data )?model)\b/i.test(
+      qLower
+    ) && qLower.length < 240;
+
+  if (wantsPowerQueryTransform) {
+    try {
+      const tx = await executeNaturalLanguageTransform(req.workspaceId, req.question);
+      const previewTable = tx.table || schemas[0].name;
+      let previewRes = await runRawSql(req.workspaceId, `SELECT * FROM ${quoteIdent(previewTable)} LIMIT 40`).catch(() => ({
+        sql: tx.executedSql,
+        columns: [{ name: 'status', type: 'VARCHAR' }],
+        rows: [{ status: tx.explanation }],
+        rowCount: 1,
+        executionMs: 0
+      }));
+      return {
+        answer: `**Power Query Executed:** ${tx.explanation}\n\nYour table snapshot was saved automatically — you can **Undo** or jump back to any previous step at any time in **Data Hub → Power Query Prep** or by saying *"Undo last transform"*.`,
+        thinkingSteps: [
+          'Detected Power Query / Data Modeling command in WonderBot Chat.',
+          'Saved DuckDB time-travel snapshot before modifying table.',
+          `Executed verified DuckDB transform: ${tx.executedSql.slice(0, 120)}`
+        ],
+        sql: tx.executedSql,
+        result: previewRes,
+        chartConfig: {
+          chartType: 'table',
+          title: `Updated Preview: ${previewTable}`,
+          subtitle: tx.explanation,
+          yFields: [],
+          palette: 'powerbi',
+          numberFormat: 'number'
+        },
+        followUpSuggestions: [
+          'Undo last transform',
+          'Audit my data quality',
+          `Show summary metrics for ${previewTable}`
+        ],
+        providerUsed: tx.providerUsed
+      };
+    } catch (err) {
+      return {
+        answer: `I couldn't apply that transform cleanly: **${err instanceof Error ? err.message : String(err)}**. Try specifying the exact table and column name (or open **Data Hub → Power Query Prep**).`,
+        thinkingSteps: ['Attempted Power Query transform via WonderBot Chat.'],
+        sql: 'SELECT 1 AS status',
+        result: { sql: 'SELECT 1 AS status', columns: [{ name: 'status', type: 'VARCHAR' }], rows: [], rowCount: 0, executionMs: 0 },
+        chartConfig: { chartType: 'table', title: 'Transform Notice', yFields: [], palette: 'powerbi', numberFormat: 'number' },
+        followUpSuggestions: ['Audit my data quality', 'Auto-detect relationships'],
+        providerUsed: 'WonderBot Power Query'
+      };
+    }
+  }
+
   if (wantsAudit || wantsAutoFix) {
     const suggestions = await generateCleaningSuggestions(req.workspaceId);
     if (wantsAutoFix) {
@@ -2229,6 +2284,246 @@ export async function generateSqlWithAI(
     title: det.title,
     explanation: 'Generated SQL from your semantic data model and verified joins.',
     providerUsed: 'WonderBot Semantic Engine (Offline)'
+  };
+}
+
+export interface DynamicPowerQuerySuggestion {
+  id: string;
+  category: 'clean' | 'transform' | 'add_column' | 'model';
+  table: string;
+  column?: string;
+  title: string;
+  description: string;
+  payload: Record<string, unknown>;
+}
+
+/** Dynamically inspects live DuckDB tables and returns 100% dataset-specific Power Query & Modeling suggestions */
+export async function getDynamicPowerQuerySuggestions(workspaceId: string): Promise<DynamicPowerQuerySuggestion[]> {
+  const schemas = await getAllTableSchemas(workspaceId);
+  if (schemas.length === 0) return [];
+  const out: DynamicPowerQuerySuggestion[] = [];
+
+  // 1. Live Data Quality suggestions
+  const cleanSugs = await generateCleaningSuggestions(workspaceId).catch(() => []);
+  for (const s of cleanSugs.slice(0, 4)) {
+    out.push({
+      id: s.id,
+      category: 'clean',
+      table: s.tableName,
+      column: s.columnName,
+      title: s.actionDescription,
+      description: s.issue,
+      payload: { type: 'custom_sql', table: s.tableName, sql: s.sql }
+    });
+  }
+
+  const fact = pickFactTable(schemas);
+  if (fact) {
+    const numCols = fact.columns.filter((c) => c.isMeasure);
+    const dateCols = fact.columns.filter((c) => c.semanticType === 'date');
+    const catCols = fact.columns.filter((c) => c.semanticType === 'categorical' && c.distinctCount >= 2 && c.distinctCount <= 50);
+
+    // 2. Smart Calculated Column from top 2 numeric measures
+    if (numCols.length >= 2) {
+      const a = numCols[0].name;
+      const b = numCols[1].name;
+      const newCol = `${a}_to_${b}_pct`.slice(0, 40);
+      out.push({
+        id: `ai_calc_${fact.name}`,
+        category: 'add_column',
+        table: fact.name,
+        title: `Add "${newCol}" ratio column on ${fact.name}`,
+        description: `Computes ROUND(100.0 * ${a} / NULLIF(${b}, 0), 2) for instant percentage analysis.`,
+        payload: {
+          type: 'calculated_column',
+          table: fact.name,
+          newColumn: newCol,
+          expression: `ROUND(100.0 * TRY_CAST(${quoteIdent(a)} AS DOUBLE) / NULLIF(TRY_CAST(${quoteIdent(b)} AS DOUBLE), 0), 2)`
+        }
+      });
+    }
+
+    // 3. Smart Date Part extraction
+    if (dateCols.length > 0) {
+      const dc = dateCols[0].name;
+      out.push({
+        id: `ai_date_${fact.name}_${dc}`,
+        category: 'add_column',
+        table: fact.name,
+        column: dc,
+        title: `Extract Year-Month from "${dc}"`,
+        description: `Adds a ready-to-chart "${dc}_month" column for monthly trend dashboards.`,
+        payload: { type: 'extract_date_part', table: fact.name, column: dc, part: 'month' }
+      });
+    }
+
+    // 4. Smart Split Column detection (looks at real sample values for delimiters like ' - ', ', ', '(')
+    for (const col of fact.columns) {
+      if (col.semanticType === 'text' || col.semanticType === 'categorical') {
+        const samples = (col.sampleValues || []).map((v) => String(v ?? ''));
+        const delim = [' - ', ', ', ' | ', ' (', '/'].find(
+          (d) => samples.length >= 2 && samples.filter((s) => s.includes(d)).length >= Math.ceil(samples.length * 0.5)
+        );
+        if (delim) {
+          out.push({
+            id: `ai_split_${fact.name}_${col.name}`,
+            category: 'transform',
+            table: fact.name,
+            column: col.name,
+            title: `Split "${col.name}" by "${delim.trim() || delim}"`,
+            description: `Detected structured delimiter "${delim}" in sample values — splits into ${col.name}_1 & ${col.name}_2.`,
+            payload: { type: 'split_column', table: fact.name, column: col.name, delimiter: delim.trim() || delim }
+          });
+          break;
+        }
+      }
+    }
+
+    // 5. Smart Group By Summary Table
+    if (catCols.length > 0 && numCols.length > 0) {
+      const dim = catCols[0].name;
+      const met = numCols[0].name;
+      const dest = `${fact.name}_by_${dim}`.slice(0, 48);
+      out.push({
+        id: `ai_grp_${fact.name}_${dim}`,
+        category: 'transform',
+        table: fact.name,
+        column: dim,
+        title: `Create summary table "${dest}"`,
+        description: `Groups ${fact.name} by ${dim} with SUM(${met}) for fast executive reporting.`,
+        payload: {
+          type: 'group_by',
+          table: fact.name,
+          groupColumns: [dim],
+          aggColumn: met,
+          aggFunc: 'SUM',
+          outputColumn: `total_${met}`,
+          outputTable: dest
+        }
+      });
+    }
+
+    // 6. Smart Index Column if missing
+    if (!fact.columns.some((c) => c.semanticType === 'id' || /^row_index$/i.test(c.name))) {
+      out.push({
+        id: `ai_idx_${fact.name}`,
+        category: 'add_column',
+        table: fact.name,
+        title: `Add Row Index column to "${fact.name}"`,
+        description: `Creates a unique 1..N row_index identifier for drill-through and joins.`,
+        payload: { type: 'index_column', table: fact.name, newColumn: 'row_index' }
+      });
+    }
+  }
+
+  return out.slice(0, 8);
+}
+
+/** Natural-language AI Power Query Transform Executor (works from Power Query AI bar AND WonderBot Chat!) */
+export async function executeNaturalLanguageTransform(
+  workspaceId: string,
+  prompt: string,
+  preferredTable?: string
+): Promise<{ ok: boolean; explanation: string; executedSql: string; table?: string; providerUsed: string; history: ReturnType<typeof getPrepHistory> }> {
+  const lower = prompt.trim().toLowerCase();
+
+  // Handle Undo / Redo directly
+  if (/\bundo\b/i.test(lower)) {
+    const res = await undoPrepStep(workspaceId);
+    return {
+      ok: true,
+      explanation: `Reverted table "${res.restored.table}" back to step "${res.restored.label}".`,
+      executedSql: `-- Restored snapshot ${res.restored.snapName}`,
+      table: res.restored.table,
+      providerUsed: 'WonderTech Time-Travel Engine',
+      history: res.history
+    };
+  }
+  if (/\bredo\b/i.test(lower)) {
+    const res = await redoPrepStep(workspaceId);
+    return {
+      ok: true,
+      explanation: `Moved table "${res.restored.table}" forward to step "${res.restored.label}".`,
+      executedSql: `-- Restored snapshot ${res.restored.snapName}`,
+      table: res.restored.table,
+      providerUsed: 'WonderTech Time-Travel Engine',
+      history: res.history
+    };
+  }
+
+  // Handle Auto-Detect Relationships directly
+  if (/\b(auto[\s-]?detect relationships?|build (the )?(data )?model)\b/i.test(lower)) {
+    const detected = await autoDetectRelationships(workspaceId);
+    const existing = store.data.relationships.filter((r) => r.workspaceId === workspaceId);
+    const keyOf = (r: TableRelationship) => [ `${r.fromTable}.${r.fromColumn}`, `${r.toTable}.${r.toColumn}` ].sort().join('|');
+    const seen = new Set(existing.map(keyOf));
+    let added = 0;
+    for (const rel of detected) {
+      if (!seen.has(keyOf(rel))) {
+        store.data.relationships.push(rel);
+        seen.add(keyOf(rel));
+        added++;
+      }
+    }
+    store.save();
+    return {
+      ok: true,
+      explanation: `Auto-detected ${detected.length} relationship(s) across your tables (${added} newly added to the semantic data model).`,
+      executedSql: `-- Auto-detected ${detected.length} verified DuckDB table relationships`,
+      table: preferredTable,
+      providerUsed: 'WonderTech Auto-Modeler',
+      history: getPrepHistory(workspaceId)
+    };
+  }
+
+  const schemas = await getAllTableSchemas(workspaceId);
+  if (schemas.length === 0) throw new Error('No tables in this workspace yet.');
+  const rels = store.data.relationships.filter((r) => r.workspaceId === workspaceId && isUsableRelationship(r));
+  const measures = liveMeasuresFor(workspaceId, schemas);
+  const glossary = store.data.glossary.filter((g) => g.workspaceId === workspaceId);
+  const aiCfg = store.data.aiSettings;
+
+  if (!isLLMActive(aiCfg)) {
+    throw new Error('Configure an AI provider in Settings to run natural-language transforms, or use the manual Power Query Ribbon buttons.');
+  }
+
+  const providerUsed = `${aiCfg.provider} (${aiCfg.model})`;
+  const raw = await callOpenAICompatible(
+    aiCfg,
+    [
+      {
+        role: 'system',
+        content: `You are an expert DuckDB Power Query engineer. Convert the user's data transformation request into ONE safe DuckDB DDL/DML statement (CREATE OR REPLACE TABLE "tbl" AS ... or ALTER TABLE "tbl" ...).
+Rules:
+- Use exact table and column names from the provided schema (double-quoted).
+- Never use DROP DATABASE or external file writes.
+- Prefer "CREATE OR REPLACE TABLE \"tbl\" AS SELECT ... FROM \"tbl\"" for column transforms, calculated columns, splits, filters, sorting, and deduplication.
+- Return ONLY JSON: {"table": "target_table_name", "label": "Short step label (max 45 chars)", "sql": "CREATE OR REPLACE TABLE ...", "explanation": "1 concise sentence explaining what changed."}`
+      },
+      {
+        role: 'user',
+        content: `${buildSchemaPrompt(schemas, rels, measures, glossary)}\n\nActive Table: ${preferredTable || schemas[0].name}\nTransform Request: ${prompt}`
+      }
+    ],
+    true
+  );
+
+  const parsed = extractJsonBlock<{ table?: string; label?: string; sql?: string; explanation?: string }>(raw);
+  const sql = (parsed.sql || '').trim().replace(/;+\s*$/, '');
+  if (!sql || !/^(CREATE|ALTER|DROP\s+TABLE)/i.test(sql)) {
+    throw new Error('AI could not generate a valid DuckDB transform statement for that request.');
+  }
+  const targetTbl = parsed.table || preferredTable || schemas[0].name;
+  const label = parsed.label || `AI: ${prompt.slice(0, 42)}`;
+  const applied = await applyDataPrepTransform(workspaceId, { type: 'custom_sql', table: targetTbl, sql }, label);
+
+  return {
+    ok: true,
+    explanation: parsed.explanation || `Applied "${label}" to "${targetTbl}".`,
+    executedSql: applied.executedSql,
+    table: targetTbl,
+    providerUsed,
+    history: applied.history
   };
 }
 

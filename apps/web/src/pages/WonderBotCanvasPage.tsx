@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import type { ChartConfig, ChartType, Dashboard, QueryResult } from '@wondertech/shared';
 import { apiFetch } from '../api';
+import { swalConfirm, swalToast } from '../lib/swal';
 import { VisualRenderer } from '../visuals/VisualRenderer';
 
 export interface SavedBotVisual {
@@ -166,8 +167,15 @@ export const WonderBotCanvasPage: React.FC<WonderBotCanvasPageProps> = ({
           {visuals.length > 0 && (
             <button
               type="button"
-              onClick={() => {
-                if (confirm('Clear all WonderBot chat visuals in this workspace?')) onClearAll();
+              onClick={async () => {
+                const ok = await swalConfirm('Clear WonderBot Canvas?', 'All generated chat visuals in this workspace will be removed.', {
+                  confirmText: 'Clear All',
+                  danger: true
+                });
+                if (ok) {
+                  onClearAll();
+                  swalToast('Cleared WonderBot Canvas', 'info');
+                }
               }}
               className="px-3 py-1.5 rounded-xl border border-rose-200 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-500/10 hover:bg-rose-100 dark:hover:bg-rose-500/20 text-rose-600 dark:text-rose-400 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
             >

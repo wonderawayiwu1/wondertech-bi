@@ -214,22 +214,34 @@ export const WonderBotSidecar: React.FC<WonderBotSidecarProps> = ({
     : [];
 
   return (
-    <aside className="fixed inset-y-0 right-0 z-50 w-full sm:w-[400px] lg:static lg:z-auto lg:w-[365px] xl:w-[395px] shrink-0 border-l border-slate-200/85 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl lg:shadow-none flex flex-col h-full select-text no-print">
-      {/* Top Metabase-style Disclaimer Header */}
-      <div className="px-4 py-3 border-b border-[#F0F3F6] dark:border-slate-800 flex items-center justify-between text-[11.5px] text-[#7C8391] dark:text-slate-400">
-        <span>WonderBot isn&apos;t perfect. Double-check results.</span>
-        <div className="flex items-center gap-1.5">
+    <aside className="fixed inset-y-0 right-0 z-50 w-full sm:w-[400px] lg:static lg:z-auto lg:w-[365px] xl:w-[395px] shrink-0 border-l border-slate-200/85 dark:border-slate-800 bg-gradient-to-b from-white via-white to-slate-50/60 dark:from-slate-900 dark:via-slate-900 dark:to-slate-950 shadow-2xl lg:shadow-none flex flex-col h-full select-text no-print">
+      {/* Sleek Executive Chat Header */}
+      <div className="px-4 py-3 border-b border-slate-100 dark:border-slate-800/90 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xs flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <Sparkles className="w-5 h-5 stroke-[1.9] text-indigo-600 dark:text-indigo-400 shrink-0 drop-shadow-[0_3px_8px_rgba(79,70,229,0.28)]" />
+          <div className="min-w-0">
+            <div className="font-display text-[13.5px] font-bold text-slate-900 dark:text-white leading-tight flex items-center gap-1.5">
+              <span>WonderBot AI</span>
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[9.5px] font-bold">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                Live
+              </span>
+            </div>
+            <div className="text-[10.5px] text-slate-400 truncate">Analytics · Power Query · Auto-Model</div>
+          </div>
+        </div>
+        <div className="flex items-center gap-1 shrink-0">
           <button
             onClick={() => setTurns([])}
             title="Start new conversation"
-            className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 cursor-pointer"
+            className="p-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 hover:text-indigo-600 transition cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5" />
           </button>
           <button
             onClick={onClose}
             title="Close AI Sidecar"
-            className="p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 cursor-pointer"
+            className="p-1.5 rounded-xl hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 hover:text-slate-900 dark:hover:text-white transition cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -240,43 +252,65 @@ export const WonderBotSidecar: React.FC<WonderBotSidecarProps> = ({
       <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-5 flex flex-col">
         {turns.length === 0 ? (
           <div className="flex-1 flex flex-col justify-between">
-            {/* Friendly Centered Illustration (Screenshot 1) */}
-            <div className="my-auto flex flex-col items-center text-center px-6 py-8">
-              <div className="w-20 h-20 rounded-full bg-[#F4F6F9] dark:bg-slate-800 flex items-center justify-center mb-4 border border-[#E8EDF3] dark:border-slate-700">
-                <Bot className="w-9 h-9 text-[#949AAB] dark:text-slate-400" />
+            {/* Luminous Centered Executive Welcome Hero */}
+            <div className="my-auto flex flex-col items-center text-center px-4 py-6 relative">
+              <div className="pointer-events-none absolute top-4 left-1/2 -translate-x-1/2 w-32 h-32 rounded-full bg-indigo-400/15 blur-2xl" />
+              <div className="wt-icon-float relative z-10 mb-3.5">
+                <Bot className="w-12 h-12 stroke-[1.7] text-indigo-600 dark:text-indigo-400 drop-shadow-[0_6px_16px_rgba(79,70,229,0.3)]" />
               </div>
-              <p className="text-xs font-medium text-[#8D93A5] dark:text-slate-400 max-w-[210px] leading-relaxed">
-                I can help you explore your metrics, joins, and verified models.
+              <h3 className="relative z-10 font-display text-[15px] font-bold text-slate-900 dark:text-white tracking-tight">
+                Ask or Transform Your Data
+              </h3>
+              <p className="relative z-10 text-[12px] text-slate-500 dark:text-slate-400 max-w-[240px] leading-relaxed mt-1">
+                Build charts, audit data quality, clean columns, or auto-model relationships in plain English.
               </p>
             </div>
 
-            {/* Stacked Starter Prompt Pills Above Input (Screenshot 1) */}
-            <div className="space-y-2 mt-4">
-              {starters.map((st, idx) => (
-                <button
-                  key={idx}
-                  onClick={() => sendPrompt(st)}
-                  className="block w-fit max-w-full text-left px-3.5 py-2 rounded-xl border border-[#E8EDF3] dark:border-slate-700 bg-white dark:bg-slate-800/80 hover:border-[#509EE3] hover:bg-[#EEF6FC]/40 text-xs font-medium text-[#22242B] dark:text-slate-200 transition shadow-2xs cursor-pointer"
-                >
-                  {st}
-                </button>
-              ))}
+            {/* Dynamic Dataset-Aware Suggestions + Quick AI Actions */}
+            <div className="space-y-2.5 mt-4">
+              <div className="text-[10px] font-bold uppercase tracking-widest text-slate-400 px-1">
+                Suggested for Your Data
+              </div>
+              <div className="space-y-1.5">
+                {starters.map((st, idx) => (
+                  <button
+                    key={idx}
+                    onClick={() => sendPrompt(st)}
+                    className="w-full text-left px-3.5 py-2.5 rounded-xl border border-slate-200/85 dark:border-slate-800 bg-white dark:bg-slate-900 hover:border-indigo-300 dark:hover:border-indigo-500/50 hover:bg-indigo-50/40 dark:hover:bg-indigo-500/10 hover:-translate-y-0.5 text-[12px] font-medium text-slate-700 dark:text-slate-200 transition-all shadow-2xs cursor-pointer flex items-center gap-2"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                    <span className="line-clamp-2">{st}</span>
+                  </button>
+                ))}
+              </div>
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {['Audit my data quality', 'Auto-detect relationships', 'Fix all data quality issues'].map((act) => (
+                  <button
+                    key={act}
+                    type="button"
+                    onClick={() => sendPrompt(act)}
+                    className="px-2.5 py-1 rounded-full bg-indigo-50/80 dark:bg-indigo-500/15 border border-indigo-200/70 dark:border-indigo-500/30 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-600 hover:text-white transition cursor-pointer"
+                  >
+                    {act}
+                  </button>
+                ))}
+              </div>
             </div>
           </div>
         ) : (
-          <div className="space-y-5">
+          <div className="space-y-4">
             {turns.map((t) =>
               t.role === 'user' ? (
-                <div key={t.id} className="flex justify-end">
-                  <div className="max-w-[85%] px-4 py-2.5 rounded-2xl bg-[#F2F4F8] dark:bg-slate-800 text-xs font-medium text-[#22242B] dark:text-slate-100">
+                <div key={t.id} className="flex justify-end wt-fade-up">
+                  <div className="max-w-[86%] px-4 py-2.5 rounded-2xl rounded-br-md bg-gradient-to-r from-indigo-600 to-blue-600 text-white text-[12.5px] font-medium shadow-sm shadow-indigo-500/20 leading-relaxed">
                     {t.text}
                   </div>
                 </div>
               ) : (
-                <div key={t.id} className="space-y-3 text-[12.5px] leading-relaxed text-[#3B3F4C] dark:text-slate-200">
+                <div key={t.id} className="wt-fade-up rounded-2xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 p-3.5 shadow-2xs space-y-2.5 text-[12.5px] leading-[1.6] text-slate-700 dark:text-slate-200">
                   {t.response?.matchedExistingQuestion && (
-                    <div className="px-3 py-2 rounded-xl bg-[#EEF6FC] dark:bg-sky-500/10 border border-[#509EE3]/30 text-[11px] text-[#2C6FA8] dark:text-sky-300 flex items-center gap-1.5">
-                      <Sparkles className="w-3.5 h-3.5 shrink-0 text-[#509EE3]" />
+                    <div className="px-3 py-1.5 rounded-xl bg-indigo-50/80 dark:bg-indigo-500/10 border border-indigo-200/70 dark:border-indigo-500/30 text-[11px] text-indigo-700 dark:text-indigo-300 flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5 shrink-0 text-indigo-500" />
                       <span>
                         Surfaced verified question: <strong>{t.response.matchedExistingQuestion.name}</strong>
                       </span>
@@ -284,7 +318,7 @@ export const WonderBotSidecar: React.FC<WonderBotSidecarProps> = ({
                   )}
 
                   {t.response?.thinkingSteps && t.response.thinkingSteps.length > 0 && (
-                    <div className="space-y-1.5 text-[11.5px] text-[#696E7B] dark:text-slate-400">
+                    <div className="space-y-1 text-[11px] text-slate-400 border-l-2 border-indigo-200 dark:border-indigo-500/40 pl-2.5">
                       {t.response.thinkingSteps.map((step, i) => (
                         <p key={i}>{step}</p>
                       ))}
@@ -420,19 +454,19 @@ export const WonderBotSidecar: React.FC<WonderBotSidecarProps> = ({
             e.preventDefault();
             sendPrompt();
           }}
-          className="flex items-center gap-2 px-3 py-2 rounded-xl border border-[#D8E0EA] dark:border-slate-700 focus-within:border-[#509EE3] bg-white dark:bg-slate-950 shadow-2xs"
+          className="flex items-center gap-2 px-3 py-2 rounded-2xl border border-slate-200/90 dark:border-slate-700 focus-within:border-indigo-400 focus-within:ring-2 focus-within:ring-indigo-500/15 bg-white dark:bg-slate-950 shadow-sm transition-all"
         >
           <button
             type="button"
             onClick={() => setWebMode((v) => !v)}
             title={webMode ? 'Live Web Search ON (Tavily/Brave/Exa/You.com) — click to switch back to Data Q&A' : 'Switch to Live Web Search (Tavily/Brave/Exa/You.com)'}
-            className={`px-2 py-1 rounded-lg text-[10.5px] font-bold inline-flex items-center gap-1 shrink-0 transition cursor-pointer ${
+            className={`px-2.5 py-1 rounded-xl text-[10.5px] font-bold inline-flex items-center gap-1 shrink-0 transition cursor-pointer ${
               webMode
-                ? 'bg-[#509EE3] text-white'
-                : 'bg-[#F0F4F8] dark:bg-slate-800 text-[#696E7B] dark:text-slate-300 hover:text-[#509EE3]'
+                ? 'bg-gradient-to-r from-indigo-600 to-blue-600 text-white shadow-xs'
+                : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-indigo-600'
             }`}
           >
-            {webMode ? <Globe className="w-3 h-3" /> : <Bot className="w-3.5 h-3.5 text-[#509EE3]" />}
+            {webMode ? <Globe className="w-3 h-3" /> : <Bot className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />}
             {webMode ? 'Web' : 'Data'}
           </button>
           <input
@@ -442,13 +476,13 @@ export const WonderBotSidecar: React.FC<WonderBotSidecarProps> = ({
               setInput(v);
               setShowMentions(!webMode && /@[a-zA-Z0-9_]*$/.test(v));
             }}
-            placeholder={webMode ? 'Search live web (Tavily / Brave / Exa / You)...' : 'How can I help? Type @ to mention items.'}
-            className="flex-1 text-xs bg-transparent text-[#22242B] dark:text-slate-100 placeholder-[#949AAB] focus:outline-none"
+            placeholder={webMode ? 'Search live web...' : 'Ask a question or transform data (@ to mention)...'}
+            className="flex-1 text-xs bg-transparent text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
           />
           <button
             type="submit"
             disabled={!input.trim() || busy}
-            className="w-6 h-6 rounded-full bg-[#509EE3] hover:bg-[#3d8bd0] disabled:opacity-35 text-white flex items-center justify-center shrink-0 transition cursor-pointer"
+            className="w-7 h-7 rounded-full bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 disabled:opacity-35 text-white flex items-center justify-center shrink-0 shadow-xs transition cursor-pointer"
           >
             <ArrowUp className="w-3.5 h-3.5" />
           </button>

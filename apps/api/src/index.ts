@@ -63,7 +63,11 @@ import {
   compileVisualQuery,
   runDashboardFilteredSql,
   explainSpikeOrDrop,
-  applyDataPrepTransform
+  applyDataPrepTransform,
+  getPrepHistory,
+  undoPrepStep,
+  redoPrepStep,
+  restorePrepHistoryStep
 } from './queryEngine.js';
 import {
   startAgentSession,
@@ -73,6 +77,8 @@ import {
   askAnythingAI,
   getStarterPromptsForWorkspace,
   generateSqlWithAI,
+  getDynamicPowerQuerySuggestions,
+  executeNaturalLanguageTransform,
   debugSqlWithAI,
   summarizeDataWithAI,
   semanticSearchWorkspace,
@@ -418,6 +424,24 @@ app.post('/api/v1/workspaces/:workspaceId/upload', { preHandler: requireRole(['a
 
   try {
     const result = await ingestUploadedFiles(workspaceId, savedFiles, formMode, formTargetTable);
+    // Automatically detect & save verified relationships on upload so ANY dataset builds its data model automatically!
+    try {
+      const detected = await autoDetectRelationships(workspaceId);
+      const existing = store.data.relationships.filter((r) => r.workspaceId === workspaceId);
+      const keyOf = (r: TableRelationship) => [`${r.fromTable}.${r.fromColumn}`, `${r.toTable}.${r.toColumn}`].sort().join('|');
+      const seen = new Set(existing.map(keyOf));
+      let added = 0;
+      for (const rel of detected) {
+        if (!seen.has(keyOf(rel))) {
+          store.data.relationships.push(rel);
+          seen.add(keyOf(rel));
+          added++;
+        }
+      }
+      if (added > 0) store.save();
+    } catch {
+      // ignore relationship detection errors on single-table uploads
+    }
     await revalidateWorkspaceRelationships(workspaceId).catch(() => undefined);
     return result;
   } finally {
@@ -492,15 +516,59 @@ app.get('/api/v1/workspaces/:workspaceId/cleaning-suggestions', { preHandler: re
 app.post('/api/v1/workspaces/:workspaceId/prep', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
   const { workspaceId } = request.params as { workspaceId: string };
   const body = request.body as Parameters<typeof applyDataPrepTransform>[1] & { _label?: string; _skipRecord?: boolean };
-  const result = await applyDataPrepTransform(workspaceId, body);
+  const label =
+    body._label ||
+    `${body.type}${'table' in body && body.table ? ` on ${body.table}` : ''}${'column' in body && body.column ? `.${body.column}` : ''}`;
+  const result = await applyDataPrepTransform(workspaceId, body, label);
   if (!body._skipRecord) {
-    const label =
-      body._label ||
-      `${body.type}${'table' in body && body.table ? ` on ${body.table}` : ''}${'column' in body && body.column ? `.${body.column}` : ''}`;
     recordPrepStep(workspaceId, label, body as unknown as Record<string, unknown>, 'ok');
   }
   await revalidateWorkspaceRelationships(workspaceId).catch(() => undefined);
   return result;
+});
+
+// Power BI Time-Travel Snapshot History (Undo / Redo / Restore Any Step)
+app.get('/api/v1/workspaces/:workspaceId/prep/history', { preHandler: requireAuth }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  return getPrepHistory(workspaceId);
+});
+
+app.post('/api/v1/workspaces/:workspaceId/prep/undo', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const res = await undoPrepStep(workspaceId);
+  await revalidateWorkspaceRelationships(workspaceId).catch(() => undefined);
+  return res;
+});
+
+app.post('/api/v1/workspaces/:workspaceId/prep/redo', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const res = await redoPrepStep(workspaceId);
+  await revalidateWorkspaceRelationships(workspaceId).catch(() => undefined);
+  return res;
+});
+
+app.post('/api/v1/workspaces/:workspaceId/prep/restore', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const { index } = (request.body || {}) as { index?: number };
+  const res = await restorePrepHistoryStep(workspaceId, Number(index ?? 0));
+  await revalidateWorkspaceRelationships(workspaceId).catch(() => undefined);
+  return res;
+});
+
+// Dynamic Dataset-Aware AI Power Query Suggestions & Natural-Language AI Transform
+app.get('/api/v1/workspaces/:workspaceId/prep/ai-suggestions', { preHandler: requireAuth }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  return getDynamicPowerQuerySuggestions(workspaceId);
+});
+
+app.post('/api/v1/workspaces/:workspaceId/prep/ai-transform', { preHandler: requireRole(['admin', 'editor']) }, async (request, reply) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const { prompt, table } = (request.body || {}) as { prompt?: string; table?: string };
+  if (!prompt || !prompt.trim()) return reply.code(400).send({ error: 'Transform prompt is required' });
+  const res = await executeNaturalLanguageTransform(workspaceId, prompt.trim(), table);
+  recordPrepStep(workspaceId, `AI: ${prompt.trim().slice(0, 48)}`, { type: 'custom_sql', sql: res.executedSql }, 'ok');
+  await revalidateWorkspaceRelationships(workspaceId).catch(() => undefined);
+  return res;
 });
 
 app.get('/api/v1/workspaces/:workspaceId/prep/steps', { preHandler: requireAuth }, async (request) => {

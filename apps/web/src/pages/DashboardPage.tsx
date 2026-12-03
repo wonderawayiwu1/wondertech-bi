@@ -46,6 +46,7 @@ import {
 } from 'lucide-react';
 import type { Dashboard, DashboardBookmark, SavedQuestion, QueryResult, ShareLink, AISummaryResponse, ChartType, ColorPaletteId } from '@wondertech/shared';
 import { apiFetch, apiDownloadBlob } from '../api';
+import { swalConfirm, swalPrompt, swalToast } from '../lib/swal';
 import { VisualRenderer } from '../visuals/VisualRenderer';
 
 interface DashboardPageProps {
@@ -348,36 +349,43 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
   const deleteCurrentDashboard = async () => {
     if (!dashboard) return;
-    if (!confirm(`Delete dashboard "${dashboard.name}" permanently?`)) return;
+    const ok = await swalConfirm(`Delete "${dashboard.name}"?`, 'This dashboard will be permanently removed from the workspace.', {
+      confirmText: 'Delete Dashboard',
+      danger: true
+    });
+    if (!ok) return;
     await apiFetch(`/api/v1/workspaces/${workspaceId}/dashboards/${dashboard.id}`, { method: 'DELETE' });
     localStorage.removeItem(`wtbi_dash_${workspaceId}`);
     setActiveDashId('');
     setDashboard(null);
     await loadList();
+    swalToast('Dashboard deleted', 'info');
   };
 
   const createDashboard = async () => {
-    const name = prompt('Dashboard title:', 'Executive Report');
-    if (!name) return;
+    const name = await swalPrompt('New Dashboard Title', { defaultValue: 'Executive Report', confirmText: 'Create' });
+    if (!name?.trim()) return;
     const created = await apiFetch<Dashboard>(`/api/v1/workspaces/${workspaceId}/dashboards`, {
       method: 'POST',
-      body: JSON.stringify({ name })
+      body: JSON.stringify({ name: name.trim() })
     });
     await loadList();
     setActiveDashId(created.id);
+    swalToast(`Created "${name.trim()}"`);
   };
 
   const addPage = async () => {
     if (!dashboard) return;
-    const name = prompt('New Report Tab Name:', `Tab ${dashboard.pages.length + 1}`);
-    if (!name) return;
-    const nextPages = [...dashboard.pages, { id: `page_${Date.now()}`, name, slicers: [], whatIfParams: [], cards: [] }];
+    const name = await swalPrompt('New Report Page Name', { defaultValue: `Tab ${dashboard.pages.length + 1}`, confirmText: 'Add Page' });
+    if (!name?.trim()) return;
+    const nextPages = [...dashboard.pages, { id: `page_${Date.now()}`, name: name.trim(), slicers: [], whatIfParams: [], cards: [] }];
     const updated = await apiFetch<Dashboard>(`/api/v1/workspaces/${workspaceId}/dashboards/${dashboard.id}`, {
       method: 'PUT',
       body: JSON.stringify({ pages: nextPages })
     });
     setDashboard(updated);
     setActivePageIdx(nextPages.length - 1);
+    swalToast(`Added page "${name.trim()}"`);
   };
 
   const addQuestionCard = async (questionId: string) => {
@@ -523,7 +531,11 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
   const saveBookmark = async () => {
     if (!dashboard) return;
-    const name = prompt('Bookmark name (saves current tab, slicers, cross-filter & What-If):', `${activePage?.name || 'View'} Snapshot`);
+    const name = await swalPrompt('Save View Snapshot', {
+      text: 'Saves your current page, active slicers, cross-filter, and What-If scenario.',
+      defaultValue: `${activePage?.name || 'View'} Snapshot`,
+      confirmText: 'Save View'
+    });
     if (!name?.trim()) return;
     const bm: DashboardBookmark = {
       id: `bm_${Date.now()}`,

@@ -26,6 +26,7 @@ import type {
   TableSchema
 } from '@wondertech/shared';
 import { apiFetch } from '../api';
+import { swalPrompt, swalToast } from '../lib/swal';
 import { VisualRenderer } from '../visuals/VisualRenderer';
 
 interface SqlDaxWorkbenchPageProps {
@@ -274,7 +275,10 @@ export const SqlDaxWorkbenchPage: React.FC<SqlDaxWorkbenchPageProps> = ({
     if (!result) return;
     const finalSql = mode === 'sql' ? sqlCode.trim() : compiledSql;
     if (!finalSql) return;
-    const name = prompt('Save verified query as Question:', mode === 'dax' ? 'DAX Verified Query' : 'SQL Verified Query');
+    const name = await swalPrompt('Save Verified Query', {
+      defaultValue: mode === 'dax' ? 'DAX Verified Query' : 'SQL Verified Query',
+      confirmText: 'Save Question'
+    });
     if (!name?.trim()) return;
     await apiFetch(`/api/v1/workspaces/${workspaceId}/questions`, {
       method: 'POST',

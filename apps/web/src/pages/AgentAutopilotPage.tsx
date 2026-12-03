@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import type { AgentSession, Dashboard, ChartType } from '@wondertech/shared';
 import { apiFetch } from '../api';
+import { swalConfirm, swalToast } from '../lib/swal';
 import { VisualRenderer } from '../visuals/VisualRenderer';
 
 interface AgentAutopilotPageProps {
@@ -61,13 +62,19 @@ export const AgentAutopilotPage: React.FC<AgentAutopilotPageProps> = ({
 
   const clearCurrentSession = async () => {
     if (!session) return;
-    if (!confirm('Clear this AI Autopilot session and start fresh? (Any dashboards you already built remain saved in Dashboards & Deliver.)')) return;
+    const ok = await swalConfirm(
+      'Start a Fresh Autopilot Session?',
+      'Any dashboards you already built remain safely saved in Dashboards & Deliver.',
+      { confirmText: 'Start Fresh', danger: true }
+    );
+    if (!ok) return;
     try {
       await apiFetch(`/api/v1/workspaces/${workspaceId}/agent/sessions/${session.id}`, { method: 'DELETE' });
     } catch {
       // ignore
     }
     setSession(null);
+    swalToast('Autopilot session cleared', 'info');
   };
 
   // A brief sent from WonderBot must replace whatever is in the box, and name the dashboard after it.

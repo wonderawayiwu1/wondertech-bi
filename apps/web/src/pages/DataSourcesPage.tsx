@@ -23,10 +23,16 @@ import {
   ChevronDown,
   X,
   Scissors,
-  Replace
+  Replace,
+  Undo2,
+  Redo2,
+  History,
+  Bot,
+  GitBranch
 } from 'lucide-react';
 import type { TableSchema, CleaningSuggestion, QueryResult, PrepStep, CloudConnectorSource, CloudConnectorKind } from '@wondertech/shared';
 import { apiFetch } from '../api';
+import { swalConfirm, swalPrompt, swalDualPrompt, swalToast } from '../lib/swal';
 
 interface DataSourcesPageProps {
   workspaceId: string;
@@ -103,6 +109,23 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
     description: ''
   });
 
+  // Power BI Multi-Tab Ribbon, Time-Travel Undo/Redo History & AI Automate
+  const [ribbonTab, setRibbonTab] = useState<'home' | 'transform' | 'add_column' | 'view' | 'ai'>('home');
+  const [showColQuality, setShowColQuality] = useState(true);
+  const [monoPreview, setMonoPreview] = useState(false);
+  const [showWhitespace, setShowWhitespace] = useState(false);
+  const [historyState, setHistoryState] = useState<{
+    cursor: number;
+    canUndo: boolean;
+    canRedo: boolean;
+    entries: { id: string; table: string; label: string; timestamp: string }[];
+  }>({ cursor: -1, canUndo: false, canRedo: false, entries: [] });
+  const [aiSuggestions, setAiSuggestions] = useState<
+    { id: string; category: string; table: string; column?: string; title: string; description: string; payload: Record<string, unknown> }[]
+  >([]);
+  const [aiTransformPrompt, setAiTransformPrompt] = useState('');
+  const [aiTransformBusy, setAiTransformBusy] = useState(false);
+
   const loadAll = async () => {
     const t = await apiFetch<TableSchema[]>(`/api/v1/workspaces/${workspaceId}/tables`);
     setTables(t);
@@ -113,6 +136,89 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
     setSuggestions(sug);
     apiFetch<PrepStep[]>(`/api/v1/workspaces/${workspaceId}/prep/steps`).then(setPrepSteps).catch(() => {});
     apiFetch<CloudConnectorSource[]>(`/api/v1/workspaces/${workspaceId}/cloud-sources`).then(setCloudSources).catch(() => {});
+    apiFetch<typeof historyState>(`/api/v1/workspaces/${workspaceId}/prep/history`).then(setHistoryState).catch(() => {});
+    apiFetch<typeof aiSuggestions>(`/api/v1/workspaces/${workspaceId}/prep/ai-suggestions`).then(setAiSuggestions).catch(() => {});
+  };
+
+  const refreshPreviewNow = (tblName: string) => {
+    if (!tblName) return;
+    apiFetch<QueryResult>(`/api/v1/workspaces/${workspaceId}/tables/${encodeURIComponent(tblName)}/preview?limit=100`)
+      .then(setPreview)
+      .catch(() => {});
+  };
+
+  const handleUndo = async () => {
+    try {
+      const res = await apiFetch<{ restored: { table: string; label: string }; history: typeof historyState }>(
+        `/api/v1/workspaces/${workspaceId}/prep/undo`,
+        { method: 'POST' }
+      );
+      setHistoryState(res.history);
+      setStatusMsg(`Undid back to: ${res.restored.label}`);
+      swalToast(`Restored: ${res.restored.label}`, 'info');
+      await loadAll();
+      refreshPreviewNow(res.restored.table || selectedTable);
+    } catch (err) {
+      swalToast(err instanceof Error ? err.message : 'Nothing to undo', 'warning');
+    }
+  };
+
+  const handleRedo = async () => {
+    try {
+      const res = await apiFetch<{ restored: { table: string; label: string }; history: typeof historyState }>(
+        `/api/v1/workspaces/${workspaceId}/prep/redo`,
+        { method: 'POST' }
+      );
+      setHistoryState(res.history);
+      setStatusMsg(`Redid forward to: ${res.restored.label}`);
+      swalToast(`Moved forward to: ${res.restored.label}`, 'info');
+      await loadAll();
+      refreshPreviewNow(res.restored.table || selectedTable);
+    } catch (err) {
+      swalToast(err instanceof Error ? err.message : 'Nothing to redo', 'warning');
+    }
+  };
+
+  const handleRestoreStep = async (index: number) => {
+    try {
+      const res = await apiFetch<{ restored: { table: string; label: string }; history: typeof historyState }>(
+        `/api/v1/workspaces/${workspaceId}/prep/restore`,
+        { method: 'POST', body: JSON.stringify({ index }) }
+      );
+      setHistoryState(res.history);
+      setStatusMsg(`Time-traveled to step #${index + 1}: ${res.restored.label}`);
+      swalToast(`Restored step: ${res.restored.label}`, 'success');
+      await loadAll();
+      refreshPreviewNow(res.restored.table || selectedTable);
+    } catch (err) {
+      swalToast(err instanceof Error ? err.message : 'Restore failed', 'error');
+    }
+  };
+
+  const runAiTransform = async (overridePrompt?: string) => {
+    const p = (overridePrompt ?? aiTransformPrompt).trim();
+    if (!p || aiTransformBusy) return;
+    setAiTransformBusy(true);
+    setStatusMsg(`AI Power Query executing: "${p}"...`);
+    try {
+      const res = await apiFetch<{ explanation: string; table?: string; history: typeof historyState }>(
+        `/api/v1/workspaces/${workspaceId}/prep/ai-transform`,
+        { method: 'POST', body: JSON.stringify({ prompt: p, table: selectedTable }) }
+      );
+      setHistoryState(res.history);
+      setAiTransformPrompt('');
+      setStatusMsg(res.explanation);
+      swalToast(res.explanation, 'success');
+      await loadAll();
+      if (res.table) setSelectedTable(res.table);
+      refreshPreviewNow(res.table || selectedTable);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setStatusMsg(`AI Transform error: ${msg}`);
+      swalToast(msg, 'error');
+    } finally {
+      setAiTransformBusy(false);
+    }
   };
 
   useEffect(() => {
@@ -1113,9 +1219,9 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
                   <button
                     type="button"
                     title="Rename table"
-                    onClick={(e) => {
+                    onClick={async (e) => {
                       e.stopPropagation();
-                      const next = prompt(`Rename table "${t.name}" to:`, t.name);
+                      const next = await swalPrompt(`Rename Table "${t.name}"`, { defaultValue: t.name, confirmText: 'Rename' });
                       if (next && next.trim() && next.trim() !== t.name) {
                         applyPrep({ type: 'rename_table', table: t.name, newName: next.trim() }, `Rename table ${t.name} → ${next.trim()}`);
                       }
@@ -1127,9 +1233,9 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
                   <button
                     type="button"
                     title="Duplicate table"
-                    onClick={(e) => {
+                    onClick={async (e) => {
                       e.stopPropagation();
-                      const next = prompt(`Duplicate "${t.name}" as:`, `${t.name}_copy`);
+                      const next = await swalPrompt(`Duplicate Table "${t.name}"`, { defaultValue: `${t.name}_copy`, confirmText: 'Duplicate' });
                       if (next && next.trim()) {
                         applyPrep({ type: 'duplicate_table', table: t.name, newName: next.trim() }, `Duplicate table ${t.name} → ${next.trim()}`);
                       }
@@ -1143,9 +1249,13 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
                     title="Delete table"
                     onClick={async (e) => {
                       e.stopPropagation();
-                      if (!confirm(`Delete table "${t.name}"?`)) return;
-                      await apiFetch(`/api/v1/workspaces/${workspaceId}/tables/${encodeURIComponent(t.name)}`, { method: 'DELETE' });
-                      await loadAll();
+                      const ok = await swalConfirm(`Delete table "${t.name}"?`, 'A snapshot will be saved so you can Undo if needed.', {
+                        confirmText: 'Delete Table',
+                        danger: true
+                      });
+                      if (!ok) return;
+                      await applyPrep({ type: 'drop_table', table: t.name }, `Delete table ${t.name}`);
+                      swalToast(`Deleted table "${t.name}"`, 'info');
                     }}
                     className="text-slate-400 hover:text-rose-500 p-1 cursor-pointer"
                   >
@@ -1206,53 +1316,60 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
                           <td className="py-2 space-x-1 whitespace-nowrap">
                             <button
                               type="button"
-                              onClick={() => {
-                                const newName = prompt(`Rename column "${c.name}" to:`, c.name);
+                              onClick={async () => {
+                                const newName = await swalPrompt(`Rename Column "${c.name}"`, { defaultValue: c.name, confirmText: 'Rename' });
                                 if (newName && newName.trim() && newName.trim() !== c.name) {
                                   applyPrep({ type: 'rename_column', table: activeSchema.name, column: c.name, newName: newName.trim() }, `Rename ${c.name} → ${newName.trim()}`);
                                 }
                               }}
-                              className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 hover:bg-[#509EE3] hover:text-white text-[10px] cursor-pointer"
+                              className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 hover:bg-indigo-600 hover:text-white text-[10px] cursor-pointer"
                             >
                               Rename
                             </button>
                             <button
                               type="button"
-                              onClick={() => {
-                                const fillValue = prompt(`Replace NULLs in "${c.name}" with:`, c.isMeasure ? '0' : 'Unknown');
+                              onClick={async () => {
+                                const fillValue = await swalPrompt(`Fill NULLs in "${c.name}"`, {
+                                  defaultValue: c.isMeasure ? '0' : 'Unknown',
+                                  confirmText: 'Fill NULLs'
+                                });
                                 if (fillValue !== null) {
                                   applyPrep({ type: 'fill_null', table: activeSchema.name, column: c.name, fillValue }, `Fill NULLs in ${c.name}`);
                                 }
                               }}
-                              className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 hover:bg-[#509EE3] hover:text-white text-[10px] cursor-pointer"
+                              className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 hover:bg-indigo-600 hover:text-white text-[10px] cursor-pointer"
                             >
                               Fill NULL
                             </button>
                             <button
                               type="button"
                               onClick={() => applyPrep({ type: 'cast_numeric', table: activeSchema.name, column: c.name }, `Cast ${c.name} to number`)}
-                              className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 hover:bg-[#509EE3] hover:text-white text-[10px] cursor-pointer"
+                              className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 hover:bg-indigo-600 hover:text-white text-[10px] cursor-pointer"
                             >
                               → Num
                             </button>
                             <button
                               type="button"
                               onClick={() => applyPrep({ type: 'cast_date', table: activeSchema.name, column: c.name }, `Cast ${c.name} to date`)}
-                              className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 hover:bg-[#509EE3] hover:text-white text-[10px] cursor-pointer"
+                              className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 hover:bg-indigo-600 hover:text-white text-[10px] cursor-pointer"
                             >
                               → Date
                             </button>
                             <button
                               type="button"
                               onClick={() => applyPrep({ type: 'trim', table: activeSchema.name, column: c.name }, `Trim ${c.name}`)}
-                              className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 hover:bg-[#509EE3] hover:text-white text-[10px] cursor-pointer"
+                              className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 hover:bg-indigo-600 hover:text-white text-[10px] cursor-pointer"
                             >
                               Trim
                             </button>
                             <button
                               type="button"
-                              onClick={() => {
-                                if (confirm(`Drop column "${c.name}" from "${activeSchema.name}"?`)) {
+                              onClick={async () => {
+                                const ok = await swalConfirm(`Remove column "${c.name}"?`, `From "${activeSchema.name}". You can Undo this anytime from Time-Travel History.`, {
+                                  confirmText: 'Remove Column',
+                                  danger: true
+                                });
+                                if (ok) {
                                   applyPrep({ type: 'drop_column', table: activeSchema.name, column: c.name }, `Drop ${c.name}`);
                                 }
                               }}
@@ -1282,60 +1399,137 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
 
                 return (
                   <div className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-4 space-y-3 shadow-2xs">
-                    {/* Power Query Ribbon */}
+                    {/* Power BI Multi-Tab Ribbon Header + Undo/Redo Time-Travel Controls */}
                     <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-100 dark:border-slate-800">
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-display text-xs font-extrabold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
-                          Power Query Editor
+                          Power Query Studio
                         </span>
+                        <div className="inline-flex items-center gap-0.5 bg-slate-100/90 dark:bg-slate-800/80 p-0.5 rounded-xl">
+                          {(
+                            [
+                              { id: 'home', label: 'Home' },
+                              { id: 'transform', label: 'Transform' },
+                              { id: 'add_column', label: 'Add Column' },
+                              { id: 'view', label: 'View' },
+                              { id: 'ai', label: 'AI Automate' }
+                            ] as const
+                          ).map((rt) => (
+                            <button
+                              key={rt.id}
+                              type="button"
+                              onClick={() => setRibbonTab(rt.id)}
+                              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition cursor-pointer ${
+                                ribbonTab === rt.id
+                                  ? 'bg-white dark:bg-slate-900 text-indigo-600 dark:text-indigo-400 shadow-2xs'
+                                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                              }`}
+                            >
+                              {rt.id === 'ai' && <Sparkles className="w-3 h-3 inline mr-1 text-indigo-500" />}
+                              {rt.label}
+                            </button>
+                          ))}
+                        </div>
                         <span className="text-[11px] px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 font-semibold">
-                          Selected Column: <strong className="font-mono text-indigo-600 dark:text-indigo-400">{activeCol || 'None'}</strong>
-                        </span>
-                        <span className="text-[11px] text-slate-400">
-                          ({preview.rowCount} preview rows · {preview.executionMs}ms)
+                          Col: <strong className="font-mono text-indigo-600 dark:text-indigo-400">{activeCol || 'None'}</strong>
                         </span>
                       </div>
 
+                      {/* Real Power BI Time-Travel Undo / Redo */}
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <button
                           type="button"
-                          onClick={() => {
-                            setGroupByCfg((prev) => ({
-                              ...prev,
-                              groupCol: prev.groupCol || activeCol,
-                              aggCol: prev.aggCol || activeSchema.columns.find((c) => c.isMeasure)?.name || activeCol,
-                              outputTable: prev.outputTable || `${activeSchema.name}_grouped`
-                            }));
-                            setGroupByOpen((v) => !v);
-                            setMeasureOpen(false);
-                          }}
-                          className="px-2.5 py-1 rounded-lg border border-indigo-200 dark:border-indigo-500/35 bg-indigo-50/70 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          disabled={!historyState.canUndo}
+                          onClick={handleUndo}
+                          title="Undo last transform (restores exact DuckDB snapshot)"
+                          className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-indigo-400 text-[11px] font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 disabled:opacity-35 cursor-pointer transition"
                         >
-                          <Layers className="w-3.5 h-3.5" /> Group By
+                          <Undo2 className="w-3.5 h-3.5 text-indigo-600" /> Undo
                         </button>
                         <button
                           type="button"
-                          onClick={() => {
-                            const numCol = activeSchema.columns.find((c) => c.isMeasure)?.name || activeCol;
-                            setMeasureForm({
-                              name: `Total ${numCol.replace(/_/g, ' ')}`,
-                              expression: `SUM(${numCol})`,
-                              format: 'number',
-                              description: ''
-                            });
-                            setMeasureOpen((v) => !v);
-                            setGroupByOpen(false);
-                          }}
-                          className="px-2.5 py-1 rounded-lg border border-emerald-200 dark:border-emerald-500/35 bg-emerald-50/70 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                          disabled={!historyState.canRedo}
+                          onClick={handleRedo}
+                          title="Redo forward to next snapshot"
+                          className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:border-indigo-400 text-[11px] font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1 disabled:opacity-35 cursor-pointer transition"
                         >
-                          <Calculator className="w-3.5 h-3.5" /> + New Measure
+                          <Redo2 className="w-3.5 h-3.5 text-indigo-600" /> Redo
                         </button>
                       </div>
                     </div>
 
-                    {/* Ribbon Action Buttons for Selected Column */}
-                    {activeCol && (
+                    {/* Clickable Time-Travel Applied Steps Strip (jump backward OR forward to ANY step!) */}
+                    {historyState.entries.length > 0 && (
+                      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-1 px-2 rounded-xl bg-slate-50/90 dark:bg-slate-950/50 border border-slate-200/70 dark:border-slate-800 text-[11px]">
+                        <span className="font-bold text-slate-400 uppercase tracking-wider text-[10px] inline-flex items-center gap-1 shrink-0 mr-1">
+                          <History className="w-3 h-3 text-indigo-500" /> Time-Travel:
+                        </span>
+                        {historyState.entries.map((entry, idx) => {
+                          const isCurrent = idx === historyState.cursor;
+                          const isFuture = idx > historyState.cursor;
+                          return (
+                            <button
+                              key={entry.id}
+                              type="button"
+                              onClick={() => handleRestoreStep(idx)}
+                              title={`Click to jump to step #${idx + 1}: ${entry.label}`}
+                              className={`px-2.5 py-0.5 rounded-full font-semibold whitespace-nowrap cursor-pointer transition shrink-0 ${
+                                isCurrent
+                                  ? 'bg-indigo-600 text-white shadow-2xs'
+                                  : isFuture
+                                    ? 'bg-white/60 dark:bg-slate-900/60 border border-dashed border-slate-300 dark:border-slate-700 text-slate-400 hover:border-indigo-400 hover:text-indigo-600'
+                                    : 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-indigo-400 hover:text-indigo-600'
+                              }`}
+                            >
+                              {idx + 1}. {entry.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* RIBBON TAB 1: HOME */}
+                    {ribbonTab === 'home' && activeCol && (
                       <div className="flex flex-wrap items-center gap-1.5 text-[11px] bg-slate-50/90 dark:bg-slate-950/60 border border-slate-200/75 dark:border-slate-800 rounded-xl p-2">
+                        <button
+                          type="button"
+                          onClick={() => setTab('files')}
+                          className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 font-semibold cursor-pointer"
+                        >
+                          + New Source
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTab('files');
+                            setEnterDataOpen(true);
+                          }}
+                          className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 font-semibold cursor-pointer"
+                        >
+                          Enter Data
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => refreshPreviewNow(activeSchema.name)}
+                          className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <RefreshCw className="w-3 h-3 text-indigo-500" /> Refresh
+                        </button>
+                        <span className="text-slate-300 dark:text-slate-700 mx-0.5">|</span>
+                        <button
+                          type="button"
+                          onClick={() => applyPrep({ type: 'dedupe', table: activeSchema.name }, `Remove duplicates (${activeSchema.name})`)}
+                          className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 font-semibold cursor-pointer"
+                        >
+                          Remove Duplicates
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => applyPrep({ type: 'remove_empty_rows', table: activeSchema.name, column: activeCol }, `Remove empty in ${activeCol}`)}
+                          className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 font-semibold cursor-pointer"
+                        >
+                          Remove Empty
+                        </button>
                         <button
                           type="button"
                           onClick={() => applyPrep({ type: 'sort_table', table: activeSchema.name, column: activeCol, direction: 'ASC' }, `Sort ${activeCol} A→Z`)}
@@ -1352,35 +1546,110 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
                         </button>
                         <button
                           type="button"
-                          onClick={() => applyPrep({ type: 'remove_empty_rows', table: activeSchema.name, column: activeCol }, `Remove empty rows in ${activeCol}`)}
-                          className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 font-semibold cursor-pointer"
+                          onClick={() => {
+                            setGroupByCfg((prev) => ({
+                              ...prev,
+                              groupCol: prev.groupCol || activeCol,
+                              aggCol: prev.aggCol || activeSchema.columns.find((c) => c.isMeasure)?.name || activeCol,
+                              outputTable: prev.outputTable || `${activeSchema.name}_grouped`
+                            }));
+                            setGroupByOpen((v) => !v);
+                            setMeasureOpen(false);
+                          }}
+                          className="px-2 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-200 dark:border-indigo-500/30 text-indigo-700 dark:text-indigo-300 font-semibold inline-flex items-center gap-1 cursor-pointer"
                         >
-                          Remove Empty
+                          <Layers className="w-3 h-3" /> Group By
                         </button>
                         <button
                           type="button"
-                          onClick={() => {
-                            const findValue = prompt(`Find text in "${activeCol}":`, '');
-                            if (findValue === null) return;
-                            const replaceWith = prompt(`Replace "${findValue}" with:`, '');
-                            if (replaceWith === null) return;
-                            applyPrep({ type: 'replace_value', table: activeSchema.name, column: activeCol, findValue, replaceWith }, `Replace "${findValue}" → "${replaceWith}" in ${activeCol}`);
+                          onClick={() => runAiTransform('Auto-detect relationships and build semantic data model')}
+                          className="px-2 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-emerald-700 dark:text-emerald-300 font-semibold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <GitBranch className="w-3 h-3" /> Auto-Detect Relations
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const ok = await swalConfirm(`Remove column "${activeCol}"?`, `From "${activeSchema.name}". You can click Undo anytime to bring it right back!`, {
+                              confirmText: 'Remove Column',
+                              danger: true
+                            });
+                            if (ok) {
+                              applyPrep({ type: 'drop_column', table: activeSchema.name, column: activeCol }, `Remove ${activeCol}`);
+                              setSelectedCol('');
+                            }
+                          }}
+                          className="px-2 py-1 rounded-lg bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 text-rose-600 dark:text-rose-400 hover:bg-rose-600 hover:text-white font-semibold cursor-pointer"
+                        >
+                          Remove Col
+                        </button>
+                      </div>
+                    )}
+
+                    {/* RIBBON TAB 2: TRANSFORM */}
+                    {ribbonTab === 'transform' && activeCol && (
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] bg-slate-50/90 dark:bg-slate-950/60 border border-slate-200/75 dark:border-slate-800 rounded-xl p-2">
+                        <select
+                          value=""
+                          onChange={(e) => {
+                            const v = e.target.value;
+                            if (!v) return;
+                            applyPrep({ type: v, table: activeSchema.name, column: activeCol }, `Change type ${activeCol} (${v})`);
+                          }}
+                          className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-semibold cursor-pointer"
+                        >
+                          <option value="">Data Type...</option>
+                          <option value="cast_text">ABC Text (VARCHAR)</option>
+                          <option value="cast_int">123 Whole Number (INT)</option>
+                          <option value="cast_numeric">1.2 Decimal (DOUBLE)</option>
+                          <option value="cast_date">📅 Date (DATE)</option>
+                        </select>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const res = await swalDualPrompt(`Replace Values in "${activeCol}"`, 'Value to Find', 'Replace With', {
+                              placeholderA: 'e.g. N/A',
+                              placeholderB: 'e.g. Unknown',
+                              confirmText: 'Replace All'
+                            });
+                            if (res && res.a !== '') {
+                              applyPrep({ type: 'replace_value', table: activeSchema.name, column: activeCol, findValue: res.a, replaceWith: res.b }, `Replace "${res.a}" → "${res.b}"`);
+                            }
                           }}
                           className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 font-semibold inline-flex items-center gap-1 cursor-pointer"
                         >
-                          <Replace className="w-3 h-3 text-sky-500" /> Replace
+                          <Replace className="w-3 h-3 text-sky-500" /> Replace Values
                         </button>
                         <button
                           type="button"
-                          onClick={() => {
-                            const delimiter = prompt(`Split "${activeCol}" by delimiter (creates ${activeCol}_1 & ${activeCol}_2):`, '-');
+                          onClick={async () => {
+                            const fillValue = await swalPrompt(`Fill NULL Values in "${activeCol}"`, {
+                              defaultValue: '0',
+                              confirmText: 'Fill NULLs'
+                            });
+                            if (fillValue !== null) {
+                              applyPrep({ type: 'fill_null', table: activeSchema.name, column: activeCol, fillValue }, `Fill NULLs in ${activeCol}`);
+                            }
+                          }}
+                          className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 font-semibold cursor-pointer"
+                        >
+                          Fill NULLs
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const delimiter = await swalPrompt(`Split Column "${activeCol}"`, {
+                              text: `Creates ${activeCol}_1 and ${activeCol}_2 using your delimiter.`,
+                              defaultValue: '-',
+                              confirmText: 'Split Column'
+                            });
                             if (delimiter !== null && delimiter.length > 0) {
                               applyPrep({ type: 'split_column', table: activeSchema.name, column: activeCol, delimiter }, `Split ${activeCol} by "${delimiter}"`);
                             }
                           }}
                           className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 font-semibold inline-flex items-center gap-1 cursor-pointer"
                         >
-                          <Scissors className="w-3 h-3 text-violet-500" /> Split
+                          <Scissors className="w-3 h-3 text-violet-500" /> Split Column
                         </button>
                         <button
                           type="button"
@@ -1391,50 +1660,41 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
                         </button>
                         <button
                           type="button"
-                          onClick={() => applyPrep({ type: 'text_case', table: activeSchema.name, column: activeCol, mode: 'upper' }, `UPPERCASE ${activeCol}`)}
+                          onClick={() => applyPrep({ type: 'text_case', table: activeSchema.name, column: activeCol, mode: 'upper' }, `UPPER ${activeCol}`)}
                           className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 font-semibold cursor-pointer"
                         >
                           UPPER
                         </button>
                         <button
                           type="button"
-                          onClick={() => applyPrep({ type: 'text_case', table: activeSchema.name, column: activeCol, mode: 'lower' }, `lowercase ${activeCol}`)}
+                          onClick={() => applyPrep({ type: 'text_case', table: activeSchema.name, column: activeCol, mode: 'lower' }, `lower ${activeCol}`)}
                           className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 font-semibold cursor-pointer"
                         >
                           lower
                         </button>
-                        <span className="text-slate-300 dark:text-slate-700 mx-0.5">|</span>
-                        <select
-                          value=""
-                          onChange={(e) => {
-                            const v = e.target.value;
-                            if (!v) return;
-                            applyPrep({ type: v, table: activeSchema.name, column: activeCol }, `Change type of ${activeCol} (${v})`);
-                          }}
-                          className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-semibold cursor-pointer"
-                        >
-                          <option value="">Change Type...</option>
-                          <option value="cast_text">ABC Text (VARCHAR)</option>
-                          <option value="cast_int">123 Whole Number (INT)</option>
-                          <option value="cast_numeric">1.2 Decimal (DOUBLE)</option>
-                          <option value="cast_date">📅 Date (DATE)</option>
-                        </select>
                         <button
                           type="button"
-                          onClick={() => {
-                            const newName = prompt(`Duplicate "${activeCol}" as:`, `${activeCol}_copy`);
-                            if (newName && newName.trim()) {
-                              applyPrep({ type: 'duplicate_column', table: activeSchema.name, column: activeCol, newName: newName.trim() }, `Duplicate ${activeCol} → ${newName.trim()}`);
+                          onClick={() => applyPrep({ type: 'text_case', table: activeSchema.name, column: activeCol, mode: 'title' }, `Title Case ${activeCol}`)}
+                          className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 font-semibold cursor-pointer"
+                        >
+                          Capitalize
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const dec = await swalPrompt(`Round "${activeCol}" to Decimal Places`, { defaultValue: '2', confirmText: 'Round' });
+                            if (dec !== null) {
+                              applyPrep({ type: 'round_column', table: activeSchema.name, column: activeCol, decimals: Number(dec) || 0 }, `Round ${activeCol} (${dec}dp)`);
                             }
                           }}
                           className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 font-semibold cursor-pointer"
                         >
-                          Duplicate Col
+                          Round
                         </button>
                         <button
                           type="button"
-                          onClick={() => {
-                            const newName = prompt(`Rename "${activeCol}" to:`, activeCol);
+                          onClick={async () => {
+                            const newName = await swalPrompt(`Rename Column "${activeCol}"`, { defaultValue: activeCol, confirmText: 'Rename' });
                             if (newName && newName.trim() && newName.trim() !== activeCol) {
                               applyPrep({ type: 'rename_column', table: activeSchema.name, column: activeCol, newName: newName.trim() }, `Rename ${activeCol} → ${newName.trim()}`);
                               setSelectedCol(newName.trim());
@@ -1444,18 +1704,180 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
                         >
                           Rename Col
                         </button>
+                      </div>
+                    )}
+
+                    {/* RIBBON TAB 3: ADD COLUMN */}
+                    {ribbonTab === 'add_column' && activeCol && (
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px] bg-slate-50/90 dark:bg-slate-950/60 border border-slate-200/75 dark:border-slate-800 rounded-xl p-2">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const res = await swalDualPrompt(`Add Calculated Column to "${activeSchema.name}"`, 'New Column Name', 'SQL Formula Expression', {
+                              a: 'custom_metric',
+                              placeholderB: 'e.g. ROUND(100.0 * col_a / NULLIF(col_b, 0), 2)',
+                              confirmText: 'Add Column'
+                            });
+                            if (res && res.a.trim() && res.b.trim()) {
+                              applyPrep({ type: 'calculated_column', table: activeSchema.name, newColumn: res.a.trim(), expression: res.b.trim() }, `Add column ${res.a.trim()}`);
+                            }
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-200 dark:border-indigo-500/30 text-indigo-700 dark:text-indigo-300 font-semibold cursor-pointer"
+                        >
+                          + Custom Column
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const cond = await swalDualPrompt(`Conditional Column on "${activeCol}"`, 'New Column Name', `Value to match in "${activeCol}" (sets "Match" / "Other")`, {
+                              a: `${activeCol}_flag`,
+                              placeholderB: 'e.g. NDA or >1000',
+                              confirmText: 'Create Column'
+                            });
+                            if (cond && cond.a.trim() && cond.b.trim()) {
+                              const rawVal = cond.b.trim();
+                              const isGt = rawVal.startsWith('>');
+                              const isLt = rawVal.startsWith('<');
+                              applyPrep(
+                                {
+                                  type: 'conditional_column',
+                                  table: activeSchema.name,
+                                  newColumn: cond.a.trim(),
+                                  sourceColumn: activeCol,
+                                  operator: isGt ? 'gt' : isLt ? 'lt' : 'equals',
+                                  compareValue: isGt || isLt ? rawVal.slice(1).trim() : rawVal,
+                                  thenValue: 'Yes',
+                                  elseValue: 'No'
+                                },
+                                `Conditional col ${cond.a.trim()}`
+                              );
+                            }
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 font-semibold cursor-pointer"
+                        >
+                          Conditional Column
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => applyPrep({ type: 'index_column', table: activeSchema.name, newColumn: 'row_index' }, `Add index column (${activeSchema.name})`)}
+                          className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 font-semibold cursor-pointer"
+                        >
+                          Index Column (1..N)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const newName = await swalPrompt(`Duplicate "${activeCol}"`, { defaultValue: `${activeCol}_copy`, confirmText: 'Duplicate' });
+                            if (newName && newName.trim()) {
+                              applyPrep({ type: 'duplicate_column', table: activeSchema.name, column: activeCol, newName: newName.trim() }, `Duplicate ${activeCol} → ${newName.trim()}`);
+                            }
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 hover:border-indigo-400 font-semibold cursor-pointer"
+                        >
+                          Duplicate Column
+                        </button>
+                        <select
+                          value=""
+                          onChange={(e) => {
+                            const part = e.target.value as 'year' | 'month' | 'quarter' | 'day';
+                            if (!part) return;
+                            applyPrep({ type: 'extract_date_part', table: activeSchema.name, column: activeCol, part }, `Extract ${part} from ${activeCol}`);
+                          }}
+                          className="px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 font-semibold cursor-pointer"
+                        >
+                          <option value="">Extract Date Part...</option>
+                          <option value="year">Year (YYYY)</option>
+                          <option value="month">Year-Month (YYYY-MM)</option>
+                          <option value="quarter">Quarter (Q1..Q4)</option>
+                          <option value="day">Day of Month</option>
+                        </select>
                         <button
                           type="button"
                           onClick={() => {
-                            if (confirm(`Remove column "${activeCol}" from "${activeSchema.name}"?`)) {
-                              applyPrep({ type: 'drop_column', table: activeSchema.name, column: activeCol }, `Remove column ${activeCol}`);
-                              setSelectedCol('');
-                            }
+                            const numCol = activeSchema.columns.find((c) => c.isMeasure)?.name || activeCol;
+                            setMeasureForm({
+                              name: `Total ${numCol.replace(/_/g, ' ')}`,
+                              expression: `SUM(${numCol})`,
+                              format: 'number',
+                              description: ''
+                            });
+                            setMeasureOpen((v) => !v);
+                            setGroupByOpen(false);
                           }}
-                          className="px-2 py-1 rounded-lg bg-rose-50 dark:bg-rose-500/15 border border-rose-200 dark:border-rose-500/30 text-rose-600 dark:text-rose-400 hover:bg-rose-600 hover:text-white font-semibold cursor-pointer"
+                          className="px-2.5 py-1 rounded-lg border border-emerald-200 dark:border-emerald-500/35 bg-emerald-50/70 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-semibold inline-flex items-center gap-1 cursor-pointer"
                         >
-                          Remove Col
+                          <Calculator className="w-3.5 h-3.5" /> + New Measure (DAX/SQL)
                         </button>
+                      </div>
+                    )}
+
+                    {/* RIBBON TAB 4: VIEW */}
+                    {ribbonTab === 'view' && (
+                      <div className="flex flex-wrap items-center gap-4 text-xs bg-slate-50/90 dark:bg-slate-950/60 border border-slate-200/75 dark:border-slate-800 rounded-xl px-3 py-2">
+                        <label className="inline-flex items-center gap-1.5 font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
+                          <input type="checkbox" checked={showColQuality} onChange={(e) => setShowColQuality(e.target.checked)} className="accent-indigo-600" />
+                          Column Quality Bars (Valid / Empty %)
+                        </label>
+                        <label className="inline-flex items-center gap-1.5 font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
+                          <input type="checkbox" checked={monoPreview} onChange={(e) => setMonoPreview(e.target.checked)} className="accent-indigo-600" />
+                          Monospaced Grid
+                        </label>
+                        <label className="inline-flex items-center gap-1.5 font-semibold text-slate-700 dark:text-slate-200 cursor-pointer">
+                          <input type="checkbox" checked={showWhitespace} onChange={(e) => setShowWhitespace(e.target.checked)} className="accent-indigo-600" />
+                          Show Whitespace
+                        </label>
+                      </div>
+                    )}
+
+                    {/* RIBBON TAB 5: AI AUTOMATE (Natural-Language Transform + Dataset-Specific AI Suggestions) */}
+                    {ribbonTab === 'ai' && (
+                      <div className="space-y-3 bg-gradient-to-br from-indigo-50/70 via-white to-sky-50/50 dark:from-indigo-950/30 dark:via-slate-900 dark:to-sky-950/20 border border-indigo-200/80 dark:border-indigo-500/30 rounded-xl p-3.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Bot className="w-4 h-4 text-indigo-600 dark:text-indigo-400 shrink-0" />
+                          <input
+                            value={aiTransformPrompt}
+                            onChange={(e) => setAiTransformPrompt(e.target.value)}
+                            onKeyDown={(e) => e.key === 'Enter' && runAiTransform()}
+                            placeholder={`Tell AI how to transform "${activeSchema.name}" (e.g. "Split ${activeCol} by space", "Remove duplicates", "Add margin_pct column")...`}
+                            className="flex-1 min-w-[240px] px-3 py-1.5 rounded-xl bg-white dark:bg-slate-950 border border-indigo-200 dark:border-slate-700 text-xs focus:outline-none focus:border-indigo-500"
+                          />
+                          <button
+                            type="button"
+                            disabled={aiTransformBusy || !aiTransformPrompt.trim()}
+                            onClick={() => runAiTransform()}
+                            className="px-4 py-1.5 rounded-xl bg-gradient-to-r from-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-40 cursor-pointer shadow-xs"
+                          >
+                            <Sparkles className="w-3.5 h-3.5" /> {aiTransformBusy ? 'Transforming...' : 'Run with AI'}
+                          </button>
+                        </div>
+
+                        {aiSuggestions.length > 0 && (
+                          <div className="space-y-1.5">
+                            <div className="text-[10.5px] font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+                              Dynamic AI Suggestions for Your Uploaded Data ({aiSuggestions.length})
+                            </div>
+                            <div className="grid sm:grid-cols-2 gap-2">
+                              {aiSuggestions.map((sg) => (
+                                <div
+                                  key={sg.id}
+                                  className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200/85 dark:border-slate-800 flex items-center justify-between gap-2.5 shadow-2xs"
+                                >
+                                  <div className="min-w-0">
+                                    <div className="text-xs font-bold text-slate-900 dark:text-white truncate">{sg.title}</div>
+                                    <div className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-1 mt-0.5">{sg.description}</div>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => applyPrep(sg.payload, sg.title)}
+                                    className="px-2.5 py-1 rounded-lg bg-indigo-50 dark:bg-indigo-500/20 hover:bg-indigo-600 text-indigo-700 dark:text-indigo-300 hover:text-white text-[11px] font-semibold shrink-0 cursor-pointer transition"
+                                  >
+                                    Apply
+                                  </button>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
                       </div>
                     )}
 
@@ -1556,7 +1978,7 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
 
                     {/* Interactive Power Query Table Grid with Column Quality Bars & Filter Popovers */}
                     <div className="overflow-auto max-h-80 rounded-xl border border-slate-200 dark:border-slate-800 relative">
-                      <table className="w-full text-xs text-left border-collapse">
+                      <table className={`w-full text-xs text-left border-collapse ${monoPreview ? 'font-mono' : ''}`}>
                         <thead className="bg-slate-50 dark:bg-slate-800/95 sticky top-0 z-10">
                           <tr>
                             <th className="px-2.5 py-2 text-[10px] font-bold text-slate-400 border-b border-r border-slate-200 dark:border-slate-700 w-10 text-center">
@@ -1611,14 +2033,16 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
                                   </div>
 
                                   {/* Power BI Column Quality Mini-Bar (Valid % vs Empty %) */}
-                                  <div className="mt-1.5 flex items-center gap-1.5">
-                                    <div className="flex-1 h-1.5 rounded-full bg-rose-200 dark:bg-rose-900/50 overflow-hidden">
-                                      <div className="h-full bg-emerald-500 rounded-full" style={{ width: `${validPct}%` }} />
+                                  {showColQuality && (
+                                    <div className="mt-1.5 flex items-center gap-1.5">
+                                      <div className="flex-1 h-1.5 rounded-full bg-rose-200 dark:bg-rose-900/50 overflow-hidden">
+                                        <div className="h-full bg-emerald-500 rounded-full" style={{ width: `${validPct}%` }} />
+                                      </div>
+                                      <span className="text-[9.5px] font-medium text-slate-400 tabular-nums">
+                                        {validPct}% • {prof ? prof.distinctCount.toLocaleString() : '—'} dist
+                                      </span>
                                     </div>
-                                    <span className="text-[9.5px] font-medium text-slate-400 tabular-nums">
-                                      {validPct}% • {prof ? prof.distinctCount.toLocaleString() : '—'} dist
-                                    </span>
-                                  </div>
+                                  )}
 
                                   {/* Power BI Column Filter & Sort Dropdown Popover */}
                                   {colMenuOpen === col.name && (
@@ -1738,6 +2162,8 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
                                 >
                                   {r[col.name] === null || r[col.name] === undefined ? (
                                     <span className="italic text-slate-400">null</span>
+                                  ) : showWhitespace ? (
+                                    String(r[col.name]).replace(/ /g, '·')
                                   ) : (
                                     String(r[col.name])
                                   )}
