@@ -31,7 +31,12 @@ import {
   MapPin,
   Globe2,
   Target,
-  ArrowRight
+  ArrowRight,
+  TrendingUp,
+  Compass,
+  ShieldCheck,
+  CheckCircle2,
+  Lightbulb
 } from 'lucide-react';
 import type { Dashboard, DashboardBookmark, SavedQuestion, QueryResult, ShareLink, AISummaryResponse, ChartType, ColorPaletteId } from '@wondertech/shared';
 import { apiFetch, apiDownloadBlob } from '../api';
@@ -42,6 +47,34 @@ interface DashboardPageProps {
   darkMode: boolean;
   initialDashboardId?: string;
   onNavigate?: (tab: 'explore' | 'autopilot' | 'data') => void;
+}
+
+/** Splits an executive summary into readable sentences without breaking acronyms like I.N.D.I.A. or U.S. */
+function splitExecutiveSentences(text: string): string[] {
+  const cleaned = text.trim();
+  if (!cleaned) return [];
+  const parts = cleaned.split(/(?<![A-Z])(?<=[.!?])\s+(?=[A-Z0-9$€£₹])/);
+  return parts.map((s) => s.trim()).filter(Boolean);
+}
+
+/** Highlights numeric figures, percentages, and currency metrics for fast executive scanning */
+function highlightMetrics(text: string): React.ReactNode {
+  const regex = /(\(?[+-]?(?:[$€£₹]\s?)?\d[\d,]*(?:\.\d+)?%?(?:\s?(?:million|billion|thousand|seats|votes|units|orders|customers|users|days|months|years|share))?\)?)/gi;
+  const parts = text.split(regex);
+  return parts.map((part, idx) => {
+    if (!part) return null;
+    if (/^\(?[+-]?(?:[$€£₹]\s?)?\d/.test(part)) {
+      return (
+        <span
+          key={idx}
+          className="font-semibold tabular-nums text-slate-900 dark:text-white bg-indigo-50/75 dark:bg-indigo-500/15 px-1.5 py-0.5 rounded-md mx-0.5"
+        >
+          {part}
+        </span>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
 }
 
 export const DashboardPage: React.FC<DashboardPageProps> = ({
@@ -854,27 +887,121 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             </div>
           )}
 
-          {/* Executive Summary Banner (first page only) */}
-          {dashboard.executiveSummary && (activePageIdx === 0 || activePage?.kind === 'landing') && (
-            <div className="rounded-2xl border border-slate-200/85 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 shadow-2xs print-card wt-fade-up">
-              <div className="text-[11px] font-bold uppercase tracking-widest text-indigo-600 dark:text-indigo-400 flex items-center gap-1.5 mb-2">
-                <Sparkles className="w-3.5 h-3.5" /> Executive Summary • {dashboard.clientSubtitle || dashboard.name}
-              </div>
-              <p className="text-[13.5px] text-slate-700 dark:text-slate-200 leading-[1.65]">{dashboard.executiveSummary}</p>
-              {dashboard.recommendations && dashboard.recommendations.length > 0 && (
-                <div className="mt-4 grid md:grid-cols-3 gap-3">
-                  {dashboard.recommendations.map((rec, i) => (
-                    <div
-                      key={i}
-                      className="text-[12.5px] leading-relaxed px-4 py-3 rounded-xl bg-slate-50/90 dark:bg-slate-950/70 border border-slate-200/75 dark:border-slate-800 text-slate-700 dark:text-slate-300"
-                    >
-                      <span className="font-display font-bold text-indigo-600 dark:text-indigo-400 mr-1.5">0{i + 1}.</span> {rec}
+          {/* Executive Intelligence Brief & Strategic Recommendations (first page only) */}
+          {dashboard.executiveSummary && (activePageIdx === 0 || activePage?.kind === 'landing') && (() => {
+            const sentences = splitExecutiveSentences(dashboard.executiveSummary);
+            const leadSentence = sentences[0] || dashboard.executiveSummary;
+            const detailSentences = sentences.slice(1);
+            const recStyles = [
+              {
+                Icon: TrendingUp,
+                label: 'Priority 01',
+                iconColor: 'text-indigo-600 dark:text-indigo-400',
+                badge: 'bg-indigo-50 text-indigo-700 border-indigo-100 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-500/25',
+                border: 'hover:border-indigo-300/90 dark:hover:border-indigo-500/45',
+                glow: 'bg-indigo-500/10'
+              },
+              {
+                Icon: Compass,
+                label: 'Priority 02',
+                iconColor: 'text-emerald-600 dark:text-emerald-400',
+                badge: 'bg-emerald-50 text-emerald-700 border-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/25',
+                border: 'hover:border-emerald-300/90 dark:hover:border-emerald-500/45',
+                glow: 'bg-emerald-500/10'
+              },
+              {
+                Icon: ShieldCheck,
+                label: 'Priority 03',
+                iconColor: 'text-sky-600 dark:text-sky-400',
+                badge: 'bg-sky-50 text-sky-700 border-sky-100 dark:bg-sky-500/15 dark:text-sky-300 dark:border-sky-500/25',
+                border: 'hover:border-sky-300/90 dark:hover:border-sky-500/45',
+                glow: 'bg-sky-500/10'
+              }
+            ];
+
+            return (
+              <div className="relative overflow-hidden rounded-2xl border border-slate-200/85 dark:border-slate-800 bg-white dark:bg-slate-900/95 p-6 md:p-7 shadow-2xs print-card wt-fade-up">
+                {/* Subtle ambient top-right accent */}
+                <div className="pointer-events-none absolute -top-16 -right-16 w-56 h-56 rounded-full bg-indigo-500/8 blur-3xl" />
+
+                {/* Editorial Header */}
+                <div className="relative z-10 flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-100 dark:border-slate-800/80">
+                  <div>
+                    <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-widest text-indigo-600 dark:text-indigo-400">
+                      <Sparkles className="w-3.5 h-3.5" /> Executive Intelligence Brief
                     </div>
-                  ))}
+                    <h3 className="font-display text-[17px] md:text-[18px] font-bold text-slate-900 dark:text-white mt-0.5 tracking-tight">
+                      Key Findings &amp; Strategic Takeaways
+                    </h3>
+                  </div>
+                  {dashboard.clientSubtitle && (
+                    <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-800/70 border border-slate-200/75 dark:border-slate-700/70 px-3 py-1 rounded-full">
+                      {dashboard.clientSubtitle}
+                    </span>
+                  )}
                 </div>
-              )}
-            </div>
-          )}
+
+                {/* Lead Insight Highlight Callout */}
+                <div className="relative z-10 mt-5 rounded-xl bg-gradient-to-r from-indigo-50/75 via-slate-50/60 to-transparent dark:from-indigo-950/35 dark:via-slate-900/50 dark:to-transparent border-l-[3px] border-indigo-500 px-5 py-4">
+                  <p className="text-[14.5px] md:text-[15.5px] font-medium text-slate-800 dark:text-slate-100 leading-[1.75] max-w-4xl">
+                    {highlightMetrics(leadSentence)}
+                  </p>
+                </div>
+
+                {/* Supporting Key Findings (scannable bullets instead of wall of text) */}
+                {detailSentences.length > 0 && (
+                  <div className="relative z-10 mt-4 grid md:grid-cols-2 gap-3">
+                    {detailSentences.map((sentence, idx) => (
+                      <div
+                        key={idx}
+                        className="flex items-start gap-2.5 rounded-xl bg-slate-50/70 dark:bg-slate-950/45 border border-slate-100 dark:border-slate-800/70 px-4 py-3"
+                      >
+                        <CheckCircle2 className="w-4 h-4 text-emerald-500 dark:text-emerald-400 shrink-0 mt-1" />
+                        <p className="text-[13.5px] text-slate-700 dark:text-slate-200 leading-[1.65]">
+                          {highlightMetrics(sentence)}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Strategic Recommendations Section */}
+                {dashboard.recommendations && dashboard.recommendations.length > 0 && (
+                  <div className="relative z-10 mt-6 pt-5 border-t border-slate-100 dark:border-slate-800/80">
+                    <div className="flex items-center gap-2 mb-3.5">
+                      <Lightbulb className="w-4 h-4 text-amber-500" />
+                      <span className="font-display text-[13.5px] font-bold text-slate-900 dark:text-white tracking-tight">
+                        Recommended Actions
+                      </span>
+                    </div>
+                    <div className="grid md:grid-cols-3 gap-4">
+                      {dashboard.recommendations.map((rec, i) => {
+                        const style = recStyles[i % recStyles.length];
+                        const RecIcon = style.Icon;
+                        return (
+                          <div
+                            key={i}
+                            className={`group relative overflow-hidden rounded-xl bg-white dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 ${style.border} p-4.5 shadow-2xs hover:shadow-md hover:-translate-y-0.5 transition-all duration-300 flex flex-col`}
+                          >
+                            <div className={`pointer-events-none absolute -top-8 -right-8 w-24 h-24 rounded-full ${style.glow} blur-2xl opacity-70 group-hover:opacity-100 transition-opacity`} />
+                            <div className="relative z-10 flex items-center justify-between gap-2 mb-3">
+                              <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${style.badge}`}>
+                                {style.label}
+                              </span>
+                              <RecIcon className={`w-5 h-5 stroke-[1.9] ${style.iconColor} transition-transform duration-300 group-hover:scale-110`} />
+                            </div>
+                            <p className="relative z-10 text-[13.5px] leading-[1.68] text-slate-700 dark:text-slate-200 font-normal">
+                              {highlightMetrics(rec)}
+                            </p>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Slicers & What-If Sliders */}
           {drillNote && activePage?.kind === 'details' && (
