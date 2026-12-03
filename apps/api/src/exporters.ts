@@ -422,7 +422,7 @@ export async function generateOfflineInteractiveHtml(
     </div>
   </div>
 
-  <script>${echartsJs}</script>
+  <script>${echartsJs.replace(/<\/script>/gi, '<\\/script>')}</script>
   <script id="wtbi-payload" type="application/json">${embeddedPayload.replace(/<\/script>/gi, '<\\/script>')}</script>
   <script>
     const RAW_ENVELOPE = JSON.parse(document.getElementById('wtbi-payload').textContent);
@@ -876,6 +876,7 @@ export async function generateOfflineInteractiveHtml(
         head.appendChild(actions);
         el.appendChild(head);
 
+        let pendingChartBox = null;
         if (cfg.chartType === 'kpi') {
           const { yField } = inferFields(cfg, rows);
           const val = rows[0]?.[yField] ?? Object.values(rows[0] || {})[0] ?? 0;
@@ -957,20 +958,16 @@ export async function generateOfflineInteractiveHtml(
         } else {
           const box = document.createElement('div');
           box.className = 'chart-box';
-          if (cfg.chartType === 'gauge') box.style.minHeight = '160px';
+          box.style.width = '100%';
+          box.style.height = cfg.chartType === 'gauge'
+            ? '220px'
+            : cfg.chartType === 'map'
+              ? '440px'
+              : cfg.chartType === 'bar_horizontal'
+                ? Math.min(620, Math.max(300, rows.length * 34 + 60)) + 'px'
+                : '340px';
           el.appendChild(box);
-          if (typeof echarts !== 'undefined') {
-            const chart = echarts.init(box);
-            chart.setOption(buildEChartsOption(cfg, rows));
-            chart.on('click', (params) => {
-              if (cfg.xField && params.name && BUNDLE.slicerOptions[cfg.xField]) {
-                if (CROSS_FILTER && CROSS_FILTER.col === cfg.xField && CROSS_FILTER.val === params.name) CROSS_FILTER = null;
-                else CROSS_FILTER = { col: cfg.xField, val: params.name };
-                renderAll();
-              }
-            });
-            CHARTS.push(chart);
-          }
+          pendingChartBox = box;
         }
 
         if (payload.aiInsight) {
@@ -979,8 +976,28 @@ export async function generateOfflineInteractiveHtml(
           note.textContent = 'Insight: ' + payload.aiInsight;
           el.appendChild(note);
         }
+        // Attach card to live DOM BEFORE echarts.init() so container has real width & height!
         gridEl.appendChild(el);
+
+        if (pendingChartBox && typeof echarts !== 'undefined') {
+          try {
+            const chart = echarts.init(pendingChartBox);
+            chart.setOption(buildEChartsOption(cfg, rows));
+            chart.on('click', (params) => {
+              const { xField } = inferFields(cfg, rows);
+              if (xField && params.name && BUNDLE.slicerOptions[xField]) {
+                if (CROSS_FILTER && CROSS_FILTER.col === xField && CROSS_FILTER.val === params.name) CROSS_FILTER = null;
+                else CROSS_FILTER = { col: xField, val: params.name };
+                renderAll();
+              }
+            });
+            CHARTS.push(chart);
+          } catch (chartErr) {
+            pendingChartBox.innerHTML = '<div style="padding:16px;font-size:12px;color:var(--danger);">Chart error: ' + String(chartErr) + '</div>';
+          }
+        }
       }
+      requestAnimationFrame(() => CHARTS.forEach(c => { try { c.resize(); } catch {} }));
     }
 
     let FOCUS_CHART = null;
