@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import * as XLSX from 'xlsx';
+import * as XLSXNamespace from 'xlsx';
+const XLSX = (XLSXNamespace as unknown as { default?: typeof XLSXNamespace }).default || XLSXNamespace;
 import { DuckDBInstance, type DuckDBConnection } from '@duckdb/node-api';
 import type {
   ColumnProfile,
@@ -403,7 +404,7 @@ export async function ingestUploadedFiles(
     const baseName = sanitizeTableName(path.basename(f.originalName, ext));
 
     if (ext === '.xlsx' || ext === '.xls' || ext === '.xlsb' || ext === '.ods' || ext === '.fods') {
-      const wb = XLSX.readFile(f.tempPath, { cellDates: true });
+      const wb = XLSX.read(fs.readFileSync(f.tempPath), { type: 'buffer', cellDates: true, dense: true });
       for (const sheetName of wb.SheetNames) {
         const csvText = XLSX.utils.sheet_to_csv(wb.Sheets[sheetName], { dateNF: 'yyyy-mm-dd' });
         if (!csvText.trim()) continue;
