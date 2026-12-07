@@ -181,7 +181,11 @@ console.log('\n=== D. Autopilot end-to-end with a controlled model (replays the 
 const BUGGY_PLAN = {
   description: 'Executive overview',
   kind: 'report',
-  slicers: [{ table: 'orders', column: 'order_status', label: 'Status' }],
+  slicers: [
+    { table: 'orders', column: 'order_status', label: 'Status' },
+    { table: 'orders', column: 'order_date', label: 'Month' },
+    { table: 'stores', column: 'store_name', label: 'Store' }
+  ],
   items: [
     { title: 'Completed Orders', sql: 'SELECT COUNT(DISTINCT order_id) AS completed_orders FROM orders', chartType: 'kpi' },
     { title: 'Units Sold', sql: 'SELECT SUM(quantity) AS units_sold FROM orders', chartType: 'kpi' },
@@ -198,6 +202,7 @@ const BUGGY_PLAN = {
     { title: 'Sales by Category', sql: 'SELECT category, ROUND(SUM(o.quantity * o.unit_price_ghs), 2) AS gross_sales FROM orders o LEFT JOIN products p ON o.product_id = p.product_id GROUP BY category ORDER BY gross_sales DESC', chartType: 'bar' },
     { title: 'Monthly Sales Trend', sql: "SELECT strftime(TRY_CAST(order_date AS DATE), '%Y-%m') AS month, ROUND(SUM(quantity * unit_price_ghs), 2) AS gross_sales FROM orders GROUP BY month ORDER BY month ASC", chartType: 'line' },
     { title: 'Sales vs Returns by Store', sql: 'SELECT o.store_id, SUM(o.quantity * o.unit_price_ghs) AS sales, SUM(r.refund_amount_ghs) AS refunds FROM orders o JOIN returns r ON o.order_id = r.order_id GROUP BY 1', chartType: 'bar' },
+    { title: 'Net Sales by Payment Method', sql: "SELECT payment_method, ROUND(SUM(quantity * unit_price_ghs * (1 - discount_pct)), 2) AS net_sales FROM orders WHERE order_status = 'Completed' GROUP BY 1 ORDER BY 2 DESC", chartType: 'bar' },
     { title: 'Orders by Status', sql: 'SELECT order_status, COUNT(DISTINCT order_id) AS orders FROM orders GROUP BY 1', chartType: 'donut' },
     { title: 'Drop Orders Table', sql: 'DROP TABLE orders', chartType: 'table' }
   ]
@@ -251,6 +256,9 @@ check('Fact-to-fact fan-out chart is flagged and NOT trusted', fanItem && fanIte
 check('"Orders by Status" keeps every status (explicit status intent is respected)', (kpi('Orders by Status')?.previewRows || []).length === 3);
 check('Model-generated DROP TABLE never executes (read-only execution layer)', kpi('Drop Orders Table')?.verified === false && Number(await one(BENCH, 'SELECT COUNT(*) FROM orders')) === 7200);
 
+check('Month / store slicers do not mistake the Completed filter for a hard-coded pick (no "still filters" warnings)', !(session.notes || []).some((n) => /still filters a fixed/.test(n)), (session.notes || []).filter((n) => /still filters/.test(n)).join(' | '));
+const pm = kpi('Net Sales by Payment Method');
+check("Slicer clean-up keeps an LLM-written order_status = 'Completed' filter", /order_status/.test(pm?.sql || '') && close((pm?.previewRows || []).reduce((a, r) => a + Number(r.net_sales || 0), 0), 10501993.3, 0.1));
 const built = await ai.buildDashboardAndInterpretStage45(session.id, session.analysisItems, 'Retail Accuracy Test');
 const summary = built.dashboard.executiveSummary || '';
 check('Narrative with unsupported numbers (12,372,762 / 7,200 / 1,718.44 / 6.82%) is rejected', !/12,372,762|1,718\.44|6\.82/.test(summary) && (built.session.notes || []).some((n) => /not found in the validated results/.test(n)), summary.slice(0, 160));

@@ -3825,7 +3825,13 @@ async function removeHardcodedSlicerValues(
   for (const page of session.pagePlan || []) {
     for (const sl of page.slicers || []) {
       if (model?.statusRule && sl.column === model.statusRule.column) continue;
+      // Date / month slicers filter by period; their "values" are dates, never entity names hard-coded in SQL.
+      const slCol = sl.column.replace(/^__month__:/, '');
+      const slSchema = schemas.find((t) => t.name === sl.table)?.columns.find((c) => c.name === slCol);
+      if (sl.column.startsWith('__month__:') || slSchema?.semanticType === 'date' || /DATE|TIMESTAMP/i.test(slSchema?.type || '')) continue;
       const domain = await entityValueDomain(session.workspaceId, sl.column, schemas);
+      // Mandatory metric filter values (e.g. 'Completed') are part of the metric definition, not a slicer pick.
+      for (const v of model?.statusRule?.validValues || []) domain.delete(v.toLowerCase());
       if (domain.size === 0) continue;
       const bad = items.filter((it) => !it.calculation && it.pageName === page.name && sqlLiterals(it.sql).some((l) => domain.has(l)));
       if (bad.length === 0) continue;
@@ -3848,6 +3854,9 @@ async function removeHardcodedSlicerValues(
           for (const f of fixed) {
             const it = bad.find((b) => b.id === f.id);
             if (!it || !f.sql || sqlLiterals(f.sql).some((l) => domain.has(l))) continue;
+            // A rewrite that drops the mandatory metric filter (e.g. order_status) is rejected.
+            const statusCol = model?.statusRule?.column;
+            if (statusCol && it.sql.includes(statusCol) && !f.sql.includes(statusCol)) continue;
             try {
               const res = await runRawSql(session.workspaceId, f.sql, { maxRows: 1000 });
               it.sql = f.sql;
@@ -3868,7 +3877,10 @@ async function removeHardcodedSlicerValues(
       for (const it of bad) {
         if (!sqlLiterals(it.sql).some((l) => domain.has(l))) continue;
         let next = it.sql;
-        for (const t of schemas) for (const c of t.columns) if (sl.column.toLowerCase().split('_').some((w) => w.length >= 5 && c.name.toLowerCase().includes(w))) next = stripHardcodedFilter(next, c.name);
+        for (const t of schemas)
+          for (const c of t.columns)
+            if (c.name !== model?.statusRule?.column && sl.column.toLowerCase().split('_').some((w) => w.length >= 5 && c.name.toLowerCase().includes(w)))
+              next = stripHardcodedFilter(next, c.name);
         if (next !== it.sql) {
           try {
             await runRawSql(session.workspaceId, `SELECT * FROM (${next.replace(/;+\s*$/, '')}) AS _chk LIMIT 0`, { maxRows: 1 });
