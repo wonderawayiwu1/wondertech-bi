@@ -694,6 +694,14 @@ export const LiveAuditWorkbench: React.FC<LiveAuditWorkbenchProps> = ({
                           {f.tableName}
                           {f.columnName ? `.${f.columnName}` : ''}
                         </span>
+                        {f.estimated && (
+                          <span
+                            className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-sky-100 text-sky-800 dark:bg-sky-950/50 dark:text-sky-300"
+                            title="This table is very large, so this check ran on a random sample and the counts are estimates. Inspect rows and dry-run previews always use the full table."
+                          >
+                            Estimated (sample)
+                          </span>
+                        )}
                       </div>
                       <div className="text-xs font-bold text-slate-900 dark:text-slate-100">{f.title}</div>
                       <div className="text-[11px] text-slate-500 dark:text-slate-400">{f.detail}</div>

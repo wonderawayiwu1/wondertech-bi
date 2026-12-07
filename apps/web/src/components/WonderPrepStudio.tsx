@@ -108,7 +108,7 @@ export const WonderPrepStudio: React.FC<WonderPrepStudioProps> = ({
   const [dateHint, setDateHint] = useState<'auto' | 'dmy' | 'mdy' | 'iso'>('auto');
 
   const [textCol, setTextCol] = useState('');
-  const [textCase, setTextCase] = useState<'none' | 'title' | 'upper' | 'lower'>('title');
+  const [textCase, setTextCase] = useState<'none' | 'canonical' | 'title' | 'upper' | 'lower'>('canonical');
 
   const [edgeTop, setEdgeTop] = useState(1);
   const [edgeBottom, setEdgeBottom] = useState(0);
@@ -712,10 +712,10 @@ export const WonderPrepStudio: React.FC<WonderPrepStudioProps> = ({
                 onChange={(e) => setDateHint(e.target.value as typeof dateHint)}
                 className="px-2 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-950 border border-slate-300 dark:border-slate-700"
               >
-                <option value="auto">Auto Multi-Format</option>
-                <option value="dmy">DD/MM/YYYY (EU)</option>
-                <option value="mdy">MM/DD/YYYY (US)</option>
-                <option value="iso">YYYY-MM-DD (ISO)</option>
+                <option value="auto">Auto (detect day/month order from the data)</option>
+                <option value="dmy">Day first — DD/MM/YYYY (Africa, Europe, Asia)</option>
+                <option value="mdy">Month first — MM/DD/YYYY (US)</option>
+                <option value="iso">ISO — YYYY-MM-DD</option>
               </select>
               <button
                 type="button"
@@ -748,6 +748,7 @@ export const WonderPrepStudio: React.FC<WonderPrepStudioProps> = ({
                 className="px-2 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-950 border border-slate-300 dark:border-slate-700"
               >
                 <option value="none">Trim + Collapse Spaces</option>
+                <option value="canonical">Most common spelling (keeps USA, iPhone)</option>
                 <option value="title">Clean + Title Case</option>
                 <option value="upper">Clean + UPPERCASE</option>
                 <option value="lower">Clean + lowercase</option>
@@ -756,14 +757,41 @@ export const WonderPrepStudio: React.FC<WonderPrepStudioProps> = ({
                 type="button"
                 disabled={!textCol || busy}
                 onClick={() =>
-                  executeOp(
-                    { type: 'clean_text', table: activeSchema.name, column: textCol, trim: true, collapseSpaces: true, stripControl: true, caseMode: textCase },
-                    `Clean text on ${textCol} (${textCase})`
+                  // Text changes are previewed first (Before -> After) like every other transform.
+                  runDryRunPreview(
+                    textCase === 'canonical'
+                      ? { type: 'standardize_variants', table: activeSchema.name, column: textCol }
+                      : { type: 'clean_text', table: activeSchema.name, column: textCol, trim: true, collapseSpaces: true, stripControl: true, caseMode: textCase },
+                    textCase === 'canonical' ? `Use most common spelling in ${textCol}` : `Clean text on ${textCol} (${textCase})`
                   )
                 }
                 className="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-indigo-600 hover:bg-indigo-500 text-white cursor-pointer"
               >
-                Clean Text
+                Preview Clean Text
+              </button>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2 text-xs pt-2 border-t border-slate-200 dark:border-slate-800">
+              <select
+                value={textCol}
+                onChange={(e) => setTextCol(e.target.value)}
+                aria-label="Column to convert to a number"
+                className="px-2 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-950 border border-slate-300 dark:border-slate-700"
+              >
+                {cols.map((c) => (
+                  <option key={c.name} value={c.name}>{c.name}</option>
+                ))}
+              </select>
+              <span className="self-center text-[11px] text-slate-500 dark:text-slate-400" title="Handles $1,200 · (300) · 1.234,56 · 2,50,000 · 45% · 1e5; anything else becomes empty instead of a wrong number">
+                Messy text → number (currency, 1.234,56, (300))
+              </span>
+              <button
+                type="button"
+                disabled={!textCol || dryRunBusy}
+                onClick={() => runDryRunPreview({ type: 'cast_numeric', table: activeSchema.name, column: textCol }, `Convert ${textCol} to number`)}
+                className="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-indigo-600 hover:bg-indigo-500 text-white cursor-pointer"
+              >
+                Preview Number Parse
               </button>
             </div>
           </div>

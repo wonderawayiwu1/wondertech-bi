@@ -633,6 +633,8 @@ export interface PrepFixOption {
 export interface AnomalyFinding {
   id: string;
   tableName: string;
+  /** True when counts were estimated from a random sample of a very large table. */
+  estimated?: boolean;
   columnName?: string;
   category: AnomalyCategory;
   detector: string;
@@ -654,6 +656,8 @@ export interface TableHealthReport {
   rowCount: number;
   columnCount: number;
   isView?: boolean;
+  /** Rows in the random sample the detectors ran on (very large tables only). */
+  sampledRows?: number;
   healthScore: number;
   grade: 'A' | 'B' | 'C' | 'D' | 'F';
   dimensions: QualityDimensionScores;

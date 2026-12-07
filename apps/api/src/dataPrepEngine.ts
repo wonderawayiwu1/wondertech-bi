@@ -38,69 +38,138 @@ const HISTORICAL_DATE_COL_RE =
 const CANDIDATE_KEY_RE =
   /(^id$|_id$|^uuid$|^guid$|_key$|_code$|^sku$|^order_no$|^invoice_no$|^email$|^account_no$|^customer_no$)/i;
 
-const DISGUISED_NULL_STRINGS = [
+/** Placeholders that only ever mean "missing" — safe to convert to NULL automatically. */
+const STRICT_NULL_STRINGS = [
   '',
   'n/a',
-  'na',
+  'n.a.',
+  '#n/a',
   'null',
-  'none',
   'nil',
   'nan',
   '-',
   '--',
+  '---',
   '?',
   'tbd',
-  'unknown',
   'missing',
-  '#n/a',
+  'not available',
+  '(blank)',
   '#value!',
   '#ref!',
+  '#div/0!',
   'undefined'
 ];
+/**
+ * Tokens that are OFTEN placeholders but can be real values: NA = Namibia / North America, "None" = a genuine
+ * answer ("Allergies: None"), "Unknown" = a deliberate category. Never converted automatically; flagged for review.
+ */
+const AMBIGUOUS_NULL_STRINGS = ['na', 'none', 'unknown', 'not applicable', 'not known'];
+const DISGUISED_NULL_STRINGS = [...STRICT_NULL_STRINGS, ...AMBIGUOUS_NULL_STRINGS];
+const STRICT_NULL_SQL_LIST = STRICT_NULL_STRINGS.map((s) => escapeSqlLiteral(s)).join(', ');
+const AMBIGUOUS_NULL_SQL_LIST = AMBIGUOUS_NULL_STRINGS.map((s) => escapeSqlLiteral(s)).join(', ');
 const DISGUISED_NULL_SQL_LIST = DISGUISED_NULL_STRINGS.map((s) => escapeSqlLiteral(s)).join(', ');
 
-const DATE_PARSE_FORMATS = [
-  '%Y-%m-%d',
-  '%Y/%m/%d',
-  '%m/%d/%Y',
-  '%d/%m/%Y',
-  '%m-%d-%Y',
-  '%d-%m-%Y',
-  '%d %b %Y',
-  '%d %B %Y',
-  '%b %d, %Y',
-  '%B %d, %Y',
-  '%Y-%m-%d %H:%M:%S',
-  '%Y/%m/%d %H:%M:%S',
-  '%m/%d/%Y %H:%M:%S',
-  '%d/%m/%Y %H:%M:%S'
-];
-
+/**
+ * Text -> DATE that never guesses silently between day-first and month-first.
+ * - ISO dates / timestamps (2025-03-04, 2025-03-04T10:00:00Z) are parsed natively.
+ * - Slash/dash/dot dates use `order`: 'dmy' or 'mdy' (resolve 'auto' per column with resolveDateOrder()).
+ *   A value whose first part is > 12 is always day-first and whose second part is > 12 always month-first,
+ *   so a column mixing both conventions still parses every unambiguous value correctly.
+ * - 2-digit years (03/04/25) are parsed with %y (never as year 0025).
+ * - Excel serial day numbers (e.g. 45658) are converted from the 1899-12-30 epoch.
+ * - Results outside 1800-2200 are treated as unparseable.
+ */
 export function buildSmartDateExpr(colIdent: string, formatHint: 'auto' | 'mdy' | 'dmy' | 'iso' = 'auto', customFormat?: string): string {
   const s = `NULLIF(TRIM(CAST(${colIdent} AS VARCHAR)), '')`;
   if (customFormat && customFormat.trim()) {
     return `CAST(TRY_STRPTIME(${s}, ${escapeSqlLiteral(customFormat.trim())}) AS DATE)`;
   }
-  const orderedFormats =
-    formatHint === 'dmy'
-      ? ['%d/%m/%Y', '%d-%m-%Y', '%d.%m.%Y', '%Y-%m-%d', '%Y/%m/%d', '%d %b %Y', '%d %B %Y', '%m/%d/%Y']
-      : formatHint === 'mdy'
-        ? ['%m/%d/%Y', '%m-%d-%Y', '%Y-%m-%d', '%Y/%m/%d', '%b %d, %Y', '%B %d, %Y', '%d/%m/%Y']
-        : formatHint === 'iso'
-          ? ['%Y-%m-%d', '%Y/%m/%d', '%Y-%m-%d %H:%M:%S']
-          : DATE_PARSE_FORMATS;
-  const attempts = [
-    `TRY_CAST(${s} AS DATE)`,
-    ...orderedFormats.map((f) => `CAST(TRY_STRPTIME(${s}, ${escapeSqlLiteral(f)}) AS DATE)`)
-  ];
-  return `COALESCE(${attempts.join(', ')})`;
+  const order: 'dmy' | 'mdy' = formatHint === 'mdy' ? 'mdy' : 'dmy';
+  // Each value is routed by its shape to one or two direct strptime calls (no per-row lists or repeated
+  // regex extraction). The resolved order is tried first; the other order only succeeds when the value
+  // proves it (e.g. 25/03 can only be day-first), so a mixed column still parses correctly.
+  const dmy = (y: string) => [`%d/%m/${y}`, `%m/%d/${y}`];
+  const mdy = (y: string) => [`%m/%d/${y}`, `%d/%m/${y}`];
+  const numericPart = `regexp_extract(regexp_replace(${s}, '[.\\-]', '/', 'g'), '^(\\d{1,2}/\\d{1,2}/\\d{2,4})', 1)`;
+  const tryFormats = (fmts: string[]) => `COALESCE(${fmts.map((f) => `CAST(TRY_STRPTIME(${numericPart}, ${escapeSqlLiteral(f)}) AS DATE)`).join(', ')})`;
+  const fourDigit = tryFormats(order === 'dmy' ? dmy('%Y') : mdy('%Y'));
+  const twoDigit = tryFormats(order === 'dmy' ? dmy('%y') : mdy('%y'));
+  const textMonth = ['%d %b %Y', '%d %B %Y', '%b %d, %Y', '%B %d, %Y', '%d-%b-%Y', '%d-%b-%y', '%b %d %Y', '%B %d %Y']
+    .map((f) => `CAST(TRY_STRPTIME(${s}, ${escapeSqlLiteral(f)}) AS DATE)`)
+    .join(', ');
+  const iso = `COALESCE(TRY_CAST(${s} AS DATE), CAST(TRY_CAST(${s} AS TIMESTAMP) AS DATE), CAST(TRY_STRPTIME(LEFT(regexp_replace(${s}, '[.\\-]', '/', 'g'), 10), '%Y/%m/%d') AS DATE))`;
+  const inRange = (expr: string) => `(CASE WHEN year(${expr}) BETWEEN 1800 AND 2200 THEN ${expr} END)`;
+  return `(CASE
+      WHEN ${s} IS NULL THEN NULL
+      WHEN regexp_matches(${s}, '^\\d{4}[-/.]\\d{1,2}[-/.]\\d{1,2}') THEN ${inRange(iso)}
+      WHEN regexp_matches(${s}, '^\\d{1,2}[-/.]\\d{1,2}[-/.]\\d{4}([ T].*)?$') THEN ${inRange(fourDigit)}
+      WHEN regexp_matches(${s}, '^\\d{1,2}[-/.]\\d{1,2}[-/.]\\d{2}([ T].*)?$') THEN ${twoDigit}
+      WHEN regexp_matches(${s}, '^\\d{5}(\\.\\d+)?$') THEN CASE WHEN TRY_CAST(${s} AS DOUBLE) BETWEEN 20000 AND 80000 THEN CAST(DATE '1899-12-30' + CAST(FLOOR(TRY_CAST(${s} AS DOUBLE)) AS INTEGER) AS DATE) END
+      WHEN regexp_matches(${s}, '^\\d{8}$') THEN ${inRange(`CAST(TRY_STRPTIME(${s}, '%Y%m%d') AS DATE)`)}
+      WHEN regexp_matches(${s}, '(?i)^(\\d{1,2}[ -])?(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\\.?[ ,-]+\\d') THEN ${inRange(`COALESCE(${textMonth})`)}
+    END)`;
+}
+
+/**
+ * Decide day-first vs month-first for a text date column from its own values:
+ * values like 25/03/2024 prove day-first, 03/25/2024 prove month-first. Ambiguous-only columns default to
+ * day-first (international convention) and are reported so the user can override with an explicit hint.
+ */
+export async function resolveDateOrder(
+  workspaceId: string,
+  table: string,
+  column: string
+): Promise<{ order: 'dmy' | 'mdy'; evidence: { dayFirst: number; monthFirst: number; ambiguous: number }; ambiguous: boolean }> {
+  const qc = quoteIdent(column);
+  const parts = `regexp_extract(regexp_replace(TRIM(CAST(${qc} AS VARCHAR)), '[.\\-]', '/', 'g'), '^(\\d{1,2})/(\\d{1,2})/(\\d{2}|\\d{4})', ['a', 'b', 'y'])`;
+  try {
+    const r = await runRawSql(
+      workspaceId,
+      `WITH p AS (SELECT TRY_CAST(${parts}.a AS INTEGER) AS a, TRY_CAST(${parts}.b AS INTEGER) AS b FROM ${quoteIdent(table)} WHERE ${qc} IS NOT NULL)
+       SELECT COUNT(*) FILTER (WHERE a > 12 AND b <= 12) AS d, COUNT(*) FILTER (WHERE b > 12 AND a <= 12) AS m, COUNT(*) FILTER (WHERE a <= 12 AND b <= 12) AS amb FROM p`,
+      { maxRows: 1 }
+    );
+    const d = Number(r.rows[0]?.d ?? 0);
+    const m = Number(r.rows[0]?.m ?? 0);
+    const amb = Number(r.rows[0]?.amb ?? 0);
+    return { order: m > d ? 'mdy' : 'dmy', evidence: { dayFirst: d, monthFirst: m, ambiguous: amb }, ambiguous: d === 0 && m === 0 && amb > 0 };
+  } catch {
+    return { order: 'dmy', evidence: { dayFirst: 0, monthFirst: 0, ambiguous: 0 }, ambiguous: true };
+  }
+}
+
+/**
+ * Messy text -> number without inventing values:
+ *  - currency symbols / ISO codes, %, spaces, NBSP and apostrophe separators are removed;
+ *  - (1,200) and 1200- are negative (accounting style);
+ *  - 1,234.56 / 1.234,56 / 1 234,56 / 1'234.56 are all 1234.56, and Indian 2,50,000 is 250000 (the last separator is the decimal mark;
+ *    a lone comma followed by exactly 3 digits is a thousands separator);
+ *  - scientific notation (1.5e3) is kept;
+ *  - anything still containing other text (e.g. "Room 12B", "5-10", "N/A") becomes NULL instead of a wrong number.
+ */
+export function buildNumericExpr(colIdent: string): string {
+  const t0 = `TRIM(CAST(${colIdent} AS VARCHAR))`;
+  const neg = `(regexp_matches(${t0}, '^\\(.*\\)$') OR regexp_matches(${t0}, '^[^-]*\\d\\s*-$'))`;
+  const stripped = `regexp_replace(regexp_replace(LOWER(${t0}), '(us\\$|usd|eur|gbp|ghs|ghc|gh₵|ngn|kes|zar|inr|cad|aud|jpy|cny|chf|egp|xof|xaf|rs\\.?)', '', 'g'), '[$€£¥₹₦₵¢%''’\\s\\x{00A0}()]', '', 'g')`;
+  const t2 = `regexp_replace(${stripped}, '-$', '')`;
+  const lastComma = `(LENGTH(${t2}) - strpos(reverse(${t2}), ','))`;
+  const lastDot = `(LENGTH(${t2}) - strpos(reverse(${t2}), '.'))`;
+  const normalized = `CASE
+      WHEN NOT regexp_matches(${t2}, '^[+-]?[0-9.,]*[0-9]([eE][+-]?[0-9]+)?$') THEN NULL
+      WHEN ${t2} LIKE '%.%' AND ${t2} LIKE '%,%' THEN CASE WHEN ${lastComma} > ${lastDot} THEN replace(replace(${t2}, '.', ''), ',', '.') ELSE replace(${t2}, ',', '') END
+      WHEN ${t2} LIKE '%,%' THEN CASE WHEN regexp_matches(${t2}, '^[+-]?[0-9]{1,3}(,[0-9]{3})+$') OR regexp_matches(${t2}, '^[+-]?[0-9]{1,2}(,[0-9]{2})+,[0-9]{3}$') THEN replace(${t2}, ',', '') ELSE replace(${t2}, ',', '.') END
+      WHEN regexp_matches(${t2}, '^[+-]?[0-9]{1,3}(\\.[0-9]{3}){2,}$') THEN replace(${t2}, '.', '')
+      ELSE ${t2}
+    END`;
+  return `(CASE WHEN ${t0} IS NULL OR ${t0} = '' THEN NULL ELSE (CASE WHEN ${neg} THEN -1 ELSE 1 END) * TRY_CAST(${normalized} AS DOUBLE) END)`;
 }
 
 export function buildBooleanExpr(colIdent: string): string {
   const norm = `LOWER(TRIM(CAST(${colIdent} AS VARCHAR)))`;
   return `CASE
-    WHEN ${norm} IN ('true', 't', 'yes', 'y', '1', 'on', 'active') THEN TRUE
-    WHEN ${norm} IN ('false', 'f', 'no', 'n', '0', 'off', 'inactive') THEN FALSE
+    WHEN ${norm} IN ('true', 't', 'yes', 'y', '1', '1.0', 'on', 'active', 'enabled', 'checked', '✓', '✔', 'si', 'sí', 'oui', 'ja') THEN TRUE
+    WHEN ${norm} IN ('false', 'f', 'no', 'n', '0', '0.0', 'off', 'inactive', 'disabled', 'unchecked', '✗', '✘', 'non', 'nein') THEN FALSE
     ELSE NULL
   END`;
 }
@@ -196,7 +265,45 @@ export async function ensureMaterializedBaseTable(workspaceId: string, tableName
 // 1. Deep Multi-Dimensional Anomaly & Inconsistency Audit
 // ============================================================================
 
-export async function auditTableHealth(workspaceId: string, table: TableSchema): Promise<TableHealthReport> {
+const AUDIT_FULL_SCAN_LIMIT = Number(process.env.AUDIT_FULL_SCAN_ROWS || 2_000_000);
+const AUDIT_SAMPLE_ROWS = Number(process.env.AUDIT_SAMPLE_ROWS || 500_000);
+
+/**
+ * Very large tables are audited on a reproducible random sample instead of skipping checks: every detector runs,
+ * row counts are scaled to the full table and every finding is labelled as an estimate. Fixes still target the
+ * real table, and the Live Inspector / dry-run preview always work on the full data.
+ */
+async function auditLargeTableBySample(workspaceId: string, table: TableSchema): Promise<TableHealthReport> {
+  const sampleName = `__wt_audit_sample_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+  await executeStatement(
+    workspaceId,
+    `CREATE TABLE main.${quoteIdent(sampleName)} AS SELECT * FROM main.${quoteIdent(table.name)} USING SAMPLE reservoir(${AUDIT_SAMPLE_ROWS} ROWS) REPEATABLE (42)`
+  );
+  try {
+    const sampleSchema = await profileTable(workspaceId, sampleName);
+    const report = await auditTableHealth(workspaceId, sampleSchema, { isSample: true });
+    const factor = table.rowCount / Math.max(1, sampleSchema.rowCount);
+    const remap = (text: string) => text.split(sampleName).join(table.name);
+    const findings = (JSON.parse(remap(JSON.stringify(report.findings))) as AnomalyFinding[]).map((f) => ({
+      ...f,
+      estimated: true,
+      affectedRows: Math.round((f.affectedRows || 0) * (f.category === 'schema' || f.detector === 'messy_column_names' ? 1 : factor)),
+      title: `${f.title} — measured on a ${sampleSchema.rowCount.toLocaleString()}-row random sample (≈${f.affectedPct}% of all rows)`
+    }));
+    return { ...report, tableName: table.name, rowCount: table.rowCount, sampledRows: sampleSchema.rowCount, findings };
+  } finally {
+    await executeStatement(workspaceId, `DROP TABLE IF EXISTS main.${quoteIdent(sampleName)}`).catch(() => undefined);
+  }
+}
+
+export async function auditTableHealth(workspaceId: string, table: TableSchema, opts: { isSample?: boolean } = {}): Promise<TableHealthReport> {
+  if (!opts.isSample && table.rowCount > AUDIT_FULL_SCAN_LIMIT) {
+    try {
+      return await auditLargeTableBySample(workspaceId, table);
+    } catch {
+      // fall through to the guarded full-table path below
+    }
+  }
   const qt = quoteIdent(table.name);
   const findings: AnomalyFinding[] = [];
   const totalRows = table.rowCount;
@@ -243,7 +350,7 @@ export async function auditTableHealth(workspaceId: string, table: TableSchema):
   }
 
   // Guardrail for massive tables (>5M rows): sample or skip expensive full scans
-  const isVeryLarge = totalRows > 5_000_000;
+  const isVeryLarge = !opts.isSample && totalRows > AUDIT_FULL_SCAN_LIMIT;
 
   // --- 1A. Exact Row Duplicates ---
   if (!isVeryLarge) {
@@ -521,6 +628,10 @@ export async function auditTableHealth(workspaceId: string, table: TableSchema):
           // Numeric sentinel values (-999, 999999)
           if (sentinelCnt > 0) {
             const pct = roundPct(sentinelCnt, totalRows);
+            // Only a value far outside the column's normal range (beyond 3x IQR) is clearly a code, not data:
+            // 999999 can be a real salary, population or invoice amount.
+            const wideIqr = Math.max(iqr, Math.abs(med) * 0.01, 1e-9);
+            const sentinelsAreExtreme = q3 + 3 * wideIqr < 999999 && q1 - 3 * wideIqr > -999 && sentinelCnt / n <= 0.2;
             dims.accuracy -= Math.min(20, Math.max(5, pct));
             findings.push({
               id: newId('anom'),
@@ -528,12 +639,14 @@ export async function auditTableHealth(workspaceId: string, table: TableSchema):
               columnName: col.name,
               category: 'missing',
               detector: 'numeric_sentinels',
-              severity: 'high',
+              severity: sentinelsAreExtreme ? 'high' : 'medium',
               title: `${sentinelCnt.toLocaleString()} numeric sentinel code(s) (-999 / 999999) in "${col.name}"`,
-              detail: `Placeholder sentinel numbers severely distort sums, averages, and min/max ranges.`,
+              detail: sentinelsAreExtreme
+                ? `These values sit far outside the normal range of "${col.name}" (median ${Math.round(med * 100) / 100}) and look like "missing" codes; they distort sums, averages and min/max.`
+                : `These values are within a plausible range for "${col.name}", so they may be real. Review before converting them.`,
               affectedRows: sentinelCnt,
               affectedPct: pct,
-              autoSafe: true,
+              autoSafe: sentinelsAreExtreme,
               recommendedAction: `Convert sentinel codes in "${col.name}" to true SQL NULL`,
               recommendedOp: { type: 'normalize_nulls', table: table.name, column: col.name }
             });
@@ -639,7 +752,9 @@ export async function auditTableHealth(workspaceId: string, table: TableSchema):
           workspaceId,
           `SELECT
              COUNT(${qc}) AS non_null,
-             SUM(CASE WHEN LOWER(TRIM(CAST(${qc} AS VARCHAR))) IN (${DISGUISED_NULL_SQL_LIST}) THEN 1 ELSE 0 END) AS ph_cnt,
+             SUM(CASE WHEN LOWER(TRIM(CAST(${qc} AS VARCHAR))) IN (${STRICT_NULL_SQL_LIST}) THEN 1 ELSE 0 END) AS ph_cnt,
+             SUM(CASE WHEN LOWER(TRIM(CAST(${qc} AS VARCHAR))) IN (${AMBIGUOUS_NULL_SQL_LIST}) THEN 1 ELSE 0 END) AS amb_cnt,
+             string_agg(DISTINCT CASE WHEN LOWER(TRIM(CAST(${qc} AS VARCHAR))) IN (${AMBIGUOUS_NULL_SQL_LIST}) THEN TRIM(CAST(${qc} AS VARCHAR)) END, '|') AS amb_vals,
              SUM(CASE WHEN CAST(${qc} AS VARCHAR) <> TRIM(CAST(${qc} AS VARCHAR)) OR regexp_matches(CAST(${qc} AS VARCHAR), '  +|[\\t\\r\\n\\x00-\\x1F]') OR contains(CAST(${qc} AS VARCHAR), chr(160)) THEN 1 ELSE 0 END) AS ws_cnt,
              SUM(CASE WHEN regexp_matches(TRIM(CAST(${qc} AS VARCHAR)), '^[\\$€£¥₹+]?-?[0-9,]+(\\.[0-9]+)?%?$') THEN 1 ELSE 0 END) AS num_like_cnt,
              SUM(CASE WHEN regexp_matches(TRIM(CAST(${qc} AS VARCHAR)), '[\\$€£¥₹%,]') AND regexp_matches(TRIM(CAST(${qc} AS VARCHAR)), '^[\\$€£¥₹+]?-?[0-9,]+(\\.[0-9]+)?%?$') THEN 1 ELSE 0 END) AS currency_like_cnt,
@@ -653,6 +768,8 @@ export async function auditTableHealth(workspaceId: string, table: TableSchema):
         const nonNull = Number(tr?.non_null ?? 0);
         if (nonNull > 0) {
           const phCnt = Number(tr?.ph_cnt ?? 0);
+          const ambCnt = Number(tr?.amb_cnt ?? 0);
+          const ambVals = String(tr?.amb_vals || '').split('|').filter(Boolean).slice(0, 6);
           const wsCnt = Number(tr?.ws_cnt ?? 0);
           const numLike = Number(tr?.num_like_cnt ?? 0);
           const currLike = Number(tr?.currency_like_cnt ?? 0);
@@ -672,7 +789,7 @@ export async function auditTableHealth(workspaceId: string, table: TableSchema):
               detector: 'disguised_nulls',
               severity: pct >= 5 ? 'high' : 'medium',
               title: `${phCnt.toLocaleString()} disguised NULL/placeholder strings in "${col.name}" (${pct}%)`,
-              detail: `Contains blank or placeholder strings like '', 'N/A', 'null', 'None', '-', or 'TBD' stored as text instead of true NULL.`,
+              detail: `Contains blank or placeholder strings like '', 'N/A', 'null', '-', '#N/A' or 'TBD' stored as text instead of true NULL.`,
               affectedRows: phCnt,
               affectedPct: pct,
               autoSafe: true,
@@ -681,6 +798,26 @@ export async function auditTableHealth(workspaceId: string, table: TableSchema):
               alternativeFixes: [
                 { label: "Standardize to 'Unknown'", description: `Replace placeholders with 'Unknown'`, autoSafe: true, op: { type: 'normalize_nulls', table: table.name, column: col.name, replaceWith: 'Unknown' } }
               ]
+            });
+          }
+
+          // Context-dependent placeholders: shown for review, never auto-fixed
+          if (ambCnt > 0) {
+            findings.push({
+              id: newId('anom'),
+              tableName: table.name,
+              columnName: col.name,
+              category: 'missing',
+              detector: 'ambiguous_null_tokens',
+              severity: 'low',
+              title: `${ambCnt.toLocaleString()} value(s) in "${col.name}" may mean "missing": ${ambVals.map((v) => `"${v}"`).join(', ')}`,
+              detail: `These can be real values (NA = Namibia / North America, "None" = a genuine answer, "Unknown" = a deliberate category). Convert them only if they mean the data is missing.`,
+              affectedRows: ambCnt,
+              affectedPct: roundPct(ambCnt, totalRows),
+              autoSafe: false,
+              sampleValues: ambVals,
+              recommendedAction: `Review: convert ${ambVals.map((v) => `"${v}"`).join(', ')} in "${col.name}" to NULL only if they mean missing`,
+              recommendedOp: { type: 'normalize_nulls', table: table.name, column: col.name, includeAmbiguous: true }
             });
           }
 
@@ -857,8 +994,12 @@ export async function auditTableHealth(workspaceId: string, table: TableSchema):
                 affectedRows: extraVariants,
                 affectedPct: roundPct(extraVariants, rawD),
                 autoSafe: true,
-                recommendedAction: `Standardize "${col.name}" to clean Title Case & trimmed text`,
-                recommendedOp: { type: 'clean_text', table: table.name, column: col.name, trim: true, collapseSpaces: true, caseMode: 'title' }
+                recommendedAction: `Use the most common spelling of each "${col.name}" value (keeps acronyms like USA and brand casing like iPhone)`,
+                recommendedOp: { type: 'standardize_variants', table: table.name, column: col.name },
+                alternativeFixes: [
+                  { label: 'Title Case Everything', description: `Trim and convert every value in "${col.name}" to Title Case (changes acronyms such as USA -> Usa)`, autoSafe: false, op: { type: 'clean_text', table: table.name, column: col.name, trim: true, collapseSpaces: true, caseMode: 'title' } },
+                  { label: 'Trim Spaces Only', description: `Remove leading/trailing and repeated spaces, keep the original casing`, autoSafe: true, op: { type: 'trim', table: table.name, column: col.name } }
+                ]
               });
             }
 
@@ -1249,7 +1390,7 @@ export type WonderPrepOp =
       quarantine?: boolean;
     }
   // --- Missing & Imputation ---
-  | { type: 'normalize_nulls'; table: string; column?: string; replaceWith?: string }
+  | { type: 'normalize_nulls'; table: string; column?: string; replaceWith?: string; includeAmbiguous?: boolean }
   | { type: 'fill_null'; table: string; column: string; fillValue: string }
   | {
       type: 'impute_null';
@@ -1279,6 +1420,8 @@ export type WonderPrepOp =
       caseMode?: 'none' | 'upper' | 'lower' | 'title';
     }
   | { type: 'trim'; table: string; column: string }
+  /** Map every case / spacing variant ("USA", "usa ", "Usa") to the most frequent real spelling ("USA"). */
+  | { type: 'standardize_variants'; table: string; column: string }
   | { type: 'text_case'; table: string; column: string; mode: 'upper' | 'lower' | 'title' }
   | { type: 'replace_value'; table: string; column: string; findValue: string; replaceWith: string }
   | { type: 'map_values'; table: string; column: string; mappings: Record<string, string>; caseInsensitive?: boolean }
@@ -1479,8 +1622,12 @@ export async function buildWonderPrepSql(
         if (/VARCHAR|TEXT|STRING/i.test(c.type)) {
           const fallback = op.replaceWith !== undefined ? escapeSqlLiteral(op.replaceWith) : 'NULL';
           replacements.push(
-            `CASE WHEN LOWER(TRIM(COALESCE(CAST(${qc} AS VARCHAR), ''))) IN (${DISGUISED_NULL_SQL_LIST}) THEN ${fallback} ELSE ${qc} END AS ${qc}`
+            `CASE WHEN LOWER(TRIM(COALESCE(CAST(${qc} AS VARCHAR), ''))) IN (${op.includeAmbiguous ? DISGUISED_NULL_SQL_LIST : STRICT_NULL_SQL_LIST}) THEN ${fallback} ELSE ${qc} END AS ${qc}`
           );
+        } else if (!op.column) {
+          // Table-wide clean-up never touches numbers or dates: 999999 can be a real amount and 1970-01-01 a real
+          // birth date. Sentinel values are only replaced on a column the audit flagged (op.column set).
+          continue;
         } else if (NUMERIC_TYPE_RE.test(c.type)) {
           replacements.push(
             `CASE WHEN TRY_CAST(${qc} AS DOUBLE) IN (-999, -9999, -99999, 999999, 9999999) THEN NULL ELSE ${qc} END AS ${qc}`
@@ -1729,7 +1876,7 @@ export async function buildWonderPrepSql(
         expr = `replace(regexp_replace(${expr}, '[\\x00-\\x1F\\x7F]', ' ', 'g'), chr(160), ' ')`;
       }
       if (op.removePunctuation) {
-        expr = `regexp_replace(${expr}, '[^a-zA-Z0-9\\s]', '', 'g')`;
+        expr = `regexp_replace(${expr}, '[^\\p{L}\\p{N}\\s]', '', 'g')`;
       }
       if (op.collapseSpaces !== false) {
         expr = `regexp_replace(${expr}, '\\s+', ' ', 'g')`;
@@ -1743,10 +1890,29 @@ export async function buildWonderPrepSql(
         expr = `LOWER(${expr})`;
       } else if (op.caseMode === 'title') {
         // Word-level Title Case in DuckDB via list_transform
-        expr = `CASE WHEN ${expr} IS NULL THEN NULL ELSE array_to_string(list_transform(string_split(${expr}, ' '), w -> CASE WHEN LENGTH(w) > 0 THEN UPPER(SUBSTR(w, 1, 1)) || LOWER(SUBSTR(w, 2)) ELSE '' END), ' ') END`;
+        expr = `CASE WHEN ${expr} IS NULL THEN NULL ELSE array_to_string(list_transform(string_split(${expr}, ' '), lambda w: CASE WHEN LENGTH(w) > 0 THEN UPPER(SUBSTR(w, 1, 1)) || LOWER(SUBSTR(w, 2)) ELSE '' END), ' ') END`;
       }
       return {
         sql: `CREATE OR REPLACE TABLE ${qt} AS SELECT * REPLACE (${expr} AS ${qc}) FROM ${st}`,
+        sourceTable: op.table,
+        targetTable: op.table
+      };
+    }
+
+    case 'standardize_variants': {
+      const qt = targetRef(op.table);
+      const st = srcRef(op.table);
+      const qc = quoteIdent(op.column);
+      const key = (ref: string) => `LOWER(TRIM(regexp_replace(replace(CAST(${ref} AS VARCHAR), chr(160), ' '), '\\s+', ' ', 'g')))`;
+      const tidy = (ref: string) => `TRIM(regexp_replace(replace(CAST(${ref} AS VARCHAR), chr(160), ' '), '\\s+', ' ', 'g'))`;
+      // Canonical spelling per key = most frequent tidy variant (ties: alphabetical, so the result is deterministic).
+      // The canon CTE has one row per key, so the join can never duplicate rows.
+      return {
+        sql: `CREATE OR REPLACE TABLE ${qt} AS
+          WITH _variants AS (SELECT ${key(qc)} AS _k, ${tidy(qc)} AS _v, COUNT(*) AS _n FROM ${st} WHERE ${qc} IS NOT NULL GROUP BY ALL),
+               _canon AS (SELECT _k, first(_v ORDER BY _n DESC, _v ASC) AS _canonical FROM _variants GROUP BY _k)
+          SELECT _src.* REPLACE (CASE WHEN _src.${qc} IS NULL THEN NULL ELSE COALESCE(_canon._canonical, _src.${qc}) END AS ${qc})
+          FROM ${st} AS _src LEFT JOIN _canon ON ${key(`_src.${qc}`)} = _canon._k`,
         sourceTable: op.table,
         targetTable: op.table
       };
@@ -1814,7 +1980,7 @@ export async function buildWonderPrepSql(
       const st = srcRef(op.table);
       const qc = quoteIdent(op.column);
       return {
-        sql: `CREATE OR REPLACE TABLE ${qt} AS SELECT * REPLACE (TRY_CAST(NULLIF(regexp_replace(CAST(${qc} AS VARCHAR), '[^0-9.\\-]', '', 'g'), '') AS DOUBLE) AS ${qc}) FROM ${st}`,
+        sql: `CREATE OR REPLACE TABLE ${qt} AS SELECT * REPLACE (${buildNumericExpr(qc)} AS ${qc}) FROM ${st}`,
         sourceTable: op.table,
         targetTable: op.table
       };
@@ -1825,7 +1991,7 @@ export async function buildWonderPrepSql(
       const st = srcRef(op.table);
       const qc = quoteIdent(op.column);
       return {
-        sql: `CREATE OR REPLACE TABLE ${qt} AS SELECT * REPLACE (TRY_CAST(ROUND(TRY_CAST(NULLIF(regexp_replace(CAST(${qc} AS VARCHAR), '[^0-9.\\-]', '', 'g'), '') AS DOUBLE)) AS BIGINT) AS ${qc}) FROM ${st}`,
+        sql: `CREATE OR REPLACE TABLE ${qt} AS SELECT * REPLACE (TRY_CAST(ROUND(${buildNumericExpr(qc)}) AS BIGINT) AS ${qc}) FROM ${st}`,
         sourceTable: op.table,
         targetTable: op.table
       };
@@ -1847,8 +2013,9 @@ export async function buildWonderPrepSql(
       const qt = targetRef(op.table);
       const st = srcRef(op.table);
       const qc = quoteIdent(op.column);
-      const hint = op.type === 'smart_cast_date' ? op.formatHint || 'auto' : 'auto';
+      let hint = op.type === 'smart_cast_date' ? op.formatHint || 'auto' : 'auto';
       const custom = op.type === 'smart_cast_date' ? op.customFormat : undefined;
+      if (hint === 'auto' && !custom) hint = (await resolveDateOrder(workspaceId, op.table, op.column)).order;
       return {
         sql: `CREATE OR REPLACE TABLE ${qt} AS SELECT * REPLACE (${buildSmartDateExpr(qc, hint, custom)} AS ${qc}) FROM ${st}`,
         sourceTable: op.table,
@@ -1979,7 +2146,11 @@ export async function buildWonderPrepSql(
 
     case 'extract_date_part': {
       const qc = quoteIdent(op.column);
-      const dExpr = buildSmartDateExpr(qc);
+      // Text dates use the column's own day/month order (never a blanket day-first guess)
+      const { col: dateMeta } = await getColMeta(op.table, op.column);
+      const dExpr = dateMeta && DATE_TYPE_RE.test(dateMeta.type)
+        ? `CAST(${qc} AS DATE)`
+        : buildSmartDateExpr(qc, (await resolveDateOrder(workspaceId, op.table, op.column)).order);
       let expr = `EXTRACT(YEAR FROM ${dExpr})`;
       if (op.part === 'month') expr = `strftime(${dExpr}, '%Y-%m')`;
       else if (op.part === 'quarter') expr = `'Q' || CAST(EXTRACT(QUARTER FROM ${dExpr}) AS VARCHAR)`;
@@ -2591,9 +2762,15 @@ export async function inspectFindingRows(
       }
       break;
 
+    case 'ambiguous_null_tokens':
+      if (qc) {
+        whereSql = `${qc} IS NOT NULL AND LOWER(TRIM(CAST(${qc} AS VARCHAR))) IN (${AMBIGUOUS_NULL_SQL_LIST})`;
+        note = `Showing rows where "${columnName}" holds a value that may or may not mean missing (NA, None, Unknown).`;
+      }
+      break;
     case 'disguised_nulls':
       if (qc) {
-        whereSql = `${qc} IS NOT NULL AND LOWER(TRIM(CAST(${qc} AS VARCHAR))) IN (${DISGUISED_NULL_SQL_LIST})`;
+        whereSql = `${qc} IS NOT NULL AND LOWER(TRIM(CAST(${qc} AS VARCHAR))) IN (${STRICT_NULL_SQL_LIST})`;
         note = `Showing rows with placeholder strings ('', 'N/A', 'null', '-', 'TBD', etc.) in "${columnName}".`;
       }
       break;
@@ -2838,7 +3015,9 @@ export function describePrepOperation(
     case 'cast_date':
       return `Parsed text dates in "${op.column}" into native DATE type across ${rowsAfter.toLocaleString()} rows.`;
     case 'cast_numeric':
-      return `Stripped currency/percent symbols and converted "${op.column}" to numeric DOUBLE across ${rowsAfter.toLocaleString()} rows.`;
+      return `Converted "${op.column}" to numbers: currency symbols, thousands separators (1,234 / 1.234 / 2,50,000), accounting negatives (300) and percent signs are handled; text that is not a number becomes empty instead of a wrong value. ${rowsAfter.toLocaleString()} rows kept.`;
+    case 'standardize_variants':
+      return `Replaced case/spacing variants in "${op.column}" with each value's most common spelling (e.g. "usa ", "Usa" -> "USA"). All ${rowsAfter.toLocaleString()} rows were kept.`;
     case 'cast_boolean':
       return `Standardized Yes/No/1/0/True/False strings in "${op.column}" into native BOOLEAN across ${rowsAfter.toLocaleString()} rows.`;
     case 'standardize_column_names':

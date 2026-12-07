@@ -72,7 +72,9 @@ async function getInstance(workspaceId: string): Promise<DuckDBInstance> {
         memory_limit: process.env.DUCKDB_MEMORY_LIMIT || `${autoMemGb}GB`,
         threads: String(Math.max(2, Number(process.env.DUCKDB_THREADS || autoThreads))),
         temp_directory: tempDir,
-        preserve_insertion_order: 'false'
+        // Row order is data in a prep tool: keep-first dedupe, forward fill, top/bottom rows, promote headers and
+        // before/after previews all depend on it. 'false' let a single trim reorder millions of rows.
+        preserve_insertion_order: process.env.DUCKDB_PRESERVE_ORDER === 'false' ? 'false' : 'true'
       });
       if (workspaceId === 'ws_demo_retail') {
         const c = await inst.connect();
@@ -433,7 +435,7 @@ export async function executeStatement(workspaceId: string, sql: string): Promis
 export async function listTables(workspaceId: string): Promise<string[]> {
   const res = await runRawSql(
     workspaceId,
-    `SELECT table_name FROM information_schema.tables WHERE table_schema = 'main' AND table_type IN ('BASE TABLE', 'VIEW') AND NOT suffix(table_name, '_quarantine') ORDER BY table_name`
+    `SELECT table_name FROM information_schema.tables WHERE table_schema = 'main' AND table_type IN ('BASE TABLE', 'VIEW') AND NOT suffix(table_name, '_quarantine') AND NOT prefix(table_name, '__wt_') ORDER BY table_name`
   );
   return res.rows.map((r) => String(r.table_name));
 }
