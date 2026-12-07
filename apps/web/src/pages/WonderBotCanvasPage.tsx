@@ -9,10 +9,12 @@ import {
   RotateCcw,
   CheckCircle2
 } from 'lucide-react';
-import type { ChartConfig, ChartType, Dashboard, QueryResult } from '@wondertech/shared';
+import type { ChartConfig, ChartType, Dashboard, QueryResult, WorkspaceHealthAudit } from '@wondertech/shared';
 import { apiFetch } from '../api';
 import { swalConfirm, swalToast } from '../lib/swal';
 import { VisualRenderer } from '../visuals/VisualRenderer';
+import { LiveAuditWorkbench } from '../components/LiveAuditWorkbench';
+import { stripMarkdown } from '../lib/text';
 
 export interface SavedBotVisual {
   id: string;
@@ -21,6 +23,7 @@ export interface SavedBotVisual {
   result: QueryResult;
   chartConfig: ChartConfig;
   insight?: string;
+  wonderPrepAudit?: WorkspaceHealthAudit;
   createdAt: string;
 }
 
@@ -82,7 +85,7 @@ export const WonderBotCanvasPage: React.FC<WonderBotCanvasPageProps> = ({
       const savedQ = await apiFetch<{ id: string }>(`/api/v1/workspaces/${workspaceId}/questions`, {
         method: 'POST',
         body: JSON.stringify({
-          name: v.title,
+          name: stripMarkdown(v.title),
           description: v.insight || 'Created via WonderBot Chat',
           collectionName: 'WonderBot Chat',
           mode: 'sql',
@@ -130,7 +133,7 @@ export const WonderBotCanvasPage: React.FC<WonderBotCanvasPageProps> = ({
       });
 
       setPinnedIds((prev) => ({ ...prev, [v.id]: true }));
-      setStatusMsg(`Pinned "${v.title}" to dashboard.`);
+      setStatusMsg(`Pinned "${stripMarkdown(v.title)}" to dashboard.`);
     } catch (err) {
       setStatusMsg(`Pin failed: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -230,9 +233,11 @@ export const WonderBotCanvasPage: React.FC<WonderBotCanvasPageProps> = ({
             >
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <div className="min-w-0">
-                  <div className="text-sm md:text-base font-extrabold text-[#22242B] dark:text-white">{v.title}</div>
+                  <div className="text-sm md:text-base font-extrabold text-[#22242B] dark:text-white">{stripMarkdown(v.title)}</div>
                   {v.insight && (
-                    <p className="text-xs text-[#696E7B] dark:text-slate-400 mt-0.5 leading-relaxed">{v.insight}</p>
+                    <p className="text-xs text-[#696E7B] dark:text-slate-400 mt-0.5 leading-relaxed">
+                      {stripMarkdown(v.insight)}
+                    </p>
                   )}
                 </div>
 
@@ -270,15 +275,23 @@ export const WonderBotCanvasPage: React.FC<WonderBotCanvasPageProps> = ({
                 </div>
               </div>
 
-              <div className="rounded-xl bg-[#F9FBFC] dark:bg-slate-950/60 border border-[#E8EDF3] dark:border-slate-800 p-3 overflow-hidden">
-                <VisualRenderer
-                  config={v.chartConfig}
-                  rows={v.result.rows}
-                  columns={v.result.columns}
-                  darkMode={darkMode}
-                  height="auto"
+              {v.wonderPrepAudit || v.title.startsWith('WonderPrep Health Audit') ? (
+                <LiveAuditWorkbench
+                  workspaceId={workspaceId}
+                  initialAudit={v.wonderPrepAudit}
+                  compact
                 />
-              </div>
+              ) : (
+                <div className="rounded-xl bg-[#F9FBFC] dark:bg-slate-950/60 border border-[#E8EDF3] dark:border-slate-800 p-3 overflow-hidden">
+                  <VisualRenderer
+                    config={v.chartConfig}
+                    rows={v.result.rows}
+                    columns={v.result.columns}
+                    darkMode={darkMode}
+                    height="auto"
+                  />
+                </div>
+              )}
 
               <details className="text-xs">
                 <summary className="cursor-pointer text-[#509EE3] inline-flex items-center gap-1 font-semibold">

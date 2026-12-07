@@ -22,9 +22,11 @@ import type {
   CalculatedMeasure,
   GlossaryTerm,
   WebSearchResponse,
-  ChatSessionRecord
+  ChatSessionRecord,
+  WorkspaceHealthAudit
 } from '@wondertech/shared';
 import { apiFetch } from '../api';
+import { stripMarkdown } from '../lib/text';
 
 export interface CanvasDrivePayload {
   title: string;
@@ -32,6 +34,7 @@ export interface CanvasDrivePayload {
   result: QueryResult;
   chartConfig: ChartConfig;
   insight?: string;
+  wonderPrepAudit?: WorkspaceHealthAudit;
 }
 
 interface ChatTurn {
@@ -228,11 +231,12 @@ export const WonderBotSidecar: React.FC<WonderBotSidecarProps> = ({
 
       // Live-drive the main left canvas just like Metabot in Screenshots 1 -> 2 -> 3!
       onDriveCanvas({
-        title: resp.chartConfig.title || q,
+        title: stripMarkdown(resp.chartConfig.title || q),
         sql: resp.sql,
         result: resp.result,
         chartConfig: resp.chartConfig,
-        insight: resp.answer
+        insight: resp.answer,
+        wonderPrepAudit: resp.wonderPrepAudit
       });
     } catch (err) {
       setTurns((prev) => [
@@ -348,7 +352,7 @@ export const WonderBotSidecar: React.FC<WonderBotSidecarProps> = ({
                         }}
                         className="min-w-0 flex-1 text-left cursor-pointer"
                       >
-                        <div className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate">{s.title}</div>
+                        <div className="text-xs font-semibold text-slate-800 dark:text-slate-100 truncate" title={stripMarkdown(s.title)}>{stripMarkdown(s.title)}</div>
                         <div className="text-[10px] text-slate-400">
                           {s.messages.length} msgs · {new Date(s.updatedAt).toLocaleDateString()}
                         </div>
@@ -464,7 +468,7 @@ export const WonderBotSidecar: React.FC<WonderBotSidecarProps> = ({
                           rel="noreferrer"
                           className="block p-2 rounded-lg bg-[#F9FBFC] dark:bg-slate-950 border border-[#E8EDF3] dark:border-slate-800 hover:border-[#509EE3] transition"
                         >
-                          <div className="text-[11.5px] font-bold text-[#509EE3] line-clamp-1">{r.title}</div>
+                          <div className="text-[11.5px] font-bold text-[#509EE3] line-clamp-1" title={stripMarkdown(r.title)}>{stripMarkdown(r.title)}</div>
                           <div className="text-[10.5px] text-[#696E7B] dark:text-slate-400 line-clamp-2 mt-0.5">{r.snippet}</div>
                         </a>
                       ))}
@@ -476,7 +480,7 @@ export const WonderBotSidecar: React.FC<WonderBotSidecarProps> = ({
                       <button
                         onClick={() =>
                           onDriveCanvas({
-                            title: t.response!.chartConfig.title || 'Exploration',
+                            title: stripMarkdown(t.response!.chartConfig.title) || 'Exploration',
                             sql: t.response!.sql,
                             result: t.response!.result,
                             chartConfig: t.response!.chartConfig,
@@ -486,7 +490,7 @@ export const WonderBotSidecar: React.FC<WonderBotSidecarProps> = ({
                         className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#509EE3] hover:underline cursor-pointer w-fit"
                       >
                         <ExternalLink className="w-3.5 h-3.5" />
-                        Inspect &amp; verify in Editor ({t.response.chartConfig.title || 'Open query'})
+                        Inspect &amp; verify in Editor ({stripMarkdown(t.response.chartConfig.title) || 'Open query'})
                       </button>
 
                     </div>

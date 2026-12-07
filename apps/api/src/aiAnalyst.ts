@@ -35,7 +35,19 @@ import {
   isMoneyColumn
 } from './duckdb.js';
 import { store, newId } from './store.js';
-import { applyDataPrepTransform, undoPrepStep, redoPrepStep, getPrepHistory, normalizePeriodChangeSql } from './queryEngine.js';
+import {
+  applyDataPrepTransform,
+  runGuidedAutoClean,
+  undoPrepStep,
+  redoPrepStep,
+  getPrepHistory,
+  normalizePeriodChangeSql
+} from './queryEngine.js';
+import {
+  runWorkspaceHealthAudit,
+  generateAdvancedCleaningSuggestions,
+  type WonderPrepOp
+} from './dataPrepEngine.js';
 import { normalizeAISettings, providerConfig } from './aiProviders.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -253,6 +265,13 @@ async function callOpenAICompatible(
   }
 }
 
+/** Some providers echo the (partial) API key in error bodies; never let it reach logs or the browser. */
+function redactSecrets(text: string, apiKey?: string): string {
+  let out = text || '';
+  if (apiKey && apiKey.length >= 8) out = out.split(apiKey).join('[redacted]');
+  return out.replace(/(sk|gsk|nvapi|xai|pplx|sk-or-v1|sk-ant)[-_][A-Za-z0-9_-]{8,}/g, '[redacted]').replace(/AIza[0-9A-Za-z_-]{20,}/g, '[redacted]');
+}
+
 async function callProviderOnce(
   cfg: AISettings,
   messages: { role: 'system' | 'user' | 'assistant'; content: string }[],
@@ -327,7 +346,7 @@ async function callProviderOnce(
         if (!resp.ok) errText = await resp.text().catch(() => resp.statusText);
       }
     }
-    if (!resp.ok) throw new Error(`AI Provider (${cfg.provider}) returned ${resp.status}: ${errText.slice(0, 300)}`);
+    if (!resp.ok) throw new Error(`AI Provider (${cfg.provider}) returned ${resp.status}: ${redactSecrets(errText, cfg.apiKey).slice(0, 300)}`);
   }
 
   const data = (await resp.json()) as {
@@ -944,7 +963,7 @@ async function verifyAndExecutePlanItem(
 // ============================================================================
 
 export async function startAgentSession(workspaceId: string, clientBrief: string): Promise<AgentSession> {
-  const cleaningPlan = await generateCleaningSuggestions(workspaceId);
+  const cleaningPlan = await generateAdvancedCleaningSuggestions(workspaceId);
   const detectedRels = await autoDetectRelationships(workspaceId);
   const existingRels = store.data.relationships.filter((r) => r.workspaceId === workspaceId);
 
@@ -1007,7 +1026,10 @@ export async function approveStage1Cleaning(
     rule.approved = approvedIds.includes(rule.id);
     if (rule.approved && !rule.applied) {
       try {
-        await executeStatement(session.workspaceId, rule.sql);
+        const op: WonderPrepOp = rule.recommendedOp
+          ? (rule.recommendedOp as WonderPrepOp)
+          : { type: 'custom_sql', table: rule.tableName, sql: rule.sql };
+        await applyDataPrepTransform(session.workspaceId, op, `Stage 1: ${rule.actionDescription}`);
         rule.applied = true;
       } catch (err) {
         notes.push(`Cleaning rule failed on ${rule.tableName}${rule.columnName ? `.${rule.columnName}` : ''}: ${err instanceof Error ? err.message : String(err)}`);
@@ -2098,21 +2120,21 @@ export async function askAnythingAI(req: AskAIRequest, userEmail?: string): Prom
   const glossary = store.data.glossary.filter((g) => g.workspaceId === req.workspaceId);
   const aiCfg = store.data.aiSettings;
 
-  // 0. Chat-driven Automatic Data Quality Audit & 1-Click Auto-Cleaning
+  // 0. Chat-driven Automatic Data Quality Audit (WonderPrep Engine) & Guided Reversible Auto-Cleaning
   const qLower = req.question.trim().toLowerCase();
   const wantsAutoFix =
-    /\b(fix all|auto[\s-]?clean|clean (my |all |the )?data|remove duplicates|clean duplicates|trim whitespace|fill (all )?nulls?)\b/i.test(qLower) &&
-    qLower.length < 160;
+    /\b(fix all|auto[\s-]?clean|clean (my |all |the |safe )?data|clean safe issues|fix safe issues|remove duplicates|clean duplicates|trim whitespace|fill (all )?nulls?|normalize nulls?|standardize column names?)\b/i.test(qLower) &&
+    qLower.length < 180;
   const wantsAudit =
     !wantsAutoFix &&
-    /\b(audit|data quality|check (my |the )?data|data health|find duplicates|check (for )?(duplicates|missing|nulls?|errors|dirty|cleaning))\b/i.test(qLower) &&
-    qLower.length < 180;
+    /\b(audit|data quality|check (my |the )?data|data health|health score|detect anomal|find anomal|find inconsistencies|check inconsistencies|find outliers|check outliers|find duplicates|check (for )?(duplicates|missing|nulls?|errors|dirty|cleaning|anomalies|inconsistencies|typos))\b/i.test(qLower) &&
+    qLower.length < 200;
 
   // 0b. Chat-driven Power Query Transform, Undo/Redo, & Auto-Model Execution
   const wantsPowerQueryTransform =
-    /\b(rename (the )?(column|table)|drop (the )?(column|table)|delete (the )?(column|table)|remove (the )?(column|table)|split (the )?column|add (a )?(calculated|index|conditional) column|create (a )?(calculated|index|conditional) column|replace values?|convert .* to (number|date|text|integer)|uppercase|lowercase|undo (last )?(transform|step)|redo (last )?(transform|step)|auto[\s-]?detect relationships?|build (the )?(data )?model)\b/i.test(
+    /\b(rename (the )?(column|table)|drop (the )?(column|table)|delete (the )?(column|table)|remove (the )?(column|table)|split (the )?column|merge columns?|add (a )?(calculated|index|conditional) column|create (a )?(calculated|index|conditional) column|replace values?|convert .* to (number|date|text|integer|boolean)|uppercase|lowercase|promote headers?|cap outliers?|flag outliers?|impute nulls?|deduplicate by|unpivot|pivot table|undo (last )?(transform|step)|redo (last )?(transform|step)|auto[\s-]?detect relationships?|build (the )?(data )?model)\b/i.test(
       qLower
-    ) && qLower.length < 240;
+    ) && qLower.length < 260;
 
   if (wantsPowerQueryTransform) {
     try {
@@ -2163,98 +2185,109 @@ export async function askAnythingAI(req: AskAIRequest, userEmail?: string): Prom
   }
 
   if (wantsAudit || wantsAutoFix) {
-    const suggestions = await generateCleaningSuggestions(req.workspaceId);
     if (wantsAutoFix) {
-      const appliedRows: Record<string, unknown>[] = [];
-      for (const s of suggestions) {
-        try {
-          await executeStatement(req.workspaceId, s.sql);
-          appliedRows.push({ table: s.tableName, column: s.columnName || '—', severity: s.severity, action: s.actionDescription, status: 'Fixed' });
-        } catch (err) {
-          appliedRows.push({
-            table: s.tableName,
-            column: s.columnName || '—',
-            severity: s.severity,
-            action: s.actionDescription,
-            status: `Skipped (${err instanceof Error ? err.message.slice(0, 60) : 'error'})`
-          });
-        }
-      }
+      const safeOnly = /\bsafe\b/i.test(qLower) && !/\ball\b/i.test(qLower);
+      const run = await runGuidedAutoClean(req.workspaceId, {
+        mode: safeOnly ? 'safe_only' : 'all',
+        quarantine: true
+      });
       const cols = [
         { name: 'table', type: 'VARCHAR' },
         { name: 'column', type: 'VARCHAR' },
+        { name: 'category', type: 'VARCHAR' },
         { name: 'severity', type: 'VARCHAR' },
         { name: 'action', type: 'VARCHAR' },
         { name: 'status', type: 'VARCHAR' }
       ];
+      const rows =
+        run.results.length > 0
+          ? run.results.map((r) => ({
+              table: r.table,
+              column: r.column,
+              category: r.category,
+              severity: r.severity.toUpperCase(),
+              action: r.action,
+              status: r.detail ? `${r.status} (${r.detail})` : r.status
+            }))
+          : [{ table: 'All Tables', column: '—', category: 'all', severity: 'OK', action: 'WonderPrep Deep Audit Complete', status: '100% Clean' }];
       return {
         answer:
-          appliedRows.length === 0
-            ? `All **${schemas.length} table(s)** are already clean — zero duplicates, missing placeholders, whitespace, currency strings, or date-text issues were found.`
-            : `Executed **${appliedRows.filter((r) => r.status === 'Fixed').length} of ${appliedRows.length}** automatic data cleaning fix(es) directly in DuckDB across your workspace tables.`,
+          run.results.length === 0
+            ? `All **${schemas.length} table(s)** are already clean (Health Score: **${run.scoreAfter}/100**).`
+            : `**WonderPrep Guided Auto-Clean Complete** (${safeOnly ? 'Safe Fixes Only' : 'Full Reversible Suite'}): Fixed **${run.appliedCount} of ${run.results.length}** issue(s). Workspace Health Score improved from **${run.scoreBefore}/100 → ${run.scoreAfter}/100**.\n\nEvery stage was saved as a reversible DuckDB snapshot — say **"Undo last transform"** or open **Data Hub → WonderPrep Studio** to inspect or reverse any step.`,
         thinkingSteps: [
-          `Ran deep data quality audit across ${schemas.length} table(s).`,
-          appliedRows.length > 0 ? `Applied ${appliedRows.length} cleaning transform(s) in DuckDB.` : 'No issues required fixing.'
+          `Ran WonderPrep 6-dimension anomaly & inconsistency audit across ${schemas.length} table(s) (initial score: ${run.scoreBefore}/100).`,
+          `Executed ${run.appliedCount} reversible cleaning stage(s) with quarantine protection.`,
+          `Re-audited workspace: Health Score is now ${run.scoreAfter}/100.`
         ],
-        sql: suggestions.map((s) => s.sql).join(';\n') || `SELECT * FROM "${schemas[0].name.replace(/"/g, '""')}" LIMIT 25`,
+        sql: `-- WonderPrep Guided Auto-Clean (${run.appliedCount} stages applied; score ${run.scoreBefore} -> ${run.scoreAfter})`,
         result: {
-          sql: 'Data Quality Auto-Clean Report',
+          sql: 'WonderPrep Auto-Clean Report',
           columns: cols,
-          rows:
-            appliedRows.length > 0
-              ? appliedRows
-              : [{ table: 'All Tables', column: '—', severity: 'ok', action: 'Deep Audit Complete', status: '100% Clean' }],
-          rowCount: Math.max(1, appliedRows.length),
+          rows,
+          rowCount: rows.length,
           executionMs: Math.round(performance.now() - startedAt)
         },
         chartConfig: {
           chartType: 'table',
-          title: 'Automated Data Cleaning Report',
+          title: `WonderPrep Auto-Clean (${run.scoreBefore} → ${run.scoreAfter}/100)`,
           yFields: [],
           palette: 'powerbi',
           numberFormat: 'number'
         },
-        followUpSuggestions: ['Audit my data quality again', 'Show me a summary of the cleaned tables'],
-        providerUsed: 'WonderBot Data Quality Engine'
+        followUpSuggestions: ['Audit my data quality again', 'Undo last transform', 'Show me a summary of the cleaned tables'],
+        providerUsed: 'WonderPrep Engine'
       };
     }
 
+    const audit = await runWorkspaceHealthAudit(req.workspaceId);
+    const allFindings = audit.tables.flatMap((t) => t.findings);
     const auditRows =
-      suggestions.length > 0
-        ? suggestions.map((s) => ({
-            table: s.tableName,
-            column: s.columnName || '—',
-            severity: s.severity.toUpperCase(),
-            issue: s.issue,
-            recommended_fix: s.actionDescription
+      allFindings.length > 0
+        ? allFindings.map((f) => ({
+            table: f.tableName,
+            column: f.columnName || '—',
+            category: f.category,
+            severity: f.severity.toUpperCase(),
+            mode: f.autoSafe ? 'Safe Auto-Fix' : 'Review Guided',
+            affected_rows: f.affectedRows,
+            issue: f.title,
+            recommended_fix: f.recommendedAction
           }))
         : [
             {
               table: 'All Tables',
               column: '—',
+              category: 'all',
               severity: 'CLEAN',
-              issue: `Scanned ${schemas.length} table(s) for duplicates, NULLs, placeholders, whitespace, dirty currency, text dates, empty columns & messy headers`,
-              recommended_fix: 'No issues detected — ready for analysis!'
+              mode: 'Verified',
+              affected_rows: 0,
+              issue: `Scanned ${audit.totalTables} table(s) across 6 dimensions (duplicates, key conflicts, outliers, disguised nulls, typos, mixed dates, negatives, orphan keys)`,
+              recommended_fix: 'No anomalies or inconsistencies detected — ready for analysis!'
             }
           ];
     const auditCols = [
       { name: 'table', type: 'VARCHAR' },
       { name: 'column', type: 'VARCHAR' },
+      { name: 'category', type: 'VARCHAR' },
       { name: 'severity', type: 'VARCHAR' },
+      { name: 'mode', type: 'VARCHAR' },
+      { name: 'affected_rows', type: 'BIGINT' },
       { name: 'issue', type: 'VARCHAR' },
       { name: 'recommended_fix', type: 'VARCHAR' }
     ];
     return {
       answer:
-        suggestions.length === 0
-          ? `Deep Data Quality Audit checked **${schemas.length} table(s)** for duplicates, NULLs, blank/placeholder strings, whitespace, dirty currency, text-stored dates, empty columns, and messy headers — **0 issues found!**`
-          : `Deep Data Quality Audit found **${suggestions.length} issue(s)** across your **${schemas.length} table(s)**. Review them in the table on the left, or type **"Fix all data quality issues"** to clean them automatically!`,
+        allFindings.length === 0
+          ? `**WonderPrep Health Audit: ${audit.overallScore}/100 (Grade ${audit.grade})** — Scanned **${audit.totalTables} table(s)** (${audit.totalRows.toLocaleString()} rows) across all 6 quality dimensions. **0 anomalies or inconsistencies found!**`
+          : `**WonderPrep Health Audit: ${audit.overallScore}/100 (Grade ${audit.grade})** — Detected **${audit.totalFindings} finding(s)** across **${audit.totalTables} table(s)**: **${audit.autoSafeCount} Safe Auto-Fix** and **${audit.reviewCount} Human-Review Guided**.\n\nSay **"Auto-clean safe issues"** to apply only non-destructive safe fixes, **"Fix all data quality issues"** to run the full reversible suite with quarantine, or open **Data Hub → WonderPrep Studio** for side-by-side Dry-Run previews.`,
       thinkingSteps: [
-        `Scanned ${schemas.length} table(s) for duplicates, NULLs, placeholders, whitespace, currency strings, text dates, empty columns, and messy column names.`
+        `Scanned ${audit.totalTables} table(s) (${audit.totalRows.toLocaleString()} rows) in ${audit.durationMs}ms across Completeness, Uniqueness, Validity, Consistency, Accuracy & Integrity.`,
+        `Detected ${audit.totalFindings} issue(s): ${audit.autoSafeCount} safe auto-fixable, ${audit.reviewCount} requiring human review.`
       ],
-      sql: suggestions.map((s) => s.sql).join(';\n') || '-- All tables passed deep data quality checks',
+      sql: `-- WonderPrep Health Audit: ${audit.overallScore}/100 (Grade ${audit.grade}) | ${audit.totalFindings} findings`,
       result: {
-        sql: 'Deep Data Quality Audit',
+        sql: 'WonderPrep Deep Health Audit',
         columns: auditCols,
         rows: auditRows,
         rowCount: auditRows.length,
@@ -2262,16 +2295,17 @@ export async function askAnythingAI(req: AskAIRequest, userEmail?: string): Prom
       },
       chartConfig: {
         chartType: 'table',
-        title: `Data Quality Audit (${suggestions.length} issue${suggestions.length === 1 ? '' : 's'})`,
+        title: `WonderPrep Health Audit: ${audit.overallScore}/100 (${audit.grade}) — ${audit.totalFindings} finding(s)`,
         yFields: [],
         palette: 'powerbi',
         numberFormat: 'number'
       },
       followUpSuggestions:
-        suggestions.length > 0
-          ? ['Fix all data quality issues', 'Remove duplicates']
+        allFindings.length > 0
+          ? ['Auto-clean safe issues', 'Fix all data quality issues', 'Undo last transform']
           : ['Show me top KPIs from this dataset'],
-      providerUsed: 'WonderBot Data Quality Engine'
+      providerUsed: 'WonderPrep Engine',
+      wonderPrepAudit: audit
     };
   }
 
@@ -2654,17 +2688,17 @@ export async function getDynamicPowerQuerySuggestions(workspaceId: string): Prom
   if (schemas.length === 0) return [];
   const out: DynamicPowerQuerySuggestion[] = [];
 
-  // 1. Live Data Quality suggestions
-  const cleanSugs = await generateCleaningSuggestions(workspaceId).catch(() => []);
-  for (const s of cleanSugs.slice(0, 4)) {
+  // 1. Live WonderPrep Anomaly & Inconsistency suggestions
+  const cleanSugs = await generateAdvancedCleaningSuggestions(workspaceId).catch(() => []);
+  for (const s of cleanSugs.slice(0, 6)) {
     out.push({
       id: s.id,
       category: 'clean',
       table: s.tableName,
       column: s.columnName,
       title: s.actionDescription,
-      description: s.issue,
-      payload: { type: 'custom_sql', table: s.tableName, sql: s.sql }
+      description: `${s.issue}${s.autoSafe ? ' · Safe Auto-Fix' : ' · Review Recommended'}`,
+      payload: s.recommendedOp || { type: 'custom_sql', table: s.tableName, sql: s.sql }
     });
   }
 
@@ -2829,6 +2863,33 @@ export async function executeNaturalLanguageTransform(
 
   const schemas = await getAllTableSchemas(workspaceId);
   if (schemas.length === 0) throw new Error('No tables in this workspace yet.');
+  const targetSchema = schemas.find((s) => s.name === preferredTable) || schemas[0];
+
+  // Offline / deterministic WonderPrep natural-language commands (works even with no LLM key!)
+  if (/\b(promote headers?|use first row as headers?)\b/i.test(lower)) {
+    const res = await applyDataPrepTransform(workspaceId, { type: 'promote_headers', table: targetSchema.name }, `Promote headers on ${targetSchema.name}`);
+    return { ok: true, explanation: `Promoted the first row of "${targetSchema.name}" to column headers.`, executedSql: res.executedSql, table: targetSchema.name, providerUsed: 'WonderPrep Engine', history: res.history };
+  }
+  if (/\b(standardize column names?|snake_case|clean column names?)\b/i.test(lower)) {
+    const res = await applyDataPrepTransform(workspaceId, { type: 'standardize_column_names', table: targetSchema.name }, `Standardize column names on ${targetSchema.name}`);
+    return { ok: true, explanation: `Standardized all column names in "${targetSchema.name}" to clean snake_case.`, executedSql: res.executedSql, table: targetSchema.name, providerUsed: 'WonderPrep Engine', history: res.history };
+  }
+  if (/\b(normalize nulls?|clean placeholders?)\b/i.test(lower)) {
+    const res = await applyDataPrepTransform(workspaceId, { type: 'normalize_nulls', table: targetSchema.name }, `Normalize disguised NULLs on ${targetSchema.name}`);
+    return { ok: true, explanation: `Converted disguised NULL strings and numeric/date sentinels in "${targetSchema.name}" to true SQL NULL.`, executedSql: res.executedSql, table: targetSchema.name, providerUsed: 'WonderPrep Engine', history: res.history };
+  }
+  if (/\b(cap outliers?|winsorize|flag outliers?)\b/i.test(lower)) {
+    const colMatch = targetSchema.columns.find((c) => lower.includes(c.name.toLowerCase())) || targetSchema.columns.find((c) => c.isMeasure);
+    if (colMatch) {
+      const isFlag = /\bflag\b/i.test(lower);
+      const op: WonderPrepOp = isFlag
+        ? { type: 'flag_outliers', table: targetSchema.name, column: colMatch.name, method: 'iqr' }
+        : { type: 'cap_outliers', table: targetSchema.name, column: colMatch.name, method: 'iqr' };
+      const res = await applyDataPrepTransform(workspaceId, op, `${isFlag ? 'Flag' : 'Cap'} outliers on ${targetSchema.name}.${colMatch.name}`);
+      return { ok: true, explanation: `${isFlag ? 'Flagged' : 'Capped (Winsorized)'} IQR outliers in "${targetSchema.name}.${colMatch.name}".`, executedSql: res.executedSql, table: targetSchema.name, providerUsed: 'WonderPrep Engine', history: res.history };
+    }
+  }
+
   const rels = store.data.relationships.filter((r) => r.workspaceId === workspaceId && isUsableRelationship(r));
   const measures = liveMeasuresFor(workspaceId, schemas);
   const glossary = store.data.glossary.filter((g) => g.workspaceId === workspaceId);

@@ -31,5 +31,21 @@ npm run dev
 
 ```bash
 docker build -t wondertech-bi .
-docker run -d -p 4000:4000 -v wondertech_data:/app/data --name wondertech-bi wondertech-bi
+docker run -d -p 4000:4000 -v wondertech_data:/app/data \
+  -e JWT_SECRET="$(node -e "console.log(require('crypto').randomBytes(48).toString('hex'))")" \
+  --name wondertech-bi wondertech-bi
+```
+
+The image runs as `NODE_ENV=production` under a non-root user with a `/api/v1/health` healthcheck. In production the
+server refuses to start without a strong `JWT_SECRET`, self-registration is off, CORS is same-origin, and zero-copy
+file attach is disabled until `ATTACH_ALLOWED_DIRS` is set. After first login, change or remove the default
+`admin@wondertech.bi` account. See `.env.example` for every setting.
+
+## Verification
+
+```bash
+npm run build
+node scripts/verify-wonderprep.mjs   # WonderPrep engine end-to-end (real DuckDB)
+node scripts/verify-security.mjs     # security & regression suite (engine + live HTTP on an isolated data dir)
+node scripts/qa-verify.mjs           # KPI accuracy QA against a running API with the sample workspaces
 ```

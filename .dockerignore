@@ -1,0 +1,19 @@
+# Never bake local data (metadata.json holds password hashes, AI keys and DB credentials) or secrets into the image
+data/
+.env
+.env.*
+!.env.example
+
+# Rebuilt inside the image for Linux
+node_modules/
+**/node_modules/
+**/dist/
+**/*.tsbuildinfo
+
+# Local tooling
+.git/
+.claude/
+*.log
+*.code-workspace
+Thumbs.db
+.DS_Store

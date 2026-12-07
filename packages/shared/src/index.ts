@@ -594,16 +594,135 @@ export interface ShareLink {
 // 5-Stage Agentic Senior Analyst (Human-in-the-Loop) & Ask Anything AI
 // ============================================================================
 
+export type AnomalyCategory =
+  | 'duplicates'
+  | 'missing'
+  | 'outliers'
+  | 'type_format'
+  | 'text_consistency'
+  | 'temporal'
+  | 'integrity'
+  | 'schema';
+
+export interface QualityDimensionScores {
+  completeness: number;
+  uniqueness: number;
+  validity: number;
+  consistency: number;
+  accuracy: number;
+  integrity: number;
+}
+
+export interface PrepFixOption {
+  label: string;
+  description: string;
+  autoSafe: boolean;
+  op: Record<string, unknown>;
+}
+
+export interface AnomalyFinding {
+  id: string;
+  tableName: string;
+  columnName?: string;
+  category: AnomalyCategory;
+  detector: string;
+  severity: 'high' | 'medium' | 'low';
+  title: string;
+  detail: string;
+  affectedRows: number;
+  affectedPct: number;
+  autoSafe: boolean;
+  sampleValues?: string[];
+  recommendedAction: string;
+  recommendedOp?: Record<string, unknown>;
+  sql?: string;
+  alternativeFixes?: PrepFixOption[];
+}
+
+export interface TableHealthReport {
+  tableName: string;
+  rowCount: number;
+  columnCount: number;
+  isView?: boolean;
+  healthScore: number;
+  grade: 'A' | 'B' | 'C' | 'D' | 'F';
+  dimensions: QualityDimensionScores;
+  findings: AnomalyFinding[];
+  summary: {
+    totalFindings: number;
+    high: number;
+    medium: number;
+    low: number;
+    autoSafeCount: number;
+    reviewCount: number;
+  };
+  auditedAt: string;
+}
+
+export interface WorkspaceHealthAudit {
+  workspaceId: string;
+  overallScore: number;
+  grade: 'A' | 'B' | 'C' | 'D' | 'F';
+  totalTables: number;
+  totalRows: number;
+  totalFindings: number;
+  autoSafeCount: number;
+  reviewCount: number;
+  tables: TableHealthReport[];
+  auditedAt: string;
+  durationMs: number;
+}
+
+export interface FindingInspectResult {
+  ok: boolean;
+  tableName: string;
+  columnName?: string;
+  detector: string;
+  totalAffected: number;
+  rows: Record<string, unknown>[];
+  columns: { name: string; type: string }[];
+  highlightColumn?: string;
+  inspectSql: string;
+  note?: string;
+}
+
+export interface DryRunPreviewResult {
+  ok: boolean;
+  tableName: string;
+  label: string;
+  whatItWillDo?: string;
+  sql: string;
+  rowsBefore: number;
+  rowsAfter: number;
+  rowDelta: number;
+  columnsBefore: number;
+  columnsAfter: number;
+  affectedRowsEstimate?: number;
+  newNullsIntroduced?: { column: string; count: number }[];
+  warnings: string[];
+  sampleBefore: Record<string, unknown>[];
+  sampleAfter: Record<string, unknown>[];
+  removedSample?: Record<string, unknown>[];
+  columns: { name: string; type: string }[];
+  executionMs: number;
+}
+
 export interface CleaningSuggestion {
   id: string;
   tableName: string;
   columnName?: string;
+  category?: AnomalyCategory;
+  detector?: string;
   issue: string;
   severity: 'high' | 'medium' | 'low';
   actionDescription: string;
   sql: string;
   approved: boolean;
   applied?: boolean;
+  autoSafe?: boolean;
+  affectedRows?: number;
+  affectedPct?: number;
+  recommendedOp?: Record<string, unknown>;
 }
 
 export interface AgentPlanItem {
@@ -670,6 +789,7 @@ export interface AskAIResponse {
   chartConfig: ChartConfig;
   followUpSuggestions: string[];
   providerUsed: string;
+  wonderPrepAudit?: WorkspaceHealthAudit;
 }
 
 export interface SqlDebugResponse {
@@ -800,6 +920,7 @@ export interface AgentApiKey {
   workspaceId: string;
   scopes: ('read_schema' | 'run_sql' | 'manage_content')[];
   createdAt: string;
+  lastUsedAt?: string;
 }
 
 // ============================================================================

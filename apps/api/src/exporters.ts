@@ -1954,11 +1954,13 @@ export async function exportWorkspaceProjectBundle(workspaceId: string): Promise
   if (!ws) throw new Error('Workspace not found');
   const schemas = await getAllTableSchemas(workspaceId);
   const tableData: Record<string, Record<string, unknown>[]> = {};
+  const truncatedTables: { table: string; exportedRows: number; totalRows: number }[] = [];
 
   for (const t of schemas) {
-    // Export up to 25,000 rows per table in portable JSON archive
+    // Export up to 25,000 rows per table in portable JSON archive (larger tables are flagged as truncated)
     const res = await runRawSql(workspaceId, `SELECT * FROM ${quoteIdent(t.name)} LIMIT 25000`, { maxRows: 25000 });
     tableData[t.name] = res.rows;
+    if (t.rowCount > res.rows.length) truncatedTables.push({ table: t.name, exportedRows: res.rows.length, totalRows: t.rowCount });
   }
 
   const bundle = {
@@ -1970,6 +1972,7 @@ export async function exportWorkspaceProjectBundle(workspaceId: string): Promise
     nodePositions: store.data.nodePositions[workspaceId] || [],
     questions: store.data.questions.filter((q) => q.workspaceId === workspaceId),
     dashboards: store.data.dashboards.filter((d) => d.workspaceId === workspaceId),
+    truncatedTables,
     tableData
   };
 
@@ -1977,9 +1980,9 @@ export async function exportWorkspaceProjectBundle(workspaceId: string): Promise
   return { filename, bundle };
 }
 
-export async function importWorkspaceProjectBundle(rawBundle: Record<string, unknown>): Promise<{ workspaceId: string }> {
-  const wsRaw = rawBundle.workspace as Record<string, unknown> | undefined;
-  if (!wsRaw) throw new Error('Invalid .wtbi.json project archive');
+export async function importWorkspaceProjectBundle(rawBundle: Record<string, unknown>, ownerId?: string): Promise<{ workspaceId: string }> {
+  const wsRaw = (rawBundle?.workspace ?? undefined) as Record<string, unknown> | undefined;
+  if (!wsRaw || typeof wsRaw !== 'object') throw Object.assign(new Error('Invalid .wtbi.json project archive'), { statusCode: 400 });
 
   const newWsId = newId('ws');
   const now = new Date().toISOString();
@@ -1990,6 +1993,7 @@ export async function importWorkspaceProjectBundle(rawBundle: Record<string, unk
     description: String(wsRaw.description || ''),
     industry: wsRaw.industry ? String(wsRaw.industry) : undefined,
     brandColor: wsRaw.brandColor ? String(wsRaw.brandColor) : '#2563EB',
+    ownerId,
     createdAt: now,
     updatedAt: now
   });
@@ -2003,11 +2007,14 @@ export async function importWorkspaceProjectBundle(rawBundle: Record<string, unk
     const tmp = path.join(uploadsDir, `${newId('imp')}.json`);
     fs.writeFileSync(tmp, JSON.stringify(rows), 'utf-8');
     const ep = tmp.replace(/\\/g, '/').replace(/'/g, "''");
-    await executeStatement(newWsId, `CREATE OR REPLACE TABLE ${quoteIdent(tableName)} AS SELECT * FROM read_json_auto('${ep}')`);
     try {
-      fs.unlinkSync(tmp);
-    } catch {
-      // ignore
+      await executeStatement(newWsId, `CREATE OR REPLACE TABLE ${quoteIdent(tableName)} AS SELECT * FROM read_json_auto('${ep}')`);
+    } finally {
+      try {
+        fs.unlinkSync(tmp);
+      } catch {
+        // ignore
+      }
     }
   }
 

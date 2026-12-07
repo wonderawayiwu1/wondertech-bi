@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import {
   LayoutDashboard,
   Database,
@@ -36,18 +36,34 @@ import { apiFetch, getToken, setToken } from './api';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { WonderBotSidecar, type CanvasDrivePayload } from './components/WonderBotSidecar';
 import { LoginPage } from './pages/LoginPage';
-import { DashboardPage } from './pages/DashboardPage';
-import { DataSourcesPage } from './pages/DataSourcesPage';
-import { ModelViewPage } from './pages/ModelViewPage';
-import { ExploreStudioPage } from './pages/ExploreStudioPage';
-import { AgentAutopilotPage } from './pages/AgentAutopilotPage';
-import { WonderBotCanvasPage, type SavedBotVisual } from './pages/WonderBotCanvasPage';
-import { SqlDaxWorkbenchPage } from './pages/SqlDaxWorkbenchPage';
-import { EnterpriseAutomationPage } from './pages/EnterpriseAutomationPage';
-import { GovernanceAndEmbedPage } from './pages/GovernanceAndEmbedPage';
-import { SettingsPage } from './pages/SettingsPage';
-import { PublicSharePage } from './pages/PublicSharePage';
-import { ProjectsHubPage } from './pages/ProjectsHubPage';
+import type { SavedBotVisual } from './pages/WonderBotCanvasPage';
+
+// Pages load on demand: the first paint only downloads the shell, not ECharts/CodeMirror/XLSX for every page.
+const DashboardPage = lazy(() => import('./pages/DashboardPage').then((m) => ({ default: m.DashboardPage })));
+const DataSourcesPage = lazy(() => import('./pages/DataSourcesPage').then((m) => ({ default: m.DataSourcesPage })));
+const ModelViewPage = lazy(() => import('./pages/ModelViewPage').then((m) => ({ default: m.ModelViewPage })));
+const ExploreStudioPage = lazy(() => import('./pages/ExploreStudioPage').then((m) => ({ default: m.ExploreStudioPage })));
+const AgentAutopilotPage = lazy(() => import('./pages/AgentAutopilotPage').then((m) => ({ default: m.AgentAutopilotPage })));
+const WonderBotCanvasPage = lazy(() => import('./pages/WonderBotCanvasPage').then((m) => ({ default: m.WonderBotCanvasPage })));
+const SqlDaxWorkbenchPage = lazy(() => import('./pages/SqlDaxWorkbenchPage').then((m) => ({ default: m.SqlDaxWorkbenchPage })));
+const EnterpriseAutomationPage = lazy(() =>
+  import('./pages/EnterpriseAutomationPage').then((m) => ({ default: m.EnterpriseAutomationPage }))
+);
+const GovernanceAndEmbedPage = lazy(() =>
+  import('./pages/GovernanceAndEmbedPage').then((m) => ({ default: m.GovernanceAndEmbedPage }))
+);
+const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
+const PublicSharePage = lazy(() => import('./pages/PublicSharePage').then((m) => ({ default: m.PublicSharePage })));
+const ProjectsHubPage = lazy(() => import('./pages/ProjectsHubPage').then((m) => ({ default: m.ProjectsHubPage })));
+
+function PageLoading() {
+  return (
+    <div role="status" aria-live="polite" className="flex items-center justify-center gap-2 p-12 text-sm text-slate-500 dark:text-slate-400">
+      <span className="inline-block w-4 h-4 rounded-full border-2 border-current border-t-transparent animate-spin" aria-hidden="true" />
+      Loading…
+    </div>
+  );
+}
 
 type NavTab =
   | 'projects'
@@ -76,7 +92,11 @@ const DEFAULT_BRANDING: BrandingSettings = {
 export function App() {
   const shareMatch = window.location.pathname.match(/^\/share\/([a-zA-Z0-9_-]+)/);
   if (shareMatch) {
-    return <PublicSharePage token={shareMatch[1]} />;
+    return (
+      <Suspense fallback={<PageLoading />}>
+        <PublicSharePage token={shareMatch[1]} />
+      </Suspense>
+    );
   }
 
   const [branding, setBranding] = useState<BrandingSettings>(DEFAULT_BRANDING);
@@ -620,6 +640,7 @@ export function App() {
         {/* Center Main Workspace Canvas */}
         <main className="flex-1 min-w-0 overflow-y-auto overflow-x-hidden p-3 sm:p-5 lg:p-6 pb-20 sm:pb-6">
           <ErrorBoundary resetKey={`${activeWorkspaceId}_${nav}`}>
+            <Suspense fallback={<PageLoading />}>
             {nav === 'projects' ? (
               <ProjectsHubPage
                 workspaces={workspaces}
@@ -721,6 +742,7 @@ export function App() {
                 Click <strong>+ New → New Client Workspace</strong> to begin.
               </div>
             )}
+            </Suspense>
           </ErrorBoundary>
         </main>
 
@@ -749,6 +771,7 @@ export function App() {
                 result: payload.result,
                 chartConfig: payload.chartConfig,
                 insight: payload.insight,
+                wonderPrepAudit: payload.wonderPrepAudit,
                 createdAt: new Date().toISOString()
               };
               persistBotVisuals(activeWorkspaceId, [entry, ...botVisuals]);

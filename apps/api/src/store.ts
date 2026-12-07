@@ -62,6 +62,24 @@ export interface MetadataState {
   shareLinks: StoredShareLink[];
   agentSessions: AgentSession[];
   prepSteps: PrepStep[];
+  prepHistory?: Record<
+    string,
+    {
+      cursor: number;
+      entries: {
+        id: string;
+        table: string;
+        label: string;
+        snapName: string;
+        sql?: string;
+        rowCount?: number;
+        timestamp: string;
+        renamedFrom?: string;
+        created?: boolean;
+        dropped?: boolean;
+      }[];
+    }
+  >;
   alertRules: AlertRule[];
   alertEvents: AlertEvent[];
   rlsRules: RlsRule[];

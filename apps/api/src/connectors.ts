@@ -1,7 +1,19 @@
 import pg from 'pg';
 import mysql from 'mysql2/promise';
 import type { ExternalConnection, TableSchema } from '@wondertech/shared';
-import { withConnection, invalidateSchema, quoteIdent, sanitizeTableName, profileTable } from './duckdb.js';
+import { withConnection, invalidateSchema, quoteIdent, sanitizeTableName, profileTable, assertAttachPathAllowed } from './duckdb.js';
+
+/**
+ * TLS certificate verification for external databases. Verified by default in production; set
+ * DB_SSL_REJECT_UNAUTHORIZED=false only for servers with self-signed certificates on a trusted network.
+ */
+function sslOption(enabled?: boolean): { rejectUnauthorized: boolean } | undefined {
+  if (!enabled) return undefined;
+  const env = process.env.DB_SSL_REJECT_UNAUTHORIZED;
+  const reject = env !== undefined ? env === 'true' : process.env.NODE_ENV === 'production';
+  return { rejectUnauthorized: reject };
+}
+const PG_TIMEOUTS = { connectionTimeoutMillis: 8000, statement_timeout: 120_000, query_timeout: 130_000 };
 
 export async function testExternalConnection(conn: ExternalConnection): Promise<{ ok: boolean; tables: string[]; message: string }> {
   if (conn.type === 'postgres') {
@@ -11,8 +23,8 @@ export async function testExternalConnection(conn: ExternalConnection): Promise<
       database: conn.database,
       user: conn.username,
       password: conn.password,
-      ssl: conn.ssl ? { rejectUnauthorized: false } : undefined,
-      connectionTimeoutMillis: 8000
+      ssl: sslOption(conn.ssl),
+      ...PG_TIMEOUTS
     });
     await client.connect();
     try {
@@ -36,6 +48,7 @@ export async function testExternalConnection(conn: ExternalConnection): Promise<
       database: conn.database,
       user: conn.username,
       password: conn.password,
+      ssl: sslOption(conn.ssl),
       connectTimeout: 8000
     });
     try {
@@ -53,6 +66,7 @@ export async function testExternalConnection(conn: ExternalConnection): Promise<
 
   if (conn.type === 'sqlite') {
     // DuckDB has native SQLite reading support (fresh connection; never share one across requests)
+    assertAttachPathAllowed(conn.database || "", { anyExtension: true });
     const escapedPath = conn.database.replace(/\\/g, '/').replace(/'/g, "''");
     const alias = `ext_${sanitizeTableName(conn.name || 'sqlite')}`;
     const tables = await withConnection(conn.workspaceId, async (duck) => {
@@ -86,6 +100,7 @@ export async function importExternalTablesToDuckDB(
   const imported: TableSchema[] = [];
 
   if (conn.type === 'sqlite') {
+    assertAttachPathAllowed(conn.database || "", { anyExtension: true });
     const escapedPath = conn.database.replace(/\\/g, '/').replace(/'/g, "''");
     const alias = `ext_${sanitizeTableName(conn.name || 'sqlite')}`;
     const created: string[] = [];
@@ -119,7 +134,8 @@ export async function importExternalTablesToDuckDB(
       database: conn.database,
       user: conn.username,
       password: conn.password,
-      ssl: conn.ssl ? { rejectUnauthorized: false } : undefined
+      ssl: sslOption(conn.ssl),
+      ...PG_TIMEOUTS
     });
     await client.connect();
     try {
@@ -137,7 +153,9 @@ export async function importExternalTablesToDuckDB(
       port: conn.port || 3306,
       database: conn.database,
       user: conn.username,
-      password: conn.password
+      password: conn.password,
+      ssl: sslOption(conn.ssl),
+      connectTimeout: 8000
     });
     try {
       for (const t of tableNames) {

@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import * as XLSXNamespace from 'xlsx';
 const XLSX = (XLSXNamespace as unknown as { default?: typeof XLSXNamespace }).default || XLSXNamespace;
-import { DuckDBInstance, type DuckDBConnection } from '@duckdb/node-api';
+import { DuckDBInstance, StatementType, type DuckDBConnection } from '@duckdb/node-api';
 import type {
   ColumnProfile,
   TableSchema,
@@ -126,33 +126,248 @@ function normalizeValue(val: unknown): unknown {
   return val;
 }
 
-const READ_ONLY_START = ['SELECT', 'WITH', 'DESCRIBE', 'SUMMARIZE', 'SHOW', 'EXPLAIN', 'VALUES', 'FROM', 'PIVOT', 'UNPIVOT'];
-const FORBIDDEN = /\b(DROP|DELETE|TRUNCATE|ALTER|UPDATE|INSERT|CREATE|ATTACH|DETACH|COPY|EXPORT|IMPORT|PRAGMA|CALL|INSTALL|LOAD|SET)\b/i;
+const READ_ONLY_START = ['SELECT', 'WITH', 'DESCRIBE', 'SUMMARIZE', 'SHOW', 'EXPLAIN', 'VALUES', 'FROM', 'PIVOT', 'UNPIVOT', '('];
+const FORBIDDEN = /\b(DROP|DELETE|TRUNCATE|ALTER|UPDATE|INSERT|CREATE|ATTACH|DETACH|COPY|EXPORT|IMPORT|PRAGMA|CALL|INSTALL|LOAD|SET|RESET|CHECKPOINT|VACUUM|MERGE|USE|BEGIN|COMMIT|ROLLBACK|PREPARE|EXECUTE|DEALLOCATE)\b/i;
+// Table / scalar functions that read files, URLs or other databases, or reveal secrets/environment.
+const FORBIDDEN_FUNCTIONS =
+  /\b(read_\w+|parquet_\w+|sniff_csv|glob|query|query_table|sqlite_\w+|postgres_\w+|mysql_\w+|delta_scan|iceberg_\w+|duckdb_secrets|which_secret|getenv|load_extension|httpfs\w*|json_execute_serialized_sql|from_substrait\w*)\s*\(/i;
 
-function stripSqlComments(sql: string): string {
-  return sql.replace(/--[^\n]*/g, ' ').replace(/\/\*[\s\S]*?\*\//g, ' ');
+/**
+ * Single-pass SQL lexer: blanks out string literals, dollar-quoted strings, quoted identifiers and comments
+ * (in that precedence), so keyword scans never see their contents and comments cannot hide statements.
+ * Returns `null` when a literal or comment is unterminated.
+ */
+export function maskSqlLiterals(sql: string): { masked: string; hasStringTableRef: boolean } | null {
+  let out = '';
+  let i = 0;
+  const n = sql.length;
+  while (i < n) {
+    const ch = sql[i];
+    const next = sql[i + 1];
+    if (ch === '-' && next === '-') {
+      const nl = sql.indexOf('\n', i);
+      i = nl === -1 ? n : nl;
+      out += ' ';
+    } else if (ch === '/' && next === '*') {
+      const close = sql.indexOf('*/', i + 2);
+      if (close === -1) return null;
+      i = close + 2;
+      out += ' ';
+    } else if (ch === "'" || ch === '"') {
+      let j = i + 1;
+      for (;;) {
+        if (j >= n) return null;
+        if (sql[j] === ch) {
+          if (sql[j + 1] === ch) {
+            j += 2;
+            continue;
+          }
+          break;
+        }
+        j++;
+      }
+      out += ch === "'" ? "''" : '"_"';
+      i = j + 1;
+    } else if (ch === '$') {
+      const m = /^\$([A-Za-z_]\w*)?\$/.exec(sql.slice(i));
+      if (m) {
+        const tag = m[0];
+        const close = sql.indexOf(tag, i + tag.length);
+        if (close === -1) return null;
+        out += "''";
+        i = close + tag.length;
+      } else {
+        out += ch;
+        i++;
+      }
+    } else {
+      out += ch;
+      i++;
+    }
+  }
+  // `FROM 'file.csv'` / `JOIN 's3://…'` replacement scans read files directly.
+  const hasStringTableRef = /\b(FROM|JOIN)\s*\(?\s*''/i.test(out);
+  return { masked: out, hasStringTableRef };
+}
+
+/** Throws unless `sql` is exactly one read-only query that cannot reach files, the network or settings. */
+export function assertReadOnlySql(sql: string): void {
+  const lexed = maskSqlLiterals(sql);
+  if (!lexed) throw new Error('SQL has an unterminated string, identifier or comment.');
+  const clean = lexed.masked.trim().replace(/;+\s*$/, '').trim();
+  const firstWord = (clean.match(/^\(|^[A-Za-z_]+/)?.[0] || '').toUpperCase();
+  if (!READ_ONLY_START.includes(firstWord) || FORBIDDEN.test(clean) || clean.includes(';')) {
+    throw new Error('Only a single read-only SELECT / WITH query is allowed here.');
+  }
+  if (FORBIDDEN_FUNCTIONS.test(clean) || lexed.hasStringTableRef) {
+    throw new Error('Reading files, URLs, external databases or secrets is not allowed in read-only queries. Query workspace tables instead.');
+  }
+}
+
+const READ_ONLY_STATEMENT_TYPES = new Set<number>([StatementType.SELECT, StatementType.EXPLAIN]);
+
+/** DuckDB's own parser must agree: exactly one statement, and it must be a SELECT/EXPLAIN (PIVOT parses as MULTI). */
+async function assertReadOnlyParsed(conn: DuckDBConnection, sql: string, rlsActive = false): Promise<void> {
+  const extracted = await conn.extractStatements(sql);
+  if (extracted.count !== 1) throw new Error('Only a single read-only SELECT / WITH query is allowed here.');
+  const prepared = await extracted.prepare(0).catch((err: unknown) => {
+    throw err instanceof Error ? err : new Error(String(err));
+  });
+  try {
+    const type = prepared.statementType;
+    const isPivot = type === StatementType.MULTI && /^\s*\(?\s*(PIVOT|UNPIVOT)\b/i.test(sql);
+    if (!READ_ONLY_STATEMENT_TYPES.has(type) && !isPivot) {
+      throw new Error('Only a single read-only SELECT / WITH query is allowed here.');
+    }
+  } finally {
+    try {
+      prepared.destroySync?.();
+    } catch {
+      // ignore
+    }
+  }
+  // Walk DuckDB's own AST (SELECT statements) for file/URL reads the lexer cannot see, e.g. `FROM t, 'x.csv'`.
+  let ast: unknown;
+  try {
+    const r = await conn.runAndReadAll(`SELECT json_serialize_sql(${escapeSqlLiteral(sql)}) AS j`);
+    ast = JSON.parse(String(r.getRowObjects()[0]?.j ?? '{}'));
+  } catch {
+    ast = undefined;
+  }
+  if (!ast || (ast as { error?: boolean }).error) {
+    if (rlsActive) throw new Error('Under row-level security only plain SELECT / WITH queries over workspace tables are allowed.');
+    return;
+  }
+  const visit = (node: unknown): void => {
+    if (!node || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      node.forEach(visit);
+      return;
+    }
+    const o = node as Record<string, unknown>;
+    if (o.class === 'FUNCTION' && typeof o.function_name === 'string' && FORBIDDEN_FUNCTIONS.test(`${o.function_name}(`)) {
+      throw new Error('Reading files, URLs, external databases or secrets is not allowed in read-only queries. Query workspace tables instead.');
+    }
+    if (o.type === 'BASE_TABLE' && typeof o.table_name === 'string' && /[./\\:]/.test(o.table_name)) {
+      throw new Error('Reading files or URLs directly is not allowed in read-only queries. Query workspace tables instead.');
+    }
+    if (
+      rlsActive &&
+      o.type === 'BASE_TABLE' &&
+      ((typeof o.catalog_name === 'string' && o.catalog_name !== '') ||
+        (typeof o.schema_name === 'string' && o.schema_name !== '' && o.schema_name.toLowerCase() !== 'main'))
+    ) {
+      throw new Error('Under row-level security, reference workspace tables by name only (no catalog or schema prefix).');
+    }
+    for (const v of Object.values(o)) visit(v);
+  };
+  visit(ast);
+}
+
+const TRANSFORM_FORBIDDEN = /\b(ATTACH|DETACH|COPY|EXPORT|IMPORT|INSTALL|LOAD|PRAGMA|SET|RESET|CALL|CHECKPOINT|VACUUM|USE|SECRET)\b/i;
+const TRANSFORM_STATEMENT_TYPES = new Set<number>([
+  StatementType.CREATE,
+  StatementType.ALTER,
+  StatementType.DROP,
+  StatementType.UPDATE,
+  StatementType.DELETE,
+  StatementType.INSERT,
+  StatementType.SELECT
+]);
+
+/**
+ * Guard for write SQL that does not come from the built-in compilers (custom SQL steps, AI-written transforms):
+ * exactly one table-level DDL/DML statement that cannot touch files, URLs, extensions, settings or other databases.
+ */
+export async function assertSafeTransformSql(workspaceId: string, sql: string): Promise<void> {
+  const lexed = maskSqlLiterals(sql);
+  if (!lexed) throw new Error('Custom SQL has an unterminated string, identifier or comment.');
+  const clean = lexed.masked.trim().replace(/;+\s*$/, '');
+  if (clean.includes(';')) throw new Error('Custom SQL must be a single statement.');
+  if (TRANSFORM_FORBIDDEN.test(clean)) {
+    throw new Error('Custom SQL cannot ATTACH/COPY/EXPORT/INSTALL/LOAD or change settings. Use table-level CREATE/ALTER/UPDATE/DELETE/INSERT statements.');
+  }
+  if (FORBIDDEN_FUNCTIONS.test(clean) || lexed.hasStringTableRef) {
+    throw new Error('Custom SQL cannot read files, URLs, external databases or secrets.');
+  }
+  await withConnection(workspaceId, async (conn) => {
+    const extracted = await conn.extractStatements(sql);
+    if (extracted.count !== 1) throw new Error('Custom SQL must be a single statement.');
+    // Parse-level type check (prepare can fail for DDL that references objects created by itself; type is enough here)
+    let type: number | undefined;
+    try {
+      const prepared = await extracted.prepare(0);
+      type = prepared.statementType;
+      prepared.destroySync?.();
+    } catch {
+      type = undefined;
+    }
+    if (type !== undefined && !TRANSFORM_STATEMENT_TYPES.has(type)) {
+      throw new Error('Custom SQL must be a table-level CREATE / ALTER / DROP / UPDATE / DELETE / INSERT statement.');
+    }
+  });
+}
+
+/** Number of SQL statements DuckDB parses out of `sql` (used to stop statement smuggling in prep expressions). */
+export async function countSqlStatements(workspaceId: string, sql: string): Promise<number> {
+  return withConnection(workspaceId, async (conn) => (await conn.extractStatements(sql)).count);
+}
+
+/** A row-level security restriction: rows of `table` are limited to `values` of `column`. */
+export interface RlsViewFilter {
+  table: string;
+  column: string;
+  values: string[];
+}
+
+/**
+ * Shadow every RLS-restricted table with a TEMP VIEW on this query's own connection. Unqualified and
+ * `main.`-qualified references both resolve to the temp view, so no query shape (CTEs, subqueries, joins,
+ * quoting) can reach the unfiltered rows; catalog-qualified references are rejected by the AST check.
+ */
+async function installRlsViews(conn: DuckDBConnection, rls: RlsViewFilter[]): Promise<void> {
+  const dbRes = await conn.runAndReadAll('SELECT current_database() AS db');
+  const catalog = String(dbRes.getRowObjects()[0]?.db ?? 'memory');
+  const tabRes = await conn.runAndReadAll(
+    `SELECT table_name FROM information_schema.tables WHERE table_catalog = ${escapeSqlLiteral(catalog)} AND table_schema = 'main'`
+  );
+  const existing = new Map(tabRes.getRowObjects().map((r) => [String(r.table_name).toLowerCase(), String(r.table_name)]));
+  const byTable = new Map<string, Map<string, Set<string>>>();
+  for (const f of rls) {
+    const real = existing.get(String(f.table || '').toLowerCase());
+    if (!real || !f.column) continue;
+    const cols = byTable.get(real) || new Map<string, Set<string>>();
+    const vals = cols.get(f.column) || new Set<string>();
+    for (const v of f.values || []) vals.add(String(v));
+    cols.set(f.column, vals);
+    byTable.set(real, cols);
+  }
+  for (const [table, cols] of byTable) {
+    const conds = [...cols.entries()].map(([col, vals]) =>
+      vals.size === 0 ? 'FALSE' : `CAST(${quoteIdent(col)} AS VARCHAR) IN (${[...vals].map(escapeSqlLiteral).join(', ')})`
+    );
+    await conn.run(
+      `CREATE OR REPLACE TEMP VIEW ${quoteIdent(table)} AS SELECT * FROM ${quoteIdent(catalog)}.main.${quoteIdent(table)} WHERE ${conds.join(' AND ')}`
+    );
+  }
 }
 
 export async function runRawSql(
   workspaceId: string,
   sql: string,
-  options?: { allowWrite?: boolean; maxRows?: number }
+  options?: { allowWrite?: boolean; maxRows?: number; rls?: RlsViewFilter[] }
 ): Promise<QueryResult> {
   const trimmed = sql.trim().replace(/;+\s*$/, '');
   if (!trimmed) throw new Error('SQL query is empty');
 
-  if (!options?.allowWrite) {
-    const clean = stripSqlComments(trimmed).trim();
-    const firstWord = (clean.split(/\s+/)[0] || '').toUpperCase();
-    // strip string literals before scanning for forbidden keywords (so WHERE status = 'deleted' is fine)
-    const noStrings = clean.replace(/'(?:[^']|'')*'/g, "''");
-    if (!READ_ONLY_START.includes(firstWord) || FORBIDDEN.test(noStrings) || /;\s*\S/.test(noStrings)) {
-      throw new Error('Only a single read-only SELECT / WITH query is allowed here.');
-    }
-  }
+  if (!options?.allowWrite) assertReadOnlySql(trimmed);
 
   const maxRows = options?.maxRows ?? 5000;
   return withConnection(workspaceId, async (conn) => {
+    const rlsActive = Boolean(options?.rls && options.rls.length > 0);
+    if (rlsActive && options?.allowWrite) throw new Error('Row-level security queries are read-only.');
+    if (!options?.allowWrite) await assertReadOnlyParsed(conn, trimmed, rlsActive);
+    if (rlsActive) await installRlsViews(conn, options!.rls!);
     const started = performance.now();
     // Stream only what we need — never materialize millions of rows in Node memory.
     const reader = await conn.streamAndReadUntil(trimmed, maxRows + 1);
@@ -198,7 +413,7 @@ export async function executeStatement(workspaceId: string, sql: string): Promis
 export async function listTables(workspaceId: string): Promise<string[]> {
   const res = await runRawSql(
     workspaceId,
-    `SELECT table_name FROM information_schema.tables WHERE table_schema = 'main' AND table_type IN ('BASE TABLE', 'VIEW') ORDER BY table_name`
+    `SELECT table_name FROM information_schema.tables WHERE table_schema = 'main' AND table_type IN ('BASE TABLE', 'VIEW') AND NOT suffix(table_name, '_quarantine') ORDER BY table_name`
   );
   return res.rows.map((r) => String(r.table_name));
 }
@@ -585,6 +800,69 @@ export async function ingestUploadedFiles(
  * In "view" mode, DuckDB queries the file(s) directly on disk with 0 extra disk space and 0 load time,
  * using parallel streaming, column pruning, predicate pushdown, and out-of-core disk spilling.
  */
+const ATTACHABLE_EXTENSIONS = new Set(['.parquet', '.pq', '.csv', '.tsv', '.txt', '.json', '.ndjson', '.jsonl']);
+
+/** Directories zero-copy attach may read from (`ATTACH_ALLOWED_DIRS`, separated by the OS path delimiter). */
+export function getAttachAllowedDirs(): string[] {
+  return (process.env.ATTACH_ALLOWED_DIRS || '')
+    .split(path.delimiter)
+    .map((d) => d.trim())
+    .filter(Boolean)
+    .map((d) => path.resolve(d));
+}
+
+function isInsideDir(child: string, dir: string): boolean {
+  const rel = path.relative(dir, child);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
+/**
+ * Zero-copy attach reads files straight off the server's disk, so it must never reach app secrets
+ * (metadata.json with password hashes and AI keys, .env) or arbitrary OS files.
+ * - Only data-file extensions (or globs of them) are accepted; URLs are rejected.
+ * - The app's own data directory is always off limits.
+ * - With ATTACH_ALLOWED_DIRS set, the path must sit inside one of those directories.
+ * - In production (NODE_ENV=production) the feature is disabled unless ATTACH_ALLOWED_DIRS is set.
+ */
+export function assertAttachPathAllowed(rawPath: string, opts: { anyExtension?: boolean } = {}): void {
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(rawPath)) {
+    throw new Error('Only local file paths can be attached here. Use Cloud Connectors for URLs.');
+  }
+  if (rawPath.includes('\0')) throw new Error('Invalid file path.');
+  const globIdx = rawPath.search(/[*?[\]]/);
+  if (globIdx !== -1 && /(^|[\\/])\.\.([\\/]|$)/.test(rawPath.slice(globIdx))) {
+    throw new Error('Glob patterns cannot contain ".." after a wildcard.');
+  }
+  const fixedPart = globIdx === -1 ? rawPath : rawPath.slice(0, globIdx);
+  const resolved = path.resolve(globIdx === -1 ? rawPath : path.dirname(fixedPart + 'x'));
+  const lastSegment = path.basename(rawPath).toLowerCase();
+  const ext = path.extname(lastSegment.replace(/[*?[\]]/g, ''));
+  if (!opts.anyExtension && !ATTACHABLE_EXTENSIONS.has(ext) && !lastSegment.includes('.parquet')) {
+    throw new Error(`Only data files can be attached (${[...ATTACHABLE_EXTENSIONS].join(', ')}).`);
+  }
+  if (/(^|[\\/])\.env(\.|$)/i.test(rawPath)) throw new Error('This file cannot be attached.');
+
+  const real = (() => {
+    try {
+      return fs.realpathSync(resolved);
+    } catch {
+      return resolved;
+    }
+  })();
+  const dataDir = path.resolve(path.dirname(getUploadsDir()));
+  if (isInsideDir(real, dataDir) || isInsideDir(resolved, dataDir)) {
+    throw new Error('Files inside the WonderTech data directory cannot be attached.');
+  }
+  const allowed = getAttachAllowedDirs();
+  if (allowed.length > 0) {
+    if (!allowed.some((d) => isInsideDir(real, d) && isInsideDir(resolved, d))) {
+      throw new Error(`This path is outside the directories the administrator allows for attach (ATTACH_ALLOWED_DIRS).`);
+    }
+  } else if (process.env.NODE_ENV === 'production') {
+    throw new Error('Zero-copy local file attach is disabled on this server. An administrator must set ATTACH_ALLOWED_DIRS to enable it.');
+  }
+}
+
 export async function attachLocalBigDataFile(
   workspaceId: string,
   rawFilePath: string,
@@ -595,6 +873,7 @@ export async function attachLocalBigDataFile(
   const cleanPath = rawFilePath.trim().replace(/^["']|["']$/g, '');
   if (!cleanPath) throw new Error('File path is required.');
 
+  assertAttachPathAllowed(cleanPath);
   const isGlob = /[*?[\]]/.test(cleanPath);
   if (!isGlob && !fs.existsSync(cleanPath)) {
     throw new Error(`File not found at path: ${cleanPath}`);

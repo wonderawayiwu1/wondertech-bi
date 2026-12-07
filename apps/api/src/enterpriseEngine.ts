@@ -14,6 +14,7 @@ import type {
 import { store, newId, getUploadsDir } from './store.js';
 import { getAllTableSchemas, ingestUploadedFiles, quoteIdent, runRawSql, sanitizeTableName } from './duckdb.js';
 import { applyDataPrepTransform } from './queryEngine.js';
+import { safeFetch } from './netGuard.js';
 
 // ============================================================================
 // #1. Replayable Power Query "Applied Steps" (1-Click Monthly Refresh Automation)
@@ -55,7 +56,7 @@ export async function replayPrepSteps(workspaceId: string): Promise<{
 
   for (const step of steps) {
     try {
-      await applyDataPrepTransform(workspaceId, step.op as Parameters<typeof applyDataPrepTransform>[1]);
+      await applyDataPrepTransform(workspaceId, step.op as Parameters<typeof applyDataPrepTransform>[1], `Replay: ${step.label}`);
       step.lastRunAt = new Date().toISOString();
       step.lastStatus = 'ok';
       step.lastError = undefined;
@@ -1443,7 +1444,7 @@ export async function syncCloudSource(source: CloudConnectorSource): Promise<{ t
     headers['Authorization'] = source.authHeader.trim();
   }
 
-  const resp = await fetch(fetchUrl, { headers, signal: AbortSignal.timeout(45000) });
+  const resp = await safeFetch(fetchUrl, { headers, signal: AbortSignal.timeout(45000) });
   if (!resp.ok) throw new Error(`Cloud fetch failed (HTTP ${resp.status})`);
 
   const safeTable = sanitizeTableName(source.tableName || source.name || 'cloud_table');

@@ -4,8 +4,15 @@ import type {
   QueryFilter,
   QueryResult
 } from '@wondertech/shared';
-import { quoteIdent, runRawSql, executeStatement, getAllTableSchemas, isUsableRelationship } from './duckdb.js';
-import { store } from './store.js';
+import { quoteIdent, runRawSql, executeStatement, getAllTableSchemas, isUsableRelationship, countSqlStatements, assertSafeTransformSql, type RlsViewFilter } from './duckdb.js';
+import {
+  buildWonderPrepSql,
+  describePrepOperation,
+  ensureMaterializedBaseTable,
+  runWorkspaceHealthAudit,
+  type WonderPrepOp
+} from './dataPrepEngine.js';
+import { newId, store } from './store.js';
 
 function escapeSqlLiteral(val: unknown): string {
   if (val === null || val === undefined) return 'NULL';
@@ -391,16 +398,18 @@ function allUnquotedMatches(sql: string, re: RegExp): RegExpMatchArray[] {
 export async function runDashboardFilteredSql(
   workspaceId: string,
   baseSql: string,
-  filters: DashboardFilter[]
+  filters: DashboardFilter[],
+  opts?: { rls?: RlsViewFilter[] }
 ): Promise<QueryResult> {
+  const rls = opts?.rls && opts.rls.length > 0 ? opts.rls : undefined;
   const activeFilters = filters.filter((f) => f.values && f.values.length > 0 && f.column);
   if (activeFilters.length === 0) {
-    return runRawSql(workspaceId, baseSql);
+    return runRawSql(workspaceId, baseSql, { rls });
   }
 
   const cleanSql = baseSql.trim().replace(/;+\s*$/, '');
   // Cheap column probe (LIMIT 0) instead of running the full query twice
-  const probeCols = await runRawSql(workspaceId, `SELECT * FROM (${cleanSql}) AS _probe LIMIT 0`, { maxRows: 1 });
+  const probeCols = await runRawSql(workspaceId, `SELECT * FROM (${cleanSql}) AS _probe LIMIT 0`, { maxRows: 1, rls });
   const outputColMap = new Map(probeCols.columns.map((c) => [c.name.toLowerCase(), c.name]));
 
   const schemas = await getAllTableSchemas(workspaceId);
@@ -446,12 +455,12 @@ export async function runDashboardFilteredSql(
       .join(' AND ');
     finalSql = `SELECT * FROM (${rewritten}) AS _sub WHERE ${where}`;
   }
-  if (finalSql === cleanSql) return runRawSql(workspaceId, baseSql);
+  if (finalSql === cleanSql) return runRawSql(workspaceId, baseSql, { rls });
 
   try {
-    return await runRawSql(workspaceId, finalSql);
+    return await runRawSql(workspaceId, finalSql, { rls });
   } catch {
-    return runRawSql(workspaceId, baseSql);
+    return runRawSql(workspaceId, baseSql, { rls });
   }
 }
 
@@ -595,7 +604,14 @@ export interface PrepHistoryEntry {
   label: string;
   snapName: string;
   sql?: string;
+  rowCount?: number;
   timestamp: string;
+  /** This step renamed `renamedFrom` to `table` (the old name stops existing at this step). */
+  renamedFrom?: string;
+  /** This step created `table` (it did not exist before), e.g. merge / group-by / duplicate outputs. */
+  created?: boolean;
+  /** This step dropped `table`; there is no snapshot for the dropped state. */
+  dropped?: boolean;
 }
 
 interface WorkspaceHistoryState {
@@ -603,32 +619,66 @@ interface WorkspaceHistoryState {
   entries: PrepHistoryEntry[];
 }
 
-const prepHistoryByWs = new Map<string, WorkspaceHistoryState>();
+const MAX_HISTORY_ENTRIES = 50;
+const SNAPSHOT_ROW_LIMIT = 2_000_000;
 
 function getWsHistory(workspaceId: string): WorkspaceHistoryState {
-  let state = prepHistoryByWs.get(workspaceId);
+  if (!store.data.prepHistory) {
+    store.data.prepHistory = {};
+  }
+  let state = store.data.prepHistory[workspaceId];
   if (!state) {
     state = { cursor: -1, entries: [] };
-    prepHistoryByWs.set(workspaceId, state);
+    store.data.prepHistory[workspaceId] = state;
   }
   return state;
 }
 
-async function createDuckSnapshot(workspaceId: string, tableName: string, snapName: string): Promise<boolean> {
+async function dropSnapshots(workspaceId: string, entries: PrepHistoryEntry[]): Promise<void> {
+  for (const e of entries) {
+    if (!e.snapName || e.dropped) continue;
+    await executeStatement(workspaceId, `DROP TABLE IF EXISTS _wt_hist.${quoteIdent(e.snapName)}`).catch(() => undefined);
+  }
+}
+
+async function existingSnapshotNames(workspaceId: string): Promise<Set<string>> {
+  try {
+    const res = await runRawSql(
+      workspaceId,
+      `SELECT table_name FROM information_schema.tables WHERE table_schema = '_wt_hist'`,
+      { maxRows: 100_000 }
+    );
+    return new Set(res.rows.map((r) => String(r.table_name)));
+  } catch {
+    return new Set();
+  }
+}
+
+async function tableExists(workspaceId: string, tableName: string): Promise<boolean> {
+  const res = await runRawSql(
+    workspaceId,
+    `SELECT COUNT(*) AS c FROM information_schema.tables WHERE table_schema = 'main' AND table_name = '${tableName.replace(/'/g, "''")}'`,
+    { maxRows: 1 }
+  );
+  return Number(res.rows[0]?.c ?? 0) > 0;
+}
+
+async function createDuckSnapshot(workspaceId: string, tableName: string, snapName: string): Promise<{ ok: boolean; rowCount?: number }> {
   try {
     // Big-data guardrail: never clone 2M-200M row tables/views for Undo snapshots (protects disk & speed!)
     const cntRes = await runRawSql(workspaceId, `SELECT COUNT(*) AS cnt FROM main.${quoteIdent(tableName)}`, { maxRows: 1 });
-    if (Number(cntRes.rows[0]?.cnt ?? 0) > 2_000_000) {
-      return false;
+    const rowCount = Number(cntRes.rows[0]?.cnt ?? 0);
+    if (rowCount > SNAPSHOT_ROW_LIMIT) {
+      return { ok: false, rowCount };
     }
     await executeStatement(workspaceId, `CREATE SCHEMA IF NOT EXISTS _wt_hist`);
     await executeStatement(
       workspaceId,
       `CREATE OR REPLACE TABLE _wt_hist.${quoteIdent(snapName)} AS SELECT * FROM main.${quoteIdent(tableName)}`
     );
-    return true;
+    return { ok: true, rowCount };
   } catch {
-    return false;
+    return { ok: false };
   }
 }
 
@@ -647,21 +697,84 @@ export function getPrepHistory(workspaceId: string): {
   };
 }
 
+type DesiredTableState = { kind: 'absent' } | { kind: 'snapshot'; entry: PrepHistoryEntry } | { kind: 'untouched' };
+
+/** What a table should look like once history position `index` is restored. */
+function desiredStateAt(entries: PrepHistoryEntry[], table: string, index: number): DesiredTableState {
+  for (let i = index; i >= 0; i--) {
+    const e = entries[i];
+    if (e.renamedFrom === table && e.table !== table) return { kind: 'absent' };
+    if (e.table !== table) continue;
+    if (e.dropped) return { kind: 'absent' };
+    return { kind: 'snapshot', entry: e };
+  }
+  // No event at or before `index`: the table's state before its first recorded change.
+  const first = entries.find((e, i) => i > index && (e.table === table || e.renamedFrom === table));
+  if (!first) return { kind: 'untouched' };
+  if (first.table === table && (first.created || (first.renamedFrom && first.renamedFrom !== table))) return { kind: 'absent' };
+  if (first.table === table && !first.dropped && /^Source \(/.test(first.label)) return { kind: 'snapshot', entry: first };
+  return { kind: 'untouched' };
+}
+
 export async function restorePrepHistoryStep(
   workspaceId: string,
   targetIndex: number
-): Promise<{ ok: boolean; restored: PrepHistoryEntry; history: ReturnType<typeof getPrepHistory> }> {
+): Promise<{ ok: boolean; restored: PrepHistoryEntry; history: ReturnType<typeof getPrepHistory>; restoredTables: string[] }> {
   const st = getWsHistory(workspaceId);
-  if (targetIndex < 0 || targetIndex >= st.entries.length) {
+  if (!Number.isInteger(targetIndex) || targetIndex < 0 || targetIndex >= st.entries.length) {
     throw new Error('Requested history step is out of range.');
   }
-  const entry = st.entries[targetIndex];
-  await executeStatement(
-    workspaceId,
-    `CREATE OR REPLACE TABLE main.${quoteIdent(entry.table)} AS SELECT * FROM _wt_hist.${quoteIdent(entry.snapName)}`
-  );
+  const current = st.cursor < 0 ? st.entries.length - 1 : st.cursor;
+  const lo = Math.min(current, targetIndex);
+  const hi = Math.max(current, targetIndex);
+
+  // Every table changed between the current position and the target must be put back to its state at the target.
+  const tables = new Set<string>();
+  for (let i = lo + (lo === hi ? 0 : 1); i <= hi; i++) {
+    const e = st.entries[i];
+    tables.add(e.table);
+    if (e.renamedFrom) tables.add(e.renamedFrom);
+  }
+  if (lo === hi) tables.add(st.entries[targetIndex].table);
+
+  const plan: { table: string; state: DesiredTableState }[] = [...tables].map((table) => ({
+    table,
+    state: desiredStateAt(st.entries, table, targetIndex)
+  }));
+
+  // Validate every snapshot exists BEFORE touching live tables (workspace DB may have been reset or replaced).
+  const snaps = await existingSnapshotNames(workspaceId);
+  const missing = plan.filter((p) => p.state.kind === 'snapshot' && !snaps.has(p.state.entry.snapName));
+  if (missing.length > 0) {
+    const missingNames = new Set(missing.map((m) => (m.state as { entry: PrepHistoryEntry }).entry.snapName));
+    const before = st.entries.length;
+    st.entries = st.entries.filter((e) => e.dropped || !e.snapName || snaps.has(e.snapName));
+    st.cursor = Math.min(st.cursor, st.entries.length - 1);
+    if (st.entries.length !== before) store.save();
+    throw new Error(
+      `Cannot restore: ${missingNames.size} undo snapshot(s) no longer exist in this workspace database (it may have been reset). ` +
+        `Those history steps were removed; your live tables were not changed.`
+    );
+  }
+
+  const restoredTables: string[] = [];
+  for (const { table, state } of plan) {
+    if (state.kind === 'untouched') continue;
+    if (state.kind === 'absent') {
+      await executeStatement(workspaceId, `DROP TABLE IF EXISTS main.${quoteIdent(table)}`).catch(() => undefined);
+      await executeStatement(workspaceId, `DROP VIEW IF EXISTS main.${quoteIdent(table)}`).catch(() => undefined);
+    } else {
+      await executeStatement(workspaceId, `DROP VIEW IF EXISTS main.${quoteIdent(table)}`).catch(() => undefined);
+      await executeStatement(
+        workspaceId,
+        `CREATE OR REPLACE TABLE main.${quoteIdent(table)} AS SELECT * FROM _wt_hist.${quoteIdent(state.entry.snapName)}`
+      );
+    }
+    restoredTables.push(table);
+  }
   st.cursor = targetIndex;
-  return { ok: true, restored: entry, history: getPrepHistory(workspaceId) };
+  store.save();
+  return { ok: true, restored: st.entries[targetIndex], history: getPrepHistory(workspaceId), restoredTables };
 }
 
 export async function undoPrepStep(workspaceId: string) {
@@ -676,264 +789,315 @@ export async function redoPrepStep(workspaceId: string) {
   return restorePrepHistoryStep(workspaceId, st.cursor + 1);
 }
 
+async function pushHistoryEntry(workspaceId: string, entry: PrepHistoryEntry): Promise<void> {
+  const st = getWsHistory(workspaceId);
+  // If user undid and then applied a new transform, trim forward redo branch (and free its snapshots)
+  if (st.cursor < st.entries.length - 1) {
+    const trimmed = st.entries.slice(st.cursor + 1);
+    st.entries = st.entries.slice(0, st.cursor + 1);
+    await dropSnapshots(workspaceId, trimmed);
+  }
+  st.entries.push(entry);
+  while (st.entries.length > MAX_HISTORY_ENTRIES) {
+    const removed = st.entries.shift();
+    if (removed) await dropSnapshots(workspaceId, [removed]);
+  }
+  st.cursor = st.entries.length - 1;
+  store.save();
+}
+
+/** Forget every history step for a table (used when a step could not be snapshotted, so Undo would be wrong). */
+async function purgeTableHistory(workspaceId: string, table: string): Promise<void> {
+  const st = getWsHistory(workspaceId);
+  const removed = st.entries.filter((e) => e.table === table || e.renamedFrom === table);
+  if (removed.length === 0) return;
+  st.entries = st.entries.filter((e) => !(e.table === table || e.renamedFrom === table));
+  st.cursor = st.entries.length - 1;
+  await dropSnapshots(workspaceId, removed);
+  store.save();
+}
+
 export async function recordCustomHistorySnapshot(
   workspaceId: string,
   table: string,
   label: string,
-  sql?: string
-): Promise<void> {
-  const st = getWsHistory(workspaceId);
-  // If user undid and then applied a new transform, trim forward redo branch
-  if (st.cursor < st.entries.length - 1) {
-    st.entries = st.entries.slice(0, st.cursor + 1);
-  }
+  sql?: string,
+  extra?: Pick<PrepHistoryEntry, 'renamedFrom' | 'created'>
+): Promise<boolean> {
   const snapName = `s_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-  const ok = await createDuckSnapshot(workspaceId, table, snapName);
-  if (!ok) return;
-  st.entries.push({
+  const snap = await createDuckSnapshot(workspaceId, table, snapName);
+  if (!snap.ok) return false;
+  await pushHistoryEntry(workspaceId, {
     id: snapName,
     table,
     label,
     snapName,
     sql,
-    timestamp: new Date().toISOString()
+    rowCount: snap.rowCount,
+    timestamp: new Date().toISOString(),
+    ...(extra?.renamedFrom ? { renamedFrom: extra.renamedFrom } : {}),
+    ...(extra?.created ? { created: true } : {})
   });
-  if (st.entries.length > 35) {
-    st.entries.shift();
-  }
-  st.cursor = st.entries.length - 1;
+  return true;
 }
 
 export async function applyDataPrepTransform(
   workspaceId: string,
-  op:
-    | { type: 'rename_column'; table: string; column: string; newName: string }
-    | { type: 'drop_column'; table: string; column: string }
-    | { type: 'duplicate_column'; table: string; column: string; newName: string }
-    | { type: 'cast_numeric'; table: string; column: string }
-    | { type: 'cast_int'; table: string; column: string }
-    | { type: 'cast_text'; table: string; column: string }
-    | { type: 'cast_date'; table: string; column: string }
-    | { type: 'trim'; table: string; column: string }
-    | { type: 'text_case'; table: string; column: string; mode: 'upper' | 'lower' | 'title' }
-    | { type: 'replace_value'; table: string; column: string; findValue: string; replaceWith: string }
-    | { type: 'split_column'; table: string; column: string; delimiter: string }
-    | { type: 'remove_empty_rows'; table: string; column: string }
-    | {
-        type: 'filter_rows';
-        table: string;
-        column: string;
-        operator: 'equals' | 'not_equals' | 'contains' | 'not_contains' | 'gt' | 'lt' | 'in' | 'not_in';
-        value: string | string[];
-      }
-    | { type: 'sort_table'; table: string; column: string; direction: 'ASC' | 'DESC' }
-    | { type: 'index_column'; table: string; newColumn?: string }
-    | { type: 'round_column'; table: string; column: string; decimals?: number }
-    | { type: 'extract_date_part'; table: string; column: string; part: 'year' | 'month' | 'quarter' | 'day' }
-    | {
-        type: 'conditional_column';
-        table: string;
-        newColumn: string;
-        sourceColumn: string;
-        operator: 'equals' | 'contains' | 'gt' | 'lt';
-        compareValue: string;
-        thenValue: string;
-        elseValue: string;
-      }
-    | {
-        type: 'group_by';
-        table: string;
-        groupColumns: string[];
-        aggColumn: string;
-        aggFunc: 'SUM' | 'AVG' | 'COUNT' | 'MIN' | 'MAX' | 'COUNT_DISTINCT';
-        outputColumn: string;
-        outputTable: string;
-      }
-    | { type: 'rename_table'; table: string; newName: string }
-    | { type: 'duplicate_table'; table: string; newName: string }
-    | { type: 'drop_table'; table: string }
-    | { type: 'dedupe'; table: string }
-    | { type: 'fill_null'; table: string; column: string; fillValue: string }
-    | { type: 'calculated_column'; table: string; newColumn: string; expression: string }
-    | { type: 'merge_tables'; leftTable: string; rightTable: string; leftKey: string; rightKey: string; joinType: 'LEFT' | 'INNER' | 'FULL'; outputTable: string }
-    | { type: 'append_tables'; tables: string[]; outputTable: string }
-    | { type: 'custom_sql'; sql: string; table?: string },
+  op: WonderPrepOp,
   stepLabel?: string
-): Promise<{ ok: boolean; executedSql: string; history: ReturnType<typeof getPrepHistory> }> {
-  // Capture pre-transform "Source (Original)" snapshot if this table has no snapshot yet (enables 1-click Undo!)
+): Promise<{
+  ok: boolean;
+  executedSql: string;
+  rowsBefore?: number;
+  rowsAfter?: number;
+  rowDelta?: number;
+  actionSummary?: string;
+  quarantineTable?: string;
+  quarantinedRows?: number;
+  materializedView?: boolean;
+  warnings?: string[];
+  history: ReturnType<typeof getPrepHistory>;
+}> {
   const sourceTable =
     'table' in op && op.table
       ? op.table
       : op.type === 'merge_tables'
         ? op.leftTable
-        : undefined;
+        : op.type === 'append_tables'
+          ? op.tables[0]
+          : undefined;
+
+  // Auto-materialize read-only VIEWs into BASE TABLEs before mutating
+  let materializedView = false;
+  if (sourceTable && op.type !== 'drop_table' && op.type !== 'duplicate_table' && op.type !== 'sample_table') {
+    materializedView = await ensureMaterializedBaseTable(workspaceId, sourceTable);
+  }
+
+  // Capture exact row count BEFORE mutating so we return a crystal-clear action receipt
+  let rowsBefore = 0;
+  if (sourceTable) {
+    try {
+      const r = await runRawSql(workspaceId, `SELECT COUNT(*) AS c FROM main.${quoteIdent(sourceTable)}`, { maxRows: 1 });
+      rowsBefore = Number(r.rows[0]?.c ?? 0);
+    } catch {
+      rowsBefore = 0;
+    }
+  }
+
+  // Compile first (no side effects) so we know the target before snapshotting anything.
+  const built = await buildWonderPrepSql(workspaceId, op);
+  if (op.type === 'custom_sql') await assertSafeTransformSql(workspaceId, built.sql);
+  if (op.type !== 'custom_sql' && (await countSqlStatements(workspaceId, built.sql)) !== 1) {
+    throw new Error('This transform compiles to more than one SQL statement (check expressions for ";"). Nothing was run.');
+  }
+  const warnings: string[] = [];
+
+  // Capture pre-transform "Source (Original)" snapshot if this table has no snapshot yet (enables 1-click Undo!)
   const st = getWsHistory(workspaceId);
-  if (sourceTable && !st.entries.some((e) => e.table === sourceTable)) {
+  const hasHistory = (t: string) => st.entries.some((e) => e.table === t || e.renamedFrom === t);
+  if (sourceTable && !hasHistory(sourceTable)) {
     await recordCustomHistorySnapshot(workspaceId, sourceTable, `Source (${sourceTable})`);
   }
-
-  let sql = '';
-  let postSnapshotTable = sourceTable;
-
-  switch (op.type) {
-    case 'rename_column':
-      sql = `ALTER TABLE ${quoteIdent(op.table)} RENAME COLUMN ${quoteIdent(op.column)} TO ${quoteIdent(op.newName)}`;
-      break;
-    case 'drop_column':
-      sql = `ALTER TABLE ${quoteIdent(op.table)} DROP COLUMN ${quoteIdent(op.column)}`;
-      break;
-    case 'duplicate_column':
-      sql = `CREATE OR REPLACE TABLE ${quoteIdent(op.table)} AS SELECT *, ${quoteIdent(op.column)} AS ${quoteIdent(op.newName)} FROM ${quoteIdent(op.table)}`;
-      break;
-    case 'cast_numeric':
-      sql = `CREATE OR REPLACE TABLE ${quoteIdent(op.table)} AS SELECT * REPLACE (TRY_CAST(regexp_replace(CAST(${quoteIdent(op.column)} AS VARCHAR), '[^0-9.\\-]', '', 'g') AS DOUBLE) AS ${quoteIdent(op.column)}) FROM ${quoteIdent(op.table)}`;
-      break;
-    case 'cast_int':
-      sql = `CREATE OR REPLACE TABLE ${quoteIdent(op.table)} AS SELECT * REPLACE (TRY_CAST(ROUND(TRY_CAST(regexp_replace(CAST(${quoteIdent(op.column)} AS VARCHAR), '[^0-9.\\-]', '', 'g') AS DOUBLE)) AS BIGINT) AS ${quoteIdent(op.column)}) FROM ${quoteIdent(op.table)}`;
-      break;
-    case 'cast_text':
-      sql = `CREATE OR REPLACE TABLE ${quoteIdent(op.table)} AS SELECT * REPLACE (CAST(${quoteIdent(op.column)} AS VARCHAR) AS ${quoteIdent(op.column)}) FROM ${quoteIdent(op.table)}`;
-      break;
-    case 'cast_date':
-      sql = `CREATE OR REPLACE TABLE ${quoteIdent(op.table)} AS SELECT * REPLACE (TRY_CAST(${quoteIdent(op.column)} AS DATE) AS ${quoteIdent(op.column)}) FROM ${quoteIdent(op.table)}`;
-      break;
-    case 'trim':
-      sql = `CREATE OR REPLACE TABLE ${quoteIdent(op.table)} AS SELECT * REPLACE (TRIM(CAST(${quoteIdent(op.column)} AS VARCHAR)) AS ${quoteIdent(op.column)}) FROM ${quoteIdent(op.table)}`;
-      break;
-    case 'text_case': {
-      const expr =
-        op.mode === 'upper'
-          ? `UPPER(CAST(${quoteIdent(op.column)} AS VARCHAR))`
-          : op.mode === 'lower'
-            ? `LOWER(CAST(${quoteIdent(op.column)} AS VARCHAR))`
-            : `UPPER(SUBSTR(CAST(${quoteIdent(op.column)} AS VARCHAR), 1, 1)) || LOWER(SUBSTR(CAST(${quoteIdent(op.column)} AS VARCHAR), 2))`;
-      sql = `CREATE OR REPLACE TABLE ${quoteIdent(op.table)} AS SELECT * REPLACE (${expr} AS ${quoteIdent(op.column)}) FROM ${quoteIdent(op.table)}`;
-      break;
+  const target = built.targetTable;
+  const isRename = op.type === 'rename_table';
+  let targetCreated = false;
+  if (target && target !== sourceTable && !built.isTableDrop) {
+    const existed = await tableExists(workspaceId, target).catch(() => false);
+    if (existed && !isRename && !hasHistory(target)) {
+      // An existing table is about to be overwritten by this step's output: keep its original for Undo.
+      await recordCustomHistorySnapshot(workspaceId, target, `Source (${target})`);
     }
-    case 'replace_value':
-      sql = `CREATE OR REPLACE TABLE ${quoteIdent(op.table)} AS SELECT * REPLACE (REPLACE(CAST(${quoteIdent(op.column)} AS VARCHAR), ${escapeSqlLiteral(op.findValue)}, ${escapeSqlLiteral(op.replaceWith)}) AS ${quoteIdent(op.column)}) FROM ${quoteIdent(op.table)}`;
-      break;
-    case 'split_column': {
-      const d = escapeSqlLiteral(op.delimiter || ',');
-      sql = `CREATE OR REPLACE TABLE ${quoteIdent(op.table)} AS SELECT *, TRIM(SPLIT_PART(CAST(${quoteIdent(op.column)} AS VARCHAR), ${d}, 1)) AS ${quoteIdent(`${op.column}_1`)}, TRIM(SPLIT_PART(CAST(${quoteIdent(op.column)} AS VARCHAR), ${d}, 2)) AS ${quoteIdent(`${op.column}_2`)} FROM ${quoteIdent(op.table)}`;
-      break;
-    }
-    case 'remove_empty_rows':
-      sql = `CREATE OR REPLACE TABLE ${quoteIdent(op.table)} AS SELECT * FROM ${quoteIdent(op.table)} WHERE ${quoteIdent(op.column)} IS NOT NULL AND TRIM(CAST(${quoteIdent(op.column)} AS VARCHAR)) <> ''`;
-      break;
-    case 'filter_rows': {
-      const c = quoteIdent(op.column);
-      let cond = '1=1';
-      if (op.operator === 'in' || op.operator === 'not_in') {
-        const vals = Array.isArray(op.value) ? op.value : String(op.value).split(',').map((s) => s.trim());
-        const list = vals.map(escapeSqlLiteral).join(', ');
-        cond = op.operator === 'in' ? `CAST(${c} AS VARCHAR) IN (${list})` : `CAST(${c} AS VARCHAR) NOT IN (${list})`;
-      } else if (op.operator === 'contains') {
-        cond = `CAST(${c} AS VARCHAR) ILIKE ${escapeSqlLiteral(`%${op.value}%`)}`;
-      } else if (op.operator === 'not_contains') {
-        cond = `CAST(${c} AS VARCHAR) NOT ILIKE ${escapeSqlLiteral(`%${op.value}%`)}`;
-      } else if (op.operator === 'gt') {
-        cond = `TRY_CAST(${c} AS DOUBLE) > ${Number(op.value) || 0}`;
-      } else if (op.operator === 'lt') {
-        cond = `TRY_CAST(${c} AS DOUBLE) < ${Number(op.value) || 0}`;
-      } else if (op.operator === 'not_equals') {
-        cond = `CAST(${c} AS VARCHAR) <> ${escapeSqlLiteral(op.value)}`;
-      } else {
-        cond = `CAST(${c} AS VARCHAR) = ${escapeSqlLiteral(op.value)}`;
-      }
-      sql = `CREATE OR REPLACE TABLE ${quoteIdent(op.table)} AS SELECT * FROM ${quoteIdent(op.table)} WHERE ${cond}`;
-      break;
-    }
-    case 'sort_table':
-      sql = `CREATE OR REPLACE TABLE ${quoteIdent(op.table)} AS SELECT * FROM ${quoteIdent(op.table)} ORDER BY ${quoteIdent(op.column)} ${op.direction === 'DESC' ? 'DESC' : 'ASC'} NULLS LAST`;
-      break;
-    case 'index_column':
-      sql = `CREATE OR REPLACE TABLE ${quoteIdent(op.table)} AS SELECT ROW_NUMBER() OVER () AS ${quoteIdent(op.newColumn || 'row_index')}, * FROM ${quoteIdent(op.table)}`;
-      break;
-    case 'round_column': {
-      const dec = Math.max(0, Math.min(6, Number(op.decimals ?? 2)));
-      sql = `CREATE OR REPLACE TABLE ${quoteIdent(op.table)} AS SELECT * REPLACE (ROUND(TRY_CAST(${quoteIdent(op.column)} AS DOUBLE), ${dec}) AS ${quoteIdent(op.column)}) FROM ${quoteIdent(op.table)}`;
-      break;
-    }
-    case 'extract_date_part': {
-      const c = quoteIdent(op.column);
-      const expr =
-        op.part === 'year'
-          ? `EXTRACT(YEAR FROM TRY_CAST(${c} AS DATE))`
-          : op.part === 'month'
-            ? `strftime(TRY_CAST(${c} AS DATE), '%Y-%m')`
-            : op.part === 'quarter'
-              ? `'Q' || CAST(EXTRACT(QUARTER FROM TRY_CAST(${c} AS DATE)) AS VARCHAR)`
-              : `EXTRACT(DAY FROM TRY_CAST(${c} AS DATE))`;
-      sql = `CREATE OR REPLACE TABLE ${quoteIdent(op.table)} AS SELECT *, (${expr}) AS ${quoteIdent(`${op.column}_${op.part}`)} FROM ${quoteIdent(op.table)}`;
-      break;
-    }
-    case 'conditional_column': {
-      const sc = quoteIdent(op.sourceColumn);
-      const cond =
-        op.operator === 'gt'
-          ? `TRY_CAST(${sc} AS DOUBLE) > ${Number(op.compareValue) || 0}`
-          : op.operator === 'lt'
-            ? `TRY_CAST(${sc} AS DOUBLE) < ${Number(op.compareValue) || 0}`
-            : op.operator === 'contains'
-              ? `CAST(${sc} AS VARCHAR) ILIKE ${escapeSqlLiteral(`%${op.compareValue}%`)}`
-              : `CAST(${sc} AS VARCHAR) = ${escapeSqlLiteral(op.compareValue)}`;
-      sql = `CREATE OR REPLACE TABLE ${quoteIdent(op.table)} AS SELECT *, CASE WHEN ${cond} THEN ${escapeSqlLiteral(op.thenValue)} ELSE ${escapeSqlLiteral(op.elseValue)} END AS ${quoteIdent(op.newColumn)} FROM ${quoteIdent(op.table)}`;
-      break;
-    }
-    case 'group_by': {
-      const grpCols = op.groupColumns.map(quoteIdent).join(', ');
-      const aggExpr =
-        op.aggFunc === 'COUNT_DISTINCT'
-          ? `COUNT(DISTINCT ${quoteIdent(op.aggColumn)})`
-          : op.aggFunc === 'COUNT'
-            ? `COUNT(${quoteIdent(op.aggColumn)})`
-            : `ROUND(${op.aggFunc}(TRY_CAST(${quoteIdent(op.aggColumn)} AS DOUBLE)), 2)`;
-      const dest = op.outputTable || `${op.table}_grouped`;
-      postSnapshotTable = dest;
-      sql = `CREATE OR REPLACE TABLE ${quoteIdent(dest)} AS SELECT ${grpCols}, ${aggExpr} AS ${quoteIdent(op.outputColumn || `${op.aggFunc.toLowerCase()}_${op.aggColumn}`)} FROM ${quoteIdent(op.table)} GROUP BY ${grpCols}`;
-      break;
-    }
-    case 'rename_table':
-      postSnapshotTable = op.newName;
-      sql = `ALTER TABLE ${quoteIdent(op.table)} RENAME TO ${quoteIdent(op.newName)}`;
-      break;
-    case 'duplicate_table':
-      postSnapshotTable = op.newName;
-      sql = `CREATE OR REPLACE TABLE ${quoteIdent(op.newName)} AS SELECT * FROM ${quoteIdent(op.table)}`;
-      break;
-    case 'drop_table':
-      postSnapshotTable = undefined;
-      sql = `DROP TABLE IF EXISTS ${quoteIdent(op.table)}`;
-      break;
-    case 'dedupe':
-      sql = `CREATE OR REPLACE TABLE ${quoteIdent(op.table)} AS SELECT DISTINCT * FROM ${quoteIdent(op.table)}`;
-      break;
-    case 'fill_null':
-      sql = `CREATE OR REPLACE TABLE ${quoteIdent(op.table)} AS SELECT * REPLACE (COALESCE(CAST(${quoteIdent(op.column)} AS VARCHAR), ${escapeSqlLiteral(op.fillValue)}) AS ${quoteIdent(op.column)}) FROM ${quoteIdent(op.table)}`;
-      break;
-    case 'calculated_column':
-      sql = `CREATE OR REPLACE TABLE ${quoteIdent(op.table)} AS SELECT *, (${op.expression}) AS ${quoteIdent(op.newColumn)} FROM ${quoteIdent(op.table)}`;
-      break;
-    case 'merge_tables':
-      postSnapshotTable = op.outputTable;
-      sql = `CREATE OR REPLACE TABLE ${quoteIdent(op.outputTable)} AS SELECT l.*, r.* EXCLUDE (${quoteIdent(op.rightKey)}) FROM ${quoteIdent(op.leftTable)} l ${op.joinType} JOIN ${quoteIdent(op.rightTable)} r ON l.${quoteIdent(op.leftKey)} = r.${quoteIdent(op.rightKey)}`;
-      break;
-    case 'append_tables':
-      postSnapshotTable = op.outputTable;
-      sql = `CREATE OR REPLACE TABLE ${quoteIdent(op.outputTable)} AS ${op.tables.map((t) => `SELECT *, '${t.replace(/'/g, "''")}' AS _source_table FROM ${quoteIdent(t)}`).join(' UNION ALL BY NAME ')}`;
-      break;
-    case 'custom_sql':
-      sql = op.sql;
-      break;
+    targetCreated = !existed;
   }
 
-  await executeStatement(workspaceId, sql);
-
-  // Record post-transform snapshot so user can time-travel forward & backward to ANY step!
-  if (postSnapshotTable) {
-    await recordCustomHistorySnapshot(workspaceId, postSnapshotTable, stepLabel || op.type, sql);
+  // If quarantine option was requested, save rejected rows BEFORE mutating target table
+  let quarantineTable: string | undefined;
+  let quarantinedRows: number | undefined;
+  if (built.quarantineSql && sourceTable) {
+    await executeStatement(workspaceId, built.quarantineSql);
+    quarantineTable = `${sourceTable}_quarantine`;
+    try {
+      const qr = await runRawSql(workspaceId, `SELECT COUNT(*) AS c FROM main.${quoteIdent(quarantineTable)}`, { maxRows: 1 });
+      quarantinedRows = Number(qr.rows[0]?.c ?? 0);
+    } catch {
+      // ignore
+    }
   }
 
-  return { ok: true, executedSql: sql, history: getPrepHistory(workspaceId) };
+  await executeStatement(workspaceId, built.sql);
+
+  let rowsAfter = rowsBefore;
+  if (target && !built.isTableDrop) {
+    try {
+      const r = await runRawSql(workspaceId, `SELECT COUNT(*) AS c FROM main.${quoteIdent(target)}`, { maxRows: 1 });
+      rowsAfter = Number(r.rows[0]?.c ?? 0);
+    } catch {
+      rowsAfter = rowsBefore;
+    }
+    const recorded = await recordCustomHistorySnapshot(workspaceId, target, stepLabel || op.type, built.sql, {
+      renamedFrom: isRename && sourceTable && sourceTable !== target ? sourceTable : undefined,
+      created: targetCreated && !isRename
+    });
+    if (!recorded) {
+      // Too large (or failed) to snapshot: older snapshots of this table would now restore the wrong state.
+      await purgeTableHistory(workspaceId, target);
+      if (isRename && sourceTable) await purgeTableHistory(workspaceId, sourceTable);
+      warnings.push(
+        `"${target}" has more than ${SNAPSHOT_ROW_LIMIT.toLocaleString()} rows, so this step was applied without an Undo snapshot. Undo history for this table was cleared.`
+      );
+    }
+  } else if (built.isTableDrop && sourceTable) {
+    rowsAfter = 0;
+    if (hasHistory(sourceTable)) {
+      await pushHistoryEntry(workspaceId, {
+        id: `d_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        table: sourceTable,
+        label: stepLabel || `Drop table ${sourceTable}`,
+        snapName: '',
+        sql: built.sql,
+        rowCount: 0,
+        dropped: true,
+        timestamp: new Date().toISOString()
+      });
+    } else {
+      warnings.push(`"${sourceTable}" was too large to snapshot, so this drop cannot be undone.`);
+    }
+  } else if (built.isTableDrop) {
+    rowsAfter = 0;
+  }
+
+  const rowDelta = rowsAfter - rowsBefore;
+  const actionSummary = describePrepOperation(op, rowsBefore, rowsAfter, quarantineTable);
+
+  return {
+    ok: true,
+    executedSql: built.sql,
+    rowsBefore,
+    rowsAfter,
+    rowDelta,
+    actionSummary,
+    quarantineTable,
+    quarantinedRows,
+    materializedView,
+    warnings: warnings.length > 0 ? warnings : undefined,
+    history: getPrepHistory(workspaceId)
+  };
+}
+
+/**
+ * Guided Auto-Clean: runs safe-only or human-selected WonderPrep findings as reversible,
+ * snapshotted stages, returning before/after Health Score and step-by-step results.
+ */
+export async function runGuidedAutoClean(
+  workspaceId: string,
+  options: {
+    tableName?: string;
+    mode?: 'safe_only' | 'selected' | 'all';
+    findingIds?: string[];
+    quarantine?: boolean;
+  } = {}
+): Promise<{
+  scoreBefore: number;
+  scoreAfter: number;
+  appliedCount: number;
+  skippedCount: number;
+  results: {
+    findingId: string;
+    table: string;
+    column: string;
+    category: string;
+    severity: string;
+    action: string;
+    status: 'Fixed' | 'Skipped';
+    detail?: string;
+  }[];
+  history: ReturnType<typeof getPrepHistory>;
+}> {
+  const mode = options.mode || 'safe_only';
+  const beforeAudit = await runWorkspaceHealthAudit(workspaceId, options.tableName);
+  const allFindings = beforeAudit.tables.flatMap((t) => t.findings);
+
+  const selectedFindings = allFindings.filter((f) => {
+    if (!f.recommendedOp) return false;
+    if (options.findingIds && options.findingIds.length > 0) {
+      return options.findingIds.includes(f.id);
+    }
+    if (mode === 'safe_only') return f.autoSafe;
+    return true;
+  });
+
+  // Order fixes cleanly: column names last so earlier column references stay valid!
+  const ordered = [...selectedFindings].sort((a, b) => {
+    const isRenameA = a.recommendedOp?.type === 'standardize_column_names' ? 1 : 0;
+    const isRenameB = b.recommendedOp?.type === 'standardize_column_names' ? 1 : 0;
+    if (isRenameA !== isRenameB) return isRenameA - isRenameB;
+    const order = ['normalize_nulls', 'clean_text', 'dedupe', 'dedupe_by_key', 'cast_numeric', 'cast_boolean', 'smart_cast_date', 'map_values', 'fix_negatives', 'cap_outliers', 'impute_null', 'fill_null'];
+    const ia = order.indexOf(String(a.recommendedOp?.type || ''));
+    const ib = order.indexOf(String(b.recommendedOp?.type || ''));
+    return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib);
+  });
+
+  const results: {
+    findingId: string;
+    table: string;
+    column: string;
+    category: string;
+    severity: string;
+    action: string;
+    status: 'Fixed' | 'Skipped';
+    detail?: string;
+  }[] = [];
+
+  for (const f of ordered) {
+    const op = { ...(f.recommendedOp as Record<string, unknown>) };
+    if (options.quarantine && ['dedupe', 'dedupe_by_key', 'drop_null_rows', 'handle_outliers', 'fix_negatives', 'drop_orphan_rows'].includes(String(op.type))) {
+      op.quarantine = true;
+    }
+    try {
+      const label = `Auto-Clean: ${f.recommendedAction}`;
+      await applyDataPrepTransform(workspaceId, op as WonderPrepOp, label);
+      store.data.prepSteps.push({
+        id: newId('step'),
+        workspaceId,
+        tableName: f.tableName,
+        label,
+        op,
+        enabled: true,
+        createdAt: new Date().toISOString(),
+        lastRunAt: new Date().toISOString(),
+        lastStatus: 'ok'
+      });
+      store.save();
+      results.push({
+        findingId: f.id,
+        table: f.tableName,
+        column: f.columnName || '—',
+        category: f.category,
+        severity: f.severity,
+        action: f.recommendedAction,
+        status: 'Fixed'
+      });
+    } catch (err) {
+      results.push({
+        findingId: f.id,
+        table: f.tableName,
+        column: f.columnName || '—',
+        category: f.category,
+        severity: f.severity,
+        action: f.recommendedAction,
+        status: 'Skipped',
+        detail: err instanceof Error ? err.message.slice(0, 120) : String(err)
+      });
+    }
+  }
+
+  const afterAudit = await runWorkspaceHealthAudit(workspaceId, options.tableName);
+  return {
+    scoreBefore: beforeAudit.overallScore,
+    scoreAfter: afterAudit.overallScore,
+    appliedCount: results.filter((r) => r.status === 'Fixed').length,
+    skippedCount: results.filter((r) => r.status === 'Skipped').length,
+    results,
+    history: getPrepHistory(workspaceId)
+  };
 }

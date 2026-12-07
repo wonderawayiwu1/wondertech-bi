@@ -33,6 +33,7 @@ import {
 import type { TableSchema, CleaningSuggestion, QueryResult, PrepStep, CloudConnectorSource, CloudConnectorKind } from '@wondertech/shared';
 import { apiFetch } from '../api';
 import { swalConfirm, swalPrompt, swalDualPrompt, swalToast } from '../lib/swal';
+import { WonderPrepStudio } from '../components/WonderPrepStudio';
 
 interface DataSourcesPageProps {
   workspaceId: string;
@@ -50,7 +51,7 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
   const [appendTargetName, setAppendTargetName] = useState('merged_dataset');
   const [uploading, setUploading] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
-  const [tab, setTab] = useState<'files' | 'prep' | 'cloud' | 'external' | 'benchmark'>('files');
+  const [tab, setTab] = useState<'files' | 'wonderprep' | 'prep' | 'cloud' | 'external' | 'benchmark'>('files');
   const [prepSteps, setPrepSteps] = useState<PrepStep[]>([]);
   const [cloudSources, setCloudSources] = useState<CloudConnectorSource[]>([]);
   const [cloudForm, setCloudForm] = useState({
@@ -475,17 +476,20 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {(['files', 'prep', 'cloud', 'external', 'benchmark'] as const).map((t) => (
+          {(['files', 'wonderprep', 'prep', 'cloud', 'external', 'benchmark'] as const).map((t) => (
             <button
               key={t}
               onClick={() => setTab(t)}
               className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer transition ${
                 tab === t
-                  ? 'bg-blue-600 text-white'
+                  ? t === 'wonderprep'
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-blue-600 text-white'
                   : 'bg-slate-200/70 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-300/70 dark:hover:bg-slate-700'
               }`}
             >
               {t === 'files' && 'Multi-File Upload'}
+              {t === 'wonderprep' && `WonderPrep Engine${suggestions.length > 0 ? ` (${suggestions.length})` : ''}`}
               {t === 'prep' && `Power Query Prep${prepSteps.length > 0 ? ` (${prepSteps.length})` : ''}`}
               {t === 'cloud' && 'Cloud & SaaS Sync'}
               {t === 'external' && 'Live SQL DBs'}
@@ -503,6 +507,23 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
       )}
 
       {/* Top Action Panel by Tab */}
+      {tab === 'wonderprep' && (
+        <WonderPrepStudio
+          workspaceId={workspaceId}
+          tables={tables}
+          selectedTable={selectedTable}
+          onSelectTable={setSelectedTable}
+          historyState={historyState}
+          onUndo={handleUndo}
+          onRedo={handleRedo}
+          onRestoreStep={handleRestoreStep}
+          onDataChanged={async () => {
+            await loadAll();
+            if (selectedTable) refreshPreviewNow(selectedTable);
+          }}
+        />
+      )}
+
       {tab === 'files' && (
         <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-5">
           <div className="flex flex-wrap items-center justify-between gap-4 mb-4">

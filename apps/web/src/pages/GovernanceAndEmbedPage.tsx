@@ -51,9 +51,11 @@ export const GovernanceAndEmbedPage: React.FC<GovernanceAndEmbedPageProps> = ({
   const [mcpTestOutput, setMcpTestOutput] = useState('');
   const [dashboards, setDashboards] = useState<Dashboard[]>([]);
   const [copiedId, setCopiedId] = useState('');
+  const [notice, setNotice] = useState('');
 
   const loadAll = async () => {
-    const [gRes, kRes, dRes] = await Promise.all([
+    // Load independently: a viewer may not see governance or agent keys, but must still see dashboards.
+    const [gSet, kSet, dSet] = await Promise.allSettled([
       apiFetch<{
         governance: AIGovernanceSettings;
         totalInteractions: number;
@@ -65,10 +67,14 @@ export const GovernanceAndEmbedPage: React.FC<GovernanceAndEmbedPageProps> = ({
       apiFetch<AgentApiKey[]>('/api/v1/agent-keys'),
       apiFetch<Dashboard[]>(`/api/v1/workspaces/${workspaceId}/dashboards`)
     ]);
-    setGov(gRes.governance);
-    setStats(gRes);
-    setKeys(kRes);
-    setDashboards(dRes);
+    if (gSet.status === 'fulfilled') {
+      setGov(gSet.value.governance);
+      setStats(gSet.value);
+    }
+    if (kSet.status === 'fulfilled') setKeys(kSet.value);
+    if (dSet.status === 'fulfilled') setDashboards(dSet.value);
+    const firstErr = [gSet, kSet, dSet].find((r) => r.status === 'rejected') as PromiseRejectedResult | undefined;
+    setNotice(firstErr ? `Some sections could not load: ${firstErr.reason instanceof Error ? firstErr.reason.message : String(firstErr.reason)}` : '');
   };
 
   useEffect(() => {
@@ -76,31 +82,50 @@ export const GovernanceAndEmbedPage: React.FC<GovernanceAndEmbedPageProps> = ({
   }, [workspaceId]);
 
   const updateGov = async (patch: Partial<AIGovernanceSettings>) => {
-    const next = await apiFetch<AIGovernanceSettings>('/api/v1/ai/governance', {
-      method: 'PUT',
-      body: JSON.stringify(patch)
-    });
-    setGov(next);
+    try {
+      const next = await apiFetch<AIGovernanceSettings>('/api/v1/ai/governance', {
+        method: 'PUT',
+        body: JSON.stringify(patch)
+      });
+      setGov(next);
+      setNotice('');
+    } catch (err) {
+      setNotice(`Could not update governance settings: ${err instanceof Error ? err.message : String(err)} (administrators only).`);
+    }
   };
 
   const createKey = async (e: React.FormEvent) => {
     e.preventDefault();
-    const res = await apiFetch<{ key: AgentApiKey; rawSecret: string }>('/api/v1/agent-keys', {
-      method: 'POST',
-      body: JSON.stringify({ name: newKeyName, workspaceId })
-    });
-    setGeneratedSecret(res.rawSecret);
-    await loadAll();
+    try {
+      const res = await apiFetch<{ key: AgentApiKey; rawSecret: string }>('/api/v1/agent-keys', {
+        method: 'POST',
+        body: JSON.stringify({ name: newKeyName, workspaceId })
+      });
+      setGeneratedSecret(res.rawSecret);
+      setNotice('');
+      await loadAll();
+    } catch (err) {
+      setNotice(`Could not create the key: ${err instanceof Error ? err.message : String(err)}`);
+    }
   };
 
   const testMcpEndpoint = async () => {
-    const resp = await fetch('/api/v1/mcp', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
-    });
-    const json = await resp.json();
-    setMcpTestOutput(JSON.stringify(json, null, 2));
+    // The MCP endpoint only accepts Agent API keys (never the browser session).
+    if (!generatedSecret) {
+      setMcpTestOutput('Generate an Agent API key below first: MCP requests are authenticated with "Authorization: Bearer wtbi_...".');
+      return;
+    }
+    try {
+      const resp = await fetch('/api/v1/mcp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${generatedSecret}` },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' })
+      });
+      const json = await resp.json().catch(() => ({ error: resp.statusText }));
+      setMcpTestOutput(JSON.stringify(json, null, 2));
+    } catch (err) {
+      setMcpTestOutput(`MCP request failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
   };
 
   const copyText = (id: string, text: string) => {
@@ -145,6 +170,11 @@ export function ClientAnalyticsPage({ authConfig, theme }) {
           </p>
         </div>
 
+        {notice && (
+          <div role="alert" className="w-full rounded-lg border border-amber-300 bg-amber-50 dark:bg-amber-950/40 dark:border-amber-800 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
+            {notice}
+          </div>
+        )}
         <div className="inline-flex rounded-xl bg-[#E8EDF3] dark:bg-slate-800 p-1 text-xs font-bold">
           <button
             onClick={() => setTab('governance')}

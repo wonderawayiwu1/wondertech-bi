@@ -41,11 +41,24 @@ import {
   computeCohortRetention,
   evaluateAlertRule,
   startAlertScheduler,
-  getActiveRlsFiltersForUser,
   syncCloudSource
 } from './enterpriseEngine.js';
 import { store, newId, getUploadsDir } from './store.js';
-import { signUserToken, verifyPassword, hashPassword, sanitizeUser, requireAuth, requireRole } from './auth.js';
+import {
+  signUserToken,
+  verifyPassword,
+  hashPassword,
+  sanitizeUser,
+  requireAuth,
+  requireRole,
+  canAccessWorkspace,
+  getActiveRlsRulesForUser,
+  createRateLimiter,
+  rateLimitPreHandler,
+  IS_PRODUCTION,
+  VALID_ROLES,
+  MIN_PASSWORD_LENGTH
+} from './auth.js';
 import {
   getAllTableSchemas,
   listTables,
@@ -61,18 +74,28 @@ import {
   validateRelationships
 } from './duckdb.js';
 import { testExternalConnection, importExternalTablesToDuckDB } from './connectors.js';
+import { assertPublicHttpUrl } from './netGuard.js';
 import {
   compileVisualQuery,
   compileVisualCountQuery,
   runDashboardFilteredSql,
   explainSpikeOrDrop,
   applyDataPrepTransform,
+  runGuidedAutoClean,
   getPrepHistory,
   undoPrepStep,
   redoPrepStep,
   restorePrepHistoryStep,
   normalizePeriodChangeSql
 } from './queryEngine.js';
+import {
+  runWorkspaceHealthAudit,
+  previewPrepTransform,
+  inspectFindingRows,
+  exportPrepRecipeSql,
+  generateAdvancedCleaningSuggestions,
+  type WonderPrepOp
+} from './dataPrepEngine.js';
 import {
   startAgentSession,
   approveStage1Cleaning,
@@ -116,10 +139,95 @@ const app = Fastify({
   bodyLimit: 50 * 1024 * 1024 // 50MB JSON payloads for project import/export
 });
 
+// CORS: CORS_ORIGINS="https://bi.example.com,https://admin.example.com". In production without it, only the
+// same origin (the bundled web app) may call the API; in development any origin is allowed.
+const corsOrigins = (process.env.CORS_ORIGINS || '')
+  .split(',')
+  .map((o) => o.trim())
+  .filter(Boolean);
 await app.register(cors, {
-  origin: true,
+  origin: corsOrigins.length > 0 ? corsOrigins : !IS_PRODUCTION,
   credentials: true
 });
+
+// Security headers on every response
+app.addHook('onSend', async (request, reply, payload) => {
+  reply.header('X-Content-Type-Options', 'nosniff');
+  reply.header('Referrer-Policy', 'strict-origin-when-cross-origin');
+  reply.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  if (IS_PRODUCTION) reply.header('Strict-Transport-Security', 'max-age=15552000; includeSubDomains');
+  // Share / embed pages are meant to be framed by client sites; everything else is not.
+  if (!request.url.startsWith('/share') && !request.url.startsWith('/embed') && !request.url.startsWith('/api/v1/public/')) {
+    reply.header('X-Frame-Options', 'SAMEORIGIN');
+  }
+  return payload;
+});
+
+// Must be registered before any route: Fastify binds a route's error handler when the route is declared.
+// DuckDB / validation errors are caused by the request (bad SQL, unknown table, wrong type): report them as 400
+// with DuckDB's message so analysts can fix their query. Anything else is a server fault: log it with an id and,
+// in production, never send internal details (stack traces, file paths) to the client.
+const CLIENT_ERROR_RE =
+  /^(Catalog|Binder|Parser|Conversion|Invalid Input|Invalid Error|Constraint|Out of Range|Not implemented|Dependency|Permission|Syntax) Error|^Only a single read-only|^Reading files|^Under row-level security|^SQL query is empty|^SQL has an unterminated|^Unsupported WonderPrep|^Custom SQL|^This transform compiles|^A source table is required|^At least one key column|^Select at least|^Nothing to (undo|redo)|^Requested history step|^Cannot restore|^Only local file paths|^Only data files|^Files inside|^This path is outside|^Zero-copy local file attach|^Glob patterns|^File not found|^Directory not found|^Workspace not found|^Invalid \.wtbi/;
+app.setErrorHandler((err: Error & { statusCode?: number; validation?: unknown }, request, reply) => {
+  let code = err.statusCode && err.statusCode >= 400 && err.statusCode < 600 ? err.statusCode : 500;
+  if (code === 500 && CLIENT_ERROR_RE.test(err.message || '')) code = 400;
+  if (code >= 500) {
+    const errorId = crypto.randomBytes(6).toString('hex');
+    console.error(`[${errorId}] ${request.method} ${request.url} failed:`, err);
+    return reply.code(code).send({
+      error: IS_PRODUCTION ? `Internal server error (reference ${errorId})` : err.message || 'Internal server error',
+      errorId
+    });
+  }
+  return reply.code(code).send({ error: err.message || 'Request failed' });
+});
+
+// POST/PUT without a JSON body arrive as undefined: normalise to {} so handlers never crash destructuring it.
+app.addHook('preValidation', async (request) => {
+  if ((request.method === 'POST' || request.method === 'PUT' || request.method === 'PATCH') && (request.body === undefined || request.body === null)) {
+    request.body = {};
+  }
+});
+
+class HttpError extends Error {
+  statusCode: number;
+  constructor(statusCode: number, message: string) {
+    super(message);
+    this.statusCode = statusCode;
+  }
+}
+const badRequest = (message: string) => new HttpError(400, message);
+const isNonEmptyString = (v: unknown): v is string => typeof v === 'string' && v.trim().length > 0;
+
+/** Validate user-supplied dashboard filters: [{ column, values[], table? }] */
+function parseFilters(raw: unknown): { column: string; values: string[]; table?: string }[] {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) throw badRequest('filters must be an array');
+  return raw.map((f, i) => {
+    const o = (f || {}) as { column?: unknown; values?: unknown; table?: unknown };
+    if (!isNonEmptyString(o.column)) throw badRequest(`filters[${i}].column is required`);
+    if (!Array.isArray(o.values)) throw badRequest(`filters[${i}].values must be an array`);
+    return {
+      column: o.column,
+      values: o.values.slice(0, 5000).map((v) => String(v)),
+      ...(isNonEmptyString(o.table) ? { table: o.table } : {})
+    };
+  });
+}
+
+// Rate limits (per process)
+const loginLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 10 });
+const registerLimiter = createRateLimiter({ windowMs: 60 * 60 * 1000, max: 10 });
+const shareUnlockLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 20 });
+const aiLimiter = createRateLimiter({ windowMs: 60 * 1000, max: Number(process.env.AI_RATE_LIMIT_PER_MINUTE || 30) });
+const mcpLimiter = createRateLimiter({ windowMs: 60 * 1000, max: 120 });
+const aiRateLimit = rateLimitPreHandler(aiLimiter, (req) => `ai:${req.authUser?.id ?? req.ip}`);
+const withAiLimit = (role?: ('admin' | 'editor' | 'viewer')[]) => ({
+  preHandler: [role ? requireRole(role) : requireAuth, aiRateLimit]
+});
+const SELF_REGISTRATION_ENABLED =
+  process.env.ALLOW_SELF_REGISTRATION !== undefined ? process.env.ALLOW_SELF_REGISTRATION === 'true' : !IS_PRODUCTION;
 
 await app.register(multipart, {
   limits: {
@@ -136,6 +244,7 @@ app.get('/api/v1/health', async () => ({
   status: 'ok',
   app: store.data.branding.appName,
   engine: 'DuckDB + Fastify (Full TypeScript)',
+  uptimeSec: Math.round(process.uptime()),
   timestamp: new Date().toISOString()
 }));
 
@@ -145,26 +254,49 @@ app.get('/api/v1/branding', async () => store.data.branding);
 // Authentication & Users (RBAC — Mobile & Web JWT Ready)
 // ============================================================================
 
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
 app.post('/api/v1/auth/login', async (request, reply) => {
-  const { email, password } = request.body as { email?: string; password?: string };
-  const user = store.data.users.find((u) => u.email.toLowerCase() === (email || '').toLowerCase());
-  if (!user || !password || !verifyPassword(password, user.passwordHash)) {
+  const { email, password } = request.body as { email?: unknown; password?: unknown };
+  if (!isNonEmptyString(email) || typeof password !== 'string' || !password) {
+    return reply.code(400).send({ error: 'Email and password are required' });
+  }
+  const limiterKey = `${request.ip}|${email.trim().toLowerCase()}`;
+  const retryAfter = loginLimiter.hit(limiterKey);
+  if (retryAfter > 0) {
+    reply.header('Retry-After', String(retryAfter));
+    return reply.code(429).send({ error: `Too many sign-in attempts. Try again in ${retryAfter} seconds.` });
+  }
+  const user = store.data.users.find((u) => u.email.toLowerCase() === email.trim().toLowerCase());
+  if (!user || !verifyPassword(password, user.passwordHash)) {
     return reply.code(401).send({ error: 'Invalid email or password' });
   }
+  loginLimiter.reset(limiterKey);
   const clean = sanitizeUser(user);
   return { token: signUserToken(clean), user: clean };
 });
 
 app.post('/api/v1/auth/register', async (request, reply) => {
-  const { email, password, name } = request.body as { email?: string; password?: string; name?: string };
-  if (!email || !password || !name) return reply.code(400).send({ error: 'Name, email, and password are required' });
-  if (store.data.users.some((u) => u.email.toLowerCase() === email.toLowerCase())) {
+  if (!SELF_REGISTRATION_ENABLED && store.data.users.length > 0) {
+    return reply.code(403).send({ error: 'Self-registration is disabled. Ask an administrator for an account.' });
+  }
+  const retryAfter = registerLimiter.hit(request.ip);
+  if (retryAfter > 0) return reply.code(429).send({ error: `Too many registrations. Try again in ${retryAfter} seconds.` });
+  const { email, password, name } = request.body as { email?: unknown; password?: unknown; name?: unknown };
+  if (!isNonEmptyString(email) || typeof password !== 'string' || !isNonEmptyString(name)) {
+    return reply.code(400).send({ error: 'Name, email, and password are required' });
+  }
+  if (!EMAIL_RE.test(email.trim())) return reply.code(400).send({ error: 'Enter a valid email address' });
+  if (password.length < MIN_PASSWORD_LENGTH) {
+    return reply.code(400).send({ error: `Password must be at least ${MIN_PASSWORD_LENGTH} characters` });
+  }
+  if (store.data.users.some((u) => u.email.toLowerCase() === email.trim().toLowerCase())) {
     return reply.code(409).send({ error: 'Email already registered' });
   }
   const newUser = {
     id: newId('usr'),
     email: email.trim(),
-    name: name.trim(),
+    name: name.trim().slice(0, 120),
     role: store.data.users.length === 0 ? ('admin' as const) : ('editor' as const),
     passwordHash: hashPassword(password),
     createdAt: new Date().toISOString()
@@ -185,17 +317,29 @@ app.get('/api/v1/users', { preHandler: requireRole(['admin']) }, async () =>
 
 app.post('/api/v1/users', { preHandler: requireRole(['admin']) }, async (request, reply) => {
   const { email, name, password, role } = request.body as {
-    email: string;
-    name: string;
-    password: string;
-    role: 'admin' | 'editor' | 'viewer';
+    email?: unknown;
+    name?: unknown;
+    password?: unknown;
+    role?: unknown;
   };
-  if (!email || !password || !name) return reply.code(400).send({ error: 'Missing fields' });
+  if (!isNonEmptyString(email) || typeof password !== 'string' || !isNonEmptyString(name)) {
+    return reply.code(400).send({ error: 'Name, email, and password are required' });
+  }
+  if (!EMAIL_RE.test(email.trim())) return reply.code(400).send({ error: 'Enter a valid email address' });
+  if (password.length < MIN_PASSWORD_LENGTH) {
+    return reply.code(400).send({ error: `Password must be at least ${MIN_PASSWORD_LENGTH} characters` });
+  }
+  if (role !== undefined && !VALID_ROLES.includes(role as 'admin')) {
+    return reply.code(400).send({ error: `Role must be one of: ${VALID_ROLES.join(', ')}` });
+  }
+  if (store.data.users.some((u) => u.email.toLowerCase() === email.trim().toLowerCase())) {
+    return reply.code(409).send({ error: 'Email already registered' });
+  }
   const created = {
     id: newId('usr'),
-    email,
-    name,
-    role: role || 'viewer',
+    email: email.trim(),
+    name: name.trim().slice(0, 120),
+    role: (role as 'admin' | 'editor' | 'viewer') || 'viewer',
     passwordHash: hashPassword(password),
     createdAt: new Date().toISOString()
   };
@@ -207,6 +351,7 @@ app.post('/api/v1/users', { preHandler: requireRole(['admin']) }, async (request
 app.delete('/api/v1/users/:id', { preHandler: requireRole(['admin']) }, async (request, reply) => {
   const { id } = request.params as { id: string };
   if (id === request.authUser?.id) return reply.code(400).send({ error: 'Cannot delete yourself' });
+  if (!store.data.users.some((u) => u.id === id)) return reply.code(404).send({ error: 'User not found' });
   store.data.users = store.data.users.filter((u) => u.id !== id);
   store.save();
   return { ok: true };
@@ -218,7 +363,10 @@ app.delete('/api/v1/users/:id', { preHandler: requireRole(['admin']) }, async (r
 
 app.put('/api/v1/settings/branding', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
   const updates = request.body as Partial<BrandingSettings>;
-  store.data.branding = { ...store.data.branding, ...updates };
+  if (!updates || typeof updates !== 'object' || Array.isArray(updates)) throw badRequest('Branding settings must be an object');
+  const allowedKeys = new Set(Object.keys(store.data.branding));
+  const clean = Object.fromEntries(Object.entries(updates).filter(([k]) => allowedKeys.has(k))) as Partial<BrandingSettings>;
+  store.data.branding = { ...store.data.branding, ...clean };
   store.save();
   return store.data.branding;
 });
@@ -318,11 +466,7 @@ app.post('/api/v1/search/web', { preHandler: requireAuth }, async (request, repl
 // ============================================================================
 
 app.get('/api/v1/workspaces', { preHandler: requireAuth }, async (request) => {
-  const user = (request as unknown as { user?: User }).user;
-  const visible = store.data.workspaces.filter((ws) => {
-    if (!user || user.role === 'admin' || !ws.ownerId) return true;
-    return ws.ownerId === user.id;
-  });
+  const visible = store.data.workspaces.filter((ws) => canAccessWorkspace(request.authUser, ws.id));
   const out = [];
   for (const ws of visible) {
     let tableCount = 0;
@@ -346,7 +490,7 @@ app.get('/api/v1/workspaces', { preHandler: requireAuth }, async (request) => {
 });
 
 app.post('/api/v1/workspaces', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
-  const user = (request as unknown as { user?: User }).user;
+  const user = request.authUser;
   const body = request.body as { name: string; clientName: string; description?: string; problemStatement?: string; industry?: string; brandColor?: string };
   const now = new Date().toISOString();
   const ws = {
@@ -376,6 +520,16 @@ app.delete('/api/v1/workspaces/:workspaceId', { preHandler: requireRole(['admin'
   store.data.agentSessions = store.data.agentSessions.filter((s) => s.workspaceId !== workspaceId);
   store.data.chatSessions = store.data.chatSessions.filter((c) => c.workspaceId !== workspaceId);
   store.data.seniorReports = store.data.seniorReports.filter((r) => r.workspaceId !== workspaceId);
+  store.data.prepSteps = store.data.prepSteps.filter((s) => s.workspaceId !== workspaceId);
+  store.data.glossary = store.data.glossary.filter((g) => g.workspaceId !== workspaceId);
+  store.data.shareLinks = store.data.shareLinks.filter((s) => s.workspaceId !== workspaceId);
+  store.data.alertRules = store.data.alertRules.filter((r) => r.workspaceId !== workspaceId);
+  store.data.rlsRules = store.data.rlsRules.filter((r) => r.workspaceId !== workspaceId);
+  store.data.cloudSources = store.data.cloudSources.filter((c) => c.workspaceId !== workspaceId);
+  store.data.externalConnections = store.data.externalConnections.filter((c) => c.workspaceId !== workspaceId);
+  store.data.agentApiKeys = store.data.agentApiKeys.filter((k) => k.workspaceId !== workspaceId);
+  if (store.data.prepHistory) delete store.data.prepHistory[workspaceId];
+  delete store.data.nodePositions[workspaceId];
   store.save();
   return { ok: true };
 });
@@ -393,7 +547,7 @@ app.get('/api/v1/workspaces/:workspaceId/chat-sessions', { preHandler: requireAu
 
 app.post('/api/v1/workspaces/:workspaceId/chat-sessions', { preHandler: requireAuth }, async (request) => {
   const { workspaceId } = request.params as { workspaceId: string };
-  const user = (request as unknown as { user?: User }).user;
+  const user = request.authUser;
   const body = (request.body || {}) as {
     id?: string;
     title?: string;
@@ -440,7 +594,7 @@ app.get('/api/v1/workspaces/:workspaceId/senior-reports', { preHandler: requireA
   return store.data.seniorReports.filter((r) => r.workspaceId === workspaceId);
 });
 
-app.post('/api/v1/workspaces/:workspaceId/senior-reports/generate', { preHandler: requireAuth }, async (request) => {
+app.post('/api/v1/workspaces/:workspaceId/senior-reports/generate', withAiLimit(['admin', 'editor']), async (request) => {
   const { workspaceId } = request.params as { workspaceId: string };
   const body = (request.body || {}) as { dashboardId?: string; problemStatement?: string; title?: string };
   return generateSeniorAnalystReport(workspaceId, body);
@@ -496,29 +650,41 @@ app.post('/api/v1/workspaces/:workspaceId/upload', { preHandler: requireRole(['a
   let formTargetTable = query.targetTable;
   let formMode: 'separate' | 'append' = mode;
 
-  for await (const part of parts) {
-    if (part.type === 'field') {
-      if (part.fieldname === 'mode' && (part.value === 'append' || part.value === 'separate')) {
-        formMode = part.value;
+  const cleanupSaved = () => {
+    for (const f of savedFiles) {
+      try {
+        fs.unlinkSync(f.tempPath);
+      } catch {
+        // ignore
       }
-      if (part.fieldname === 'targetTable' && typeof part.value === 'string' && part.value.trim()) {
-        formTargetTable = part.value.trim();
-      }
-    } else if (part.type === 'file') {
-      const ext = path.extname(part.filename || '.csv') || '.csv';
-      const tempPath = path.join(getUploadsDir(), `${newId('up')}${ext}`);
-      // Stream to disk with backpressure (never buffers a 1GB file in memory)
-      await pipeline(part.file, fs.createWriteStream(tempPath));
-      if (part.file.truncated) {
-        try {
-          fs.unlinkSync(tempPath);
-        } catch {
-          // ignore
-        }
-        return reply.code(413).send({ error: `${part.filename} exceeds the 1 GB per-file limit` });
-      }
-      savedFiles.push({ originalName: part.filename || 'dataset.csv', tempPath });
     }
+  };
+  try {
+    for await (const part of parts) {
+      if (part.type === 'field') {
+        if (part.fieldname === 'mode' && (part.value === 'append' || part.value === 'separate')) {
+          formMode = part.value;
+        }
+        if (part.fieldname === 'targetTable' && typeof part.value === 'string' && part.value.trim()) {
+          formTargetTable = part.value.trim();
+        }
+      } else if (part.type === 'file') {
+        const rawExt = path.extname(path.basename(part.filename || 'dataset.csv')).toLowerCase();
+        const ext = /^\.[a-z0-9]{1,10}$/.test(rawExt) ? rawExt : '.csv';
+        const tempPath = path.join(getUploadsDir(), `${newId('up')}${ext}`);
+        // Register before streaming so a failed/aborted stream is still cleaned up
+        savedFiles.push({ originalName: path.basename(part.filename || 'dataset.csv'), tempPath });
+        // Stream to disk with backpressure (never buffers a multi-GB file in memory)
+        await pipeline(part.file, fs.createWriteStream(tempPath));
+        if (part.file.truncated) {
+          cleanupSaved();
+          return reply.code(413).send({ error: `${part.filename} exceeds the 50 GB per-file upload limit` });
+        }
+      }
+    }
+  } catch (err) {
+    cleanupSaved();
+    throw err;
   }
 
   if (savedFiles.length === 0) {
@@ -627,8 +793,10 @@ app.post('/api/v1/workspaces/:workspaceId/data/attach-path', { preHandler: requi
 app.post('/api/v1/workspaces/:workspaceId/generate-benchmark', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
   const { workspaceId } = request.params as { workspaceId: string };
   const { rows = 1000000, tableName = 'benchmark_sales' } = (request.body || {}) as { rows?: number; tableName?: string };
-  const count = Math.min(200_000_000, Math.max(1000, Number(rows)));
-  const cleanName = sanitizeTableName(tableName);
+  const requested = Number(rows);
+  if (!Number.isFinite(requested)) throw badRequest('rows must be a number');
+  const count = Math.floor(Math.min(200_000_000, Math.max(1000, requested)));
+  const cleanName = sanitizeTableName(String(tableName || 'benchmark_sales'));
   const started = performance.now();
   await executeStatement(
     workspaceId,
@@ -647,15 +815,61 @@ app.post('/api/v1/workspaces/:workspaceId/generate-benchmark', { preHandler: req
   return { elapsedMs, table: profile };
 });
 
-// Data Quality Audit & Power Query Prep
+// Data Quality Audit & Power Query Prep (WonderPrep Engine)
 app.get('/api/v1/workspaces/:workspaceId/cleaning-suggestions', { preHandler: requireAuth }, async (request) => {
   const { workspaceId } = request.params as { workspaceId: string };
-  return generateCleaningSuggestions(workspaceId);
+  return generateAdvancedCleaningSuggestions(workspaceId);
+});
+
+app.get('/api/v1/workspaces/:workspaceId/prep/audit', { preHandler: requireAuth }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const { table } = (request.query as { table?: string }) || {};
+  return runWorkspaceHealthAudit(workspaceId, table || undefined);
+});
+
+// Preview builds a staging copy (writes to the _wt_preview schema), so it needs edit rights.
+app.post('/api/v1/workspaces/:workspaceId/prep/preview', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const body = request.body as WonderPrepOp & { _label?: string };
+  if (!isNonEmptyString((body as { type?: unknown }).type)) throw badRequest('A transform "type" is required.');
+  return previewPrepTransform(workspaceId, body, body._label);
+});
+
+app.post('/api/v1/workspaces/:workspaceId/prep/inspect-finding', { preHandler: requireAuth }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const body = (request.body || {}) as {
+    tableName: string;
+    columnName?: string;
+    detector: string;
+    recommendedOp?: Record<string, unknown>;
+    limit?: number;
+  };
+  if (!isNonEmptyString(body.tableName) || !isNonEmptyString(body.detector)) throw badRequest('tableName and detector are required.');
+  return inspectFindingRows(workspaceId, body);
+});
+
+app.post('/api/v1/workspaces/:workspaceId/prep/auto-clean', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const body = (request.body || {}) as {
+    tableName?: string;
+    mode?: 'safe_only' | 'selected' | 'all';
+    findingIds?: string[];
+    quarantine?: boolean;
+  };
+  const result = await runGuidedAutoClean(workspaceId, body);
+  await revalidateWorkspaceRelationships(workspaceId).catch(() => undefined);
+  return result;
+});
+
+app.get('/api/v1/workspaces/:workspaceId/prep/export-sql', { preHandler: requireAuth }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  return exportPrepRecipeSql(workspaceId);
 });
 
 app.post('/api/v1/workspaces/:workspaceId/prep', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
   const { workspaceId } = request.params as { workspaceId: string };
   const body = request.body as Parameters<typeof applyDataPrepTransform>[1] & { _label?: string; _skipRecord?: boolean };
+  if (!isNonEmptyString((body as { type?: unknown }).type)) throw badRequest('A transform "type" is required.');
   const label =
     body._label ||
     `${body.type}${'table' in body && body.table ? ` on ${body.table}` : ''}${'column' in body && body.column ? `.${body.column}` : ''}`;
@@ -690,7 +904,9 @@ app.post('/api/v1/workspaces/:workspaceId/prep/redo', { preHandler: requireRole(
 app.post('/api/v1/workspaces/:workspaceId/prep/restore', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
   const { workspaceId } = request.params as { workspaceId: string };
   const { index } = (request.body || {}) as { index?: number };
-  const res = await restorePrepHistoryStep(workspaceId, Number(index ?? 0));
+  const idx = Number(index ?? 0);
+  if (!Number.isInteger(idx) || idx < 0) throw badRequest('index must be a non-negative integer');
+  const res = await restorePrepHistoryStep(workspaceId, idx);
   await revalidateWorkspaceRelationships(workspaceId).catch(() => undefined);
   return res;
 });
@@ -701,7 +917,7 @@ app.get('/api/v1/workspaces/:workspaceId/prep/ai-suggestions', { preHandler: req
   return getDynamicPowerQuerySuggestions(workspaceId);
 });
 
-app.post('/api/v1/workspaces/:workspaceId/prep/ai-transform', { preHandler: requireRole(['admin', 'editor']) }, async (request, reply) => {
+app.post('/api/v1/workspaces/:workspaceId/prep/ai-transform', withAiLimit(['admin', 'editor']), async (request, reply) => {
   const { workspaceId } = request.params as { workspaceId: string };
   const { prompt, table } = (request.body || {}) as { prompt?: string; table?: string };
   if (!prompt || !prompt.trim()) return reply.code(400).send({ error: 'Transform prompt is required' });
@@ -761,6 +977,8 @@ app.post('/api/v1/workspaces/:workspaceId/connections/test', { preHandler: requi
 app.post('/api/v1/workspaces/:workspaceId/connections', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
   const { workspaceId } = request.params as { workspaceId: string };
   const body = request.body as Omit<ExternalConnection, 'id' | 'workspaceId' | 'createdAt'> & { importTables?: string[] };
+  if (!isNonEmptyString(body.name) || !isNonEmptyString(body.type)) throw badRequest('Connection name and type are required.');
+  if (!['postgres', 'mysql', 'sqlite'].includes(String(body.type))) throw badRequest('Connection type must be postgres, mysql or sqlite.');
   const conn: ExternalConnection = {
     id: newId('conn'),
     workspaceId,
@@ -849,15 +1067,16 @@ app.post('/api/v1/workspaces/:workspaceId/relationships', { preHandler: requireR
 });
 
 app.delete('/api/v1/workspaces/:workspaceId/relationships/:relId', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
-  const { relId } = request.params as { relId: string };
-  store.data.relationships = store.data.relationships.filter((r) => r.id !== relId);
+  const { workspaceId, relId } = request.params as { workspaceId: string; relId: string };
+  store.data.relationships = store.data.relationships.filter((r) => !(r.workspaceId === workspaceId && r.id === relId));
   store.save();
   return { ok: true };
 });
 
-app.put('/api/v1/workspaces/:workspaceId/model/positions', { preHandler: requireAuth }, async (request) => {
+app.put('/api/v1/workspaces/:workspaceId/model/positions', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
   const { workspaceId } = request.params as { workspaceId: string };
   const positions = request.body as TableNodePosition[];
+  if (!Array.isArray(positions)) throw badRequest('positions must be an array');
   store.data.nodePositions[workspaceId] = positions;
   store.save();
   return { ok: true };
@@ -878,8 +1097,8 @@ app.post('/api/v1/workspaces/:workspaceId/measures', { preHandler: requireRole([
 });
 
 app.delete('/api/v1/workspaces/:workspaceId/measures/:id', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
-  const { id } = request.params as { id: string };
-  store.data.measures = store.data.measures.filter((m) => m.id !== id);
+  const { workspaceId, id } = request.params as { workspaceId: string; id: string };
+  store.data.measures = store.data.measures.filter((m) => !(m.workspaceId === workspaceId && m.id === id));
   store.save();
   return { ok: true };
 });
@@ -891,34 +1110,37 @@ app.delete('/api/v1/workspaces/:workspaceId/measures/:id', { preHandler: require
 app.post('/api/v1/workspaces/:workspaceId/query/visual', { preHandler: requireAuth }, async (request) => {
   const { workspaceId } = request.params as { workspaceId: string };
   const ast = request.body as VisualQueryAST;
+  const rls = getActiveRlsRulesForUser(workspaceId, request.authUser);
   const sql = compileVisualQuery(workspaceId, ast);
   const isRawBrowse = (!ast.dimensions || ast.dimensions.length === 0) && (!ast.metrics || ast.metrics.length === 0);
   if (isRawBrowse) {
     const countSql = compileVisualCountQuery(workspaceId, ast);
     const [res, cntRes] = await Promise.all([
-      runRawSql(workspaceId, sql, { maxRows: Math.min(5000, ast.limit || 1000) }),
-      runRawSql(workspaceId, countSql, { maxRows: 1 })
+      runRawSql(workspaceId, sql, { maxRows: Math.min(5000, ast.limit || 1000), rls }),
+      runRawSql(workspaceId, countSql, { maxRows: 1, rls })
     ]);
     return {
       ...res,
       totalSourceRows: Number(cntRes.rows[0]?.cnt ?? res.rowCount)
     };
   }
-  return runRawSql(workspaceId, sql);
+  return runRawSql(workspaceId, sql, { rls });
 });
 
 app.post('/api/v1/workspaces/:workspaceId/query/sql', { preHandler: requireAuth }, async (request) => {
   const { workspaceId } = request.params as { workspaceId: string };
   const { sql, filters } = request.body as {
-    sql: string;
-    filters?: { column: string; values: string[]; table?: string }[];
+    sql?: unknown;
+    filters?: unknown;
   };
-  const rlsFilters = getActiveRlsFiltersForUser(workspaceId, request.authUser);
-  const combined = [...(filters || []), ...rlsFilters];
-  if (combined.length > 0) {
-    return runDashboardFilteredSql(workspaceId, sql, combined);
+  if (!isNonEmptyString(sql)) throw badRequest('SQL query is required.');
+  const cleanFilters = parseFilters(filters);
+  // Row-level security is enforced inside the engine (per-connection TEMP VIEWs), whatever the SQL looks like.
+  const rls = getActiveRlsRulesForUser(workspaceId, request.authUser);
+  if (cleanFilters.length > 0) {
+    return runDashboardFilteredSql(workspaceId, sql, cleanFilters, { rls });
   }
-  return runRawSql(workspaceId, sql);
+  return runRawSql(workspaceId, sql, { rls });
 });
 
 app.post('/api/v1/workspaces/:workspaceId/query/dax', { preHandler: requireAuth }, async (request, reply) => {
@@ -965,12 +1187,16 @@ app.post('/api/v1/workspaces/:workspaceId/questions', { preHandler: requireRole(
 });
 
 app.put('/api/v1/workspaces/:workspaceId/questions/:id', { preHandler: requireRole(['admin', 'editor']) }, async (request, reply) => {
-  const { id } = request.params as { id: string };
-  const idx = store.data.questions.findIndex((q) => q.id === id);
+  const { workspaceId, id } = request.params as { workspaceId: string; id: string };
+  const idx = store.data.questions.findIndex((q) => q.id === id && q.workspaceId === workspaceId);
   if (idx === -1) return reply.code(404).send({ error: 'Question not found' });
+  const existing = store.data.questions[idx];
   store.data.questions[idx] = {
-    ...store.data.questions[idx],
+    ...existing,
     ...(request.body as Partial<SavedQuestion>),
+    id: existing.id,
+    workspaceId: existing.workspaceId,
+    createdAt: existing.createdAt,
     updatedAt: new Date().toISOString()
   };
   store.save();
@@ -978,8 +1204,8 @@ app.put('/api/v1/workspaces/:workspaceId/questions/:id', { preHandler: requireRo
 });
 
 app.delete('/api/v1/workspaces/:workspaceId/questions/:id', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
-  const { id } = request.params as { id: string };
-  store.data.questions = store.data.questions.filter((q) => q.id !== id);
+  const { workspaceId, id } = request.params as { workspaceId: string; id: string };
+  store.data.questions = store.data.questions.filter((q) => !(q.workspaceId === workspaceId && q.id === id));
   store.save();
   return { ok: true };
 });
@@ -1015,7 +1241,8 @@ app.get('/api/v1/workspaces/:workspaceId/dashboards/:id', { preHandler: requireA
     })
   };
 
-  // Also include distinct slicer values for fast dashboard load
+  // Also include distinct slicer values for fast dashboard load (row-level security applies to these too)
+  const rls = getActiveRlsRulesForUser(workspaceId, request.authUser);
   const slicerValues: Record<string, string[]> = {};
   for (const page of enrichedDash.pages) {
     for (const sl of page.slicers) {
@@ -1025,13 +1252,15 @@ app.get('/api/v1/workspaces/:workspaceId/dashboards/:id', { preHandler: requireA
           const realCol = sl.column.slice('__month__:'.length);
           const res = await runRawSql(
             workspaceId,
-            `SELECT DISTINCT strftime(TRY_CAST(${quoteIdent(realCol)} AS DATE), '%Y-%m') AS v FROM ${quoteIdent(sl.table)} WHERE TRY_CAST(${quoteIdent(realCol)} AS DATE) IS NOT NULL ORDER BY 1 DESC LIMIT 200`
+            `SELECT DISTINCT strftime(TRY_CAST(${quoteIdent(realCol)} AS DATE), '%Y-%m') AS v FROM ${quoteIdent(sl.table)} WHERE TRY_CAST(${quoteIdent(realCol)} AS DATE) IS NOT NULL ORDER BY 1 DESC LIMIT 200`,
+            { rls }
           );
           slicerValues[sl.column] = res.rows.map((r) => String(r.v));
         } else {
           const res = await runRawSql(
             workspaceId,
-            `SELECT DISTINCT CAST(${quoteIdent(sl.column)} AS VARCHAR) AS v FROM ${quoteIdent(sl.table)} WHERE ${quoteIdent(sl.column)} IS NOT NULL ORDER BY 1 LIMIT 2000`
+            `SELECT DISTINCT CAST(${quoteIdent(sl.column)} AS VARCHAR) AS v FROM ${quoteIdent(sl.table)} WHERE ${quoteIdent(sl.column)} IS NOT NULL ORDER BY 1 LIMIT 2000`,
+            { rls }
           );
           slicerValues[sl.column] = res.rows.map((r) => String(r.v));
         }
@@ -1074,12 +1303,18 @@ app.post('/api/v1/workspaces/:workspaceId/dashboards', { preHandler: requireRole
 });
 
 app.put('/api/v1/workspaces/:workspaceId/dashboards/:id', { preHandler: requireRole(['admin', 'editor']) }, async (request, reply) => {
-  const { id } = request.params as { id: string };
-  const idx = store.data.dashboards.findIndex((d) => d.id === id);
+  const { workspaceId, id } = request.params as { workspaceId: string; id: string };
+  const idx = store.data.dashboards.findIndex((d) => d.id === id && d.workspaceId === workspaceId);
   if (idx === -1) return reply.code(404).send({ error: 'Dashboard not found' });
+  const patch = request.body as Partial<Dashboard>;
+  if (patch.pages !== undefined && !Array.isArray(patch.pages)) throw badRequest('pages must be an array');
+  const existing = store.data.dashboards[idx];
   store.data.dashboards[idx] = {
-    ...store.data.dashboards[idx],
-    ...(request.body as Partial<Dashboard>),
+    ...existing,
+    ...patch,
+    id: existing.id,
+    workspaceId: existing.workspaceId,
+    createdAt: existing.createdAt,
     updatedAt: new Date().toISOString()
   };
   store.save();
@@ -1087,8 +1322,9 @@ app.put('/api/v1/workspaces/:workspaceId/dashboards/:id', { preHandler: requireR
 });
 
 app.delete('/api/v1/workspaces/:workspaceId/dashboards/:id', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
-  const { id } = request.params as { id: string };
-  store.data.dashboards = store.data.dashboards.filter((d) => d.id !== id);
+  const { workspaceId, id } = request.params as { workspaceId: string; id: string };
+  store.data.dashboards = store.data.dashboards.filter((d) => !(d.workspaceId === workspaceId && d.id === id));
+  store.data.shareLinks = store.data.shareLinks.filter((sh) => !(sh.workspaceId === workspaceId && sh.dashboardId === id));
   store.save();
   return { ok: true };
 });
@@ -1121,7 +1357,7 @@ app.delete('/api/v1/workspaces/:workspaceId/agent/sessions', { preHandler: requi
   return { ok: true };
 });
 
-app.post('/api/v1/workspaces/:workspaceId/agent/start', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
+app.post('/api/v1/workspaces/:workspaceId/agent/start', withAiLimit(['admin', 'editor']), async (request) => {
   const { workspaceId } = request.params as { workspaceId: string };
   const { clientBrief } = request.body as { clientBrief: string };
   let effectiveBrief = (clientBrief || '').trim();
@@ -1153,8 +1389,9 @@ app.post('/api/v1/agent/:sessionId/stage3-build', { preHandler: requireRole(['ad
   return buildDashboardAndInterpretStage45(sessionId, items || [], dashboardName);
 });
 
-app.post('/api/v1/ai/ask', { preHandler: requireAuth }, async (request) => {
+app.post('/api/v1/ai/ask', withAiLimit(), async (request) => {
   const body = request.body as AskAIRequest;
+  if (!isNonEmptyString(body.workspaceId) || !isNonEmptyString(body.question)) throw badRequest('workspaceId and question are required.');
   return askAnythingAI(body, request.authUser?.email);
 });
 
@@ -1163,24 +1400,27 @@ app.get('/api/v1/workspaces/:workspaceId/ai/starters', { preHandler: requireAuth
   return { prompts: await getStarterPromptsForWorkspace(workspaceId) };
 });
 
-app.post('/api/v1/ai/sql-generate', { preHandler: requireAuth }, async (request) => {
+app.post('/api/v1/ai/sql-generate', withAiLimit(), async (request) => {
   const { workspaceId, prompt } = request.body as { workspaceId: string; prompt: string };
+  if (!isNonEmptyString(workspaceId) || !isNonEmptyString(prompt)) throw badRequest('workspaceId and prompt are required.');
   return generateSqlWithAI(workspaceId, prompt, request.authUser?.email);
 });
 
-app.post('/api/v1/ai/sql-debug', { preHandler: requireAuth }, async (request) => {
+app.post('/api/v1/ai/sql-debug', withAiLimit(), async (request) => {
   const { workspaceId, sql, error } = request.body as { workspaceId: string; sql: string; error: string };
+  if (!isNonEmptyString(workspaceId) || !isNonEmptyString(sql)) throw badRequest('workspaceId and sql are required.');
   return debugSqlWithAI(workspaceId, sql, error, request.authUser?.email);
 });
 
-app.post('/api/v1/ai/summarize', { preHandler: requireAuth }, async (request) => {
+app.post('/api/v1/ai/summarize', withAiLimit(), async (request) => {
   const { workspaceId, title, rows, columns } = request.body as {
     workspaceId: string;
     title: string;
     rows: Record<string, unknown>[];
     columns: { name: string; type: string }[];
   };
-  return summarizeDataWithAI(workspaceId, title, rows || [], columns || [], request.authUser?.email);
+  if (!isNonEmptyString(workspaceId)) throw badRequest('workspaceId is required.');
+  return summarizeDataWithAI(workspaceId, title, Array.isArray(rows) ? rows.slice(0, 500) : [], Array.isArray(columns) ? columns : [], request.authUser?.email);
 });
 
 app.get('/api/v1/workspaces/:workspaceId/search', { preHandler: requireAuth }, async (request) => {
@@ -1201,6 +1441,7 @@ app.get('/api/v1/workspaces/:workspaceId/glossary', { preHandler: requireAuth },
 app.post('/api/v1/workspaces/:workspaceId/glossary', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
   const { workspaceId } = request.params as { workspaceId: string };
   const body = request.body as Omit<GlossaryTerm, 'id' | 'workspaceId' | 'createdAt'>;
+  if (!isNonEmptyString(body.term) || !isNonEmptyString(body.definition)) throw badRequest('term and definition are required.');
   const term: GlossaryTerm = {
     id: newId('gl'),
     workspaceId,
@@ -1216,8 +1457,8 @@ app.post('/api/v1/workspaces/:workspaceId/glossary', { preHandler: requireRole([
 });
 
 app.delete('/api/v1/workspaces/:workspaceId/glossary/:id', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
-  const { id } = request.params as { id: string };
-  store.data.glossary = store.data.glossary.filter((g) => g.id !== id);
+  const { workspaceId, id } = request.params as { workspaceId: string; id: string };
+  store.data.glossary = store.data.glossary.filter((g) => !(g.workspaceId === workspaceId && g.id === id));
   store.save();
   return { ok: true };
 });
@@ -1226,8 +1467,11 @@ app.delete('/api/v1/workspaces/:workspaceId/glossary/:id', { preHandler: require
 // AI Governance, Audit Logs & Usage Stats + Official MCP Server & Agent API
 // ============================================================================
 
-app.get('/api/v1/ai/governance', { preHandler: requireAuth }, async () => {
-  const logs = store.data.aiAuditLogs;
+app.get('/api/v1/ai/governance', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
+  // Only audit entries from workspaces this user can open
+  const logs = store.data.aiAuditLogs.filter(
+    (l) => request.authUser?.role === 'admin' || !l.workspaceId || canAccessWorkspace(request.authUser, l.workspaceId)
+  );
   const bySourceMap = new Map<string, number>();
   const byDayMap = new Map<string, { conversations: number; tokens: number }>();
 
@@ -1252,15 +1496,18 @@ app.get('/api/v1/ai/governance', { preHandler: requireAuth }, async () => {
   };
 });
 
-app.put('/api/v1/ai/governance', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
+app.put('/api/v1/ai/governance', { preHandler: requireRole(['admin']) }, async (request) => {
   const patch = request.body as Partial<AIGovernanceSettings>;
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw badRequest('Governance settings must be an object');
   store.data.aiGovernance = { ...store.data.aiGovernance, ...patch };
   store.save();
   return store.data.aiGovernance;
 });
 
-app.get('/api/v1/agent-keys', { preHandler: requireAuth }, async () =>
-  store.data.agentApiKeys.map(({ secretHash: _, rawTokenPreview: __, ...clean }) => clean)
+app.get('/api/v1/agent-keys', { preHandler: requireRole(['admin', 'editor']) }, async (request) =>
+  store.data.agentApiKeys
+    .filter((k) => canAccessWorkspace(request.authUser, k.workspaceId))
+    .map(({ secretHash: _, rawTokenPreview: __, ...clean }) => clean)
 );
 
 app.post('/api/v1/agent-keys', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
@@ -1269,6 +1516,11 @@ app.post('/api/v1/agent-keys', { preHandler: requireRole(['admin', 'editor']) },
     workspaceId: string;
     scopes?: ('read_schema' | 'run_sql' | 'manage_content')[];
   };
+  if (!isNonEmptyString(workspaceId)) throw badRequest('workspaceId is required for an agent key.');
+  const validScopes = ['read_schema', 'run_sql', 'manage_content'];
+  if (scopes !== undefined && (!Array.isArray(scopes) || scopes.some((sc) => !validScopes.includes(sc)))) {
+    throw badRequest(`scopes must be a list of: ${validScopes.join(', ')}`);
+  }
   const rawSecret = `wtbi_${crypto.randomBytes(18).toString('hex')}`;
   const entry = {
     id: newId('key'),
@@ -1285,18 +1537,45 @@ app.post('/api/v1/agent-keys', { preHandler: requireRole(['admin', 'editor']) },
   return { key: clean, rawSecret };
 });
 
-app.delete('/api/v1/agent-keys/:id', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
+app.delete('/api/v1/agent-keys/:id', { preHandler: requireRole(['admin', 'editor']) }, async (request, reply) => {
   const { id } = request.params as { id: string };
+  const key = store.data.agentApiKeys.find((k) => k.id === id);
+  if (!key || !canAccessWorkspace(request.authUser, key.workspaceId)) return reply.code(404).send({ error: 'Agent key not found' });
   store.data.agentApiKeys = store.data.agentApiKeys.filter((k) => k.id !== id);
   store.save();
   return { ok: true };
 });
 
 // Official Model Context Protocol (MCP) JSON-RPC 2.0 Endpoint
+/**
+ * MCP callers authenticate with an Agent API key ("Authorization: Bearer wtbi_..."), created in AI Governance.
+ * A key is bound to one workspace and its scopes; there is no unauthenticated access.
+ */
+function authenticateAgentKey(header: string | undefined): (typeof store.data.agentApiKeys)[number] | null {
+  if (!header || !header.startsWith('Bearer ')) return null;
+  const raw = header.slice('Bearer '.length).trim();
+  if (!raw.startsWith('wtbi_') || raw.length < 20) return null;
+  const prefix = raw.slice(0, 12) + '...';
+  for (const k of store.data.agentApiKeys) {
+    if (k.keyPrefix === prefix && verifyPassword(raw, k.secretHash)) return k;
+  }
+  return null;
+}
+
 app.post('/api/v1/mcp', async (request, reply) => {
   if (!store.data.aiGovernance.enableMcpServer) {
     return reply.code(403).send({ error: 'MCP server is disabled in AI Governance settings.' });
   }
+  const retryAfter = mcpLimiter.hit(`mcp:${request.ip}`);
+  if (retryAfter > 0) return reply.code(429).send({ error: `Too many requests. Try again in ${retryAfter} seconds.` });
+  const agentKey = authenticateAgentKey(request.headers.authorization);
+  if (!agentKey) {
+    return reply.code(401).send({ error: 'MCP requires an Agent API key: send "Authorization: Bearer wtbi_..." (create one in AI Governance).' });
+  }
+  if (!store.data.workspaces.some((w) => w.id === agentKey.workspaceId)) {
+    return reply.code(403).send({ error: 'The workspace for this Agent API key no longer exists.' });
+  }
+  const keyScopes = new Set<string>(agentKey.scopes || []);
   const rpc = request.body as { jsonrpc?: string; id?: unknown; method?: string; params?: Record<string, unknown> };
   const id = rpc?.id ?? null;
 
@@ -1360,11 +1639,22 @@ app.post('/api/v1/mcp', async (request, reply) => {
     const args = ((rpc.params as { arguments?: Record<string, unknown> })?.arguments || {}) as Record<string, string>;
     const started = performance.now();
     try {
+      // Every tool is pinned to the key's workspace; another workspaceId is refused, never silently used.
+      if (args.workspaceId && args.workspaceId !== agentKey.workspaceId) {
+        throw new Error('This Agent API key is not authorised for that workspace.');
+      }
+      const needScope = (scope: string) => {
+        if (!keyScopes.has(scope)) throw new Error(`This Agent API key lacks the "${scope}" scope.`);
+      };
       let payload: unknown;
       if (toolName === 'list_workspaces') {
-        payload = store.data.workspaces;
+        needScope('read_schema');
+        payload = store.data.workspaces
+          .filter((w) => w.id === agentKey.workspaceId)
+          .map(({ id: wid, name, clientName, description, industry }) => ({ id: wid, name, clientName, description, industry }));
       } else if (toolName === 'get_semantic_schema') {
-        const wsId = args.workspaceId || store.data.workspaces[0]?.id || 'ws_demo_retail';
+        needScope('read_schema');
+        const wsId = agentKey.workspaceId;
         payload = {
           tables: await getAllTableSchemas(wsId),
           relationships: store.data.relationships.filter((r) => r.workspaceId === wsId),
@@ -1372,16 +1662,19 @@ app.post('/api/v1/mcp', async (request, reply) => {
           glossary: store.data.glossary.filter((g) => g.workspaceId === wsId)
         };
       } else if (toolName === 'run_duckdb_sql') {
-        const wsId = args.workspaceId || store.data.workspaces[0]?.id || 'ws_demo_retail';
-        payload = await runRawSql(wsId, args.sql);
+        needScope('run_sql');
+        if (!isNonEmptyString(args.sql)) throw new Error('sql is required.');
+        payload = await runRawSql(agentKey.workspaceId, args.sql);
       } else if (toolName === 'ask_wonderbot') {
-        const wsId = args.workspaceId || store.data.workspaces[0]?.id || 'ws_demo_retail';
-        payload = await askAnythingAI({ workspaceId: wsId, question: args.question }, 'mcp-agent@wondertech.bi');
+        needScope('run_sql');
+        if (!isNonEmptyString(args.question)) throw new Error('question is required.');
+        payload = await askAnythingAI({ workspaceId: agentKey.workspaceId, question: args.question }, 'mcp-agent@wondertech.bi');
       } else {
         throw new Error(`Unknown MCP tool: ${toolName}`);
       }
+      agentKey.lastUsedAt = new Date().toISOString();
       recordAIAudit({
-        workspaceId: args.workspaceId || 'ws_demo_retail',
+        workspaceId: agentKey.workspaceId,
         userEmail: 'mcp-agent@wondertech.bi',
         source: 'mcp',
         prompt: `MCP ${toolName}`,
@@ -1439,7 +1732,7 @@ app.get('/api/v1/workspaces/:workspaceId/export/project', { preHandler: requireA
 });
 
 app.post('/api/v1/workspaces/import/project', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
-  return importWorkspaceProjectBundle(request.body as Record<string, unknown>);
+  return importWorkspaceProjectBundle(request.body as Record<string, unknown>, request.authUser?.id);
 });
 
 // Delivery Mode 4: Live Hosted Client Share Links & Embeds
@@ -1458,16 +1751,19 @@ app.post('/api/v1/workspaces/:workspaceId/dashboards/:id/share', { preHandler: r
     expiresInDays?: number;
     allowExport?: boolean;
   };
-  const dash = store.data.dashboards.find((d) => d.id === id);
+  const dash = store.data.dashboards.find((d) => d.id === id && d.workspaceId === workspaceId);
+  if (!dash) throw new HttpError(404, 'Dashboard not found');
+  const days = expiresInDays === undefined || expiresInDays === null ? undefined : Number(expiresInDays);
+  if (days !== undefined && (!Number.isFinite(days) || days <= 0 || days > 3650)) throw badRequest('expiresInDays must be between 1 and 3650');
   const link = {
     id: newId('sh'),
     token: crypto.randomBytes(12).toString('hex'),
     workspaceId,
     dashboardId: id,
-    title: title || dash?.name || 'Client Report',
+    title: (typeof title === 'string' && title.trim()) || dash.name || 'Client Report',
     hasPassword: Boolean(password && password.trim()),
     passwordHash: password && password.trim() ? hashPassword(password.trim()) : undefined,
-    expiresAt: expiresInDays ? new Date(Date.now() + expiresInDays * 86400000).toISOString() : undefined,
+    expiresAt: days ? new Date(Date.now() + days * 86400000).toISOString() : undefined,
     allowExport: allowExport ?? true,
     createdAt: new Date().toISOString()
   };
@@ -1477,8 +1773,10 @@ app.post('/api/v1/workspaces/:workspaceId/dashboards/:id/share', { preHandler: r
   return clean;
 });
 
-app.delete('/api/v1/shares/:id', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
+app.delete('/api/v1/shares/:id', { preHandler: requireRole(['admin', 'editor']) }, async (request, reply) => {
   const { id } = request.params as { id: string };
+  const link = store.data.shareLinks.find((sh) => sh.id === id);
+  if (!link || !canAccessWorkspace(request.authUser, link.workspaceId)) return reply.code(404).send({ error: 'Share link not found' });
   store.data.shareLinks = store.data.shareLinks.filter((s) => s.id !== id);
   store.save();
   return { ok: true };
@@ -1491,29 +1789,38 @@ app.post('/api/v1/public/share/:token', async (request, reply) => {
     password?: string;
     filters?: { column: string; values: string[] }[];
   };
-  const share = store.data.shareLinks.find((s) => s.token === token);
+  const share = typeof token === 'string' && token.length <= 128 ? store.data.shareLinks.find((s) => s.token === token) : undefined;
   if (!share) return reply.code(404).send({ error: 'Share link not found or revoked' });
   if (share.expiresAt && new Date(share.expiresAt).getTime() < Date.now()) {
     return reply.code(410).send({ error: 'This client share link has expired' });
   }
   if (share.hasPassword) {
     if (!password) return reply.code(401).send({ requiresPassword: true, title: share.title, branding: store.data.branding });
-    if (!share.passwordHash || !verifyPassword(password, share.passwordHash)) {
+    const limiterKey = `share:${request.ip}|${share.id}`;
+    const retryAfter = shareUnlockLimiter.hit(limiterKey);
+    if (retryAfter > 0) {
+      reply.header('Retry-After', String(retryAfter));
+      return reply.code(429).send({ requiresPassword: true, error: `Too many attempts. Try again in ${retryAfter} seconds.`, title: share.title });
+    }
+    if (typeof password !== 'string' || !share.passwordHash || !verifyPassword(password, share.passwordHash)) {
       return reply.code(401).send({ requiresPassword: true, error: 'Incorrect password', title: share.title, branding: store.data.branding });
     }
+    shareUnlockLimiter.reset(limiterKey);
   }
 
-  const dash = store.data.dashboards.find((d) => d.id === share.dashboardId);
+  // A share only ever exposes its own dashboard, from its own workspace.
+  const dash = store.data.dashboards.find((d) => d.id === share.dashboardId && d.workspaceId === share.workspaceId);
   if (!dash) return reply.code(404).send({ error: 'Dashboard no longer exists' });
+  const publicFilters = parseFilters(filters);
 
   const cardResults: Record<string, unknown> = {};
   for (const page of dash.pages) {
     for (const card of page.cards) {
       if (card.kind !== 'question' || !card.questionId) continue;
-      const q = store.data.questions.find((x) => x.id === card.questionId);
+      const q = store.data.questions.find((x) => x.id === card.questionId && x.workspaceId === share.workspaceId);
       if (!q) continue;
       try {
-        const res = await runDashboardFilteredSql(share.workspaceId, q.sql, filters || []);
+        const res = await runDashboardFilteredSql(share.workspaceId, q.sql, publicFilters);
         cardResults[card.id] = { question: q, result: res };
       } catch {
         // skip
@@ -1651,12 +1958,19 @@ app.delete('/api/v1/workspaces/:workspaceId/rls/:ruleId', { preHandler: requireR
 
 app.get('/api/v1/workspaces/:workspaceId/cloud-sources', { preHandler: requireAuth }, async (request) => {
   const { workspaceId } = request.params as { workspaceId: string };
-  return store.data.cloudSources.filter((c) => c.workspaceId === workspaceId);
+  // Never send stored auth headers (API tokens) back to the browser
+  return store.data.cloudSources
+    .filter((c) => c.workspaceId === workspaceId)
+    .map((c) => ({ ...c, authHeader: c.authHeader ? '********' : undefined }));
 });
 
 app.post('/api/v1/workspaces/:workspaceId/cloud-sources', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
   const { workspaceId } = request.params as { workspaceId: string };
   const body = request.body as Omit<CloudConnectorSource, 'id' | 'workspaceId' | 'createdAt'>;
+  if (!isNonEmptyString(body.url) || !isNonEmptyString(body.kind)) throw badRequest('Connector kind and url are required.');
+  await assertPublicHttpUrl(body.url.trim()).catch((err: Error) => {
+    throw badRequest(err.message);
+  });
   const src: CloudConnectorSource = {
     ...body,
     id: newId('cloud'),
@@ -1666,7 +1980,7 @@ app.post('/api/v1/workspaces/:workspaceId/cloud-sources', { preHandler: requireR
   store.data.cloudSources.unshift(src);
   store.save();
   const synced = await syncCloudSource(src);
-  return { source: src, synced };
+  return { source: { ...src, authHeader: src.authHeader ? '********' : undefined }, synced };
 });
 
 app.post('/api/v1/workspaces/:workspaceId/cloud-sources/:srcId/sync', { preHandler: requireRole(['admin', 'editor']) }, async (request, reply) => {
@@ -1674,7 +1988,7 @@ app.post('/api/v1/workspaces/:workspaceId/cloud-sources/:srcId/sync', { preHandl
   const src = store.data.cloudSources.find((c) => c.workspaceId === workspaceId && c.id === srcId);
   if (!src) return reply.code(404).send({ error: 'Cloud source not found' });
   const synced = await syncCloudSource(src);
-  return { source: src, synced };
+  return { source: { ...src, authHeader: src.authHeader ? '********' : undefined }, synced };
 });
 
 app.delete('/api/v1/workspaces/:workspaceId/cloud-sources/:srcId', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
@@ -1700,10 +2014,6 @@ if (fs.existsSync(webDistPath)) {
   });
 }
 
-app.setErrorHandler((err: Error & { statusCode?: number }, _request, reply) => {
-  const code = err.statusCode && err.statusCode >= 400 ? err.statusCode : 500;
-  reply.code(code).send({ error: err.message || 'Internal server error' });
-});
 
 // One-time repair of saved period-over-period KPIs (any workspace / dataset): MoM, QoQ and YoY
 // must be a % change, not a raw difference of the latest two periods.
@@ -1736,9 +2046,18 @@ app.setErrorHandler((err: Error & { statusCode?: number }, _request, reply) => {
   }
 }
 
+if (IS_PRODUCTION) {
+  const defaultAdmin = store.data.users.find((u) => u.email.toLowerCase() === 'admin@wondertech.bi');
+  if (defaultAdmin && verifyPassword('admin123', defaultAdmin.passwordHash)) {
+    console.warn('⚠  SECURITY: the default admin@wondertech.bi / admin123 account is still active. Change its password or delete it now.');
+  }
+}
+
 app.listen({ port: PORT, host: HOST }).then(async () => {
-  // Background: flag legacy fan-out relationships so they are never used for joins
+  // Background: flag legacy fan-out relationships so they are never used for joins,
+  // and drop dry-run staging tables orphaned by a crash or restart.
   for (const ws of store.data.workspaces) {
+    await executeStatement(ws.id, 'DROP SCHEMA IF EXISTS _wt_preview CASCADE').catch(() => undefined);
     try {
       const rels = await revalidateWorkspaceRelationships(ws.id);
       const bad = rels.filter((r) => r.valid === false).length;
@@ -1749,5 +2068,5 @@ app.listen({ port: PORT, host: HOST }).then(async () => {
   }
   startAlertScheduler();
   console.log(`\n🚀 WonderTech BI API running at http://localhost:${PORT}`);
-  console.log(`   Default Login: admin@wondertech.bi / admin123`);
+  if (!IS_PRODUCTION) console.log(`   Default Login: admin@wondertech.bi / admin123`);
 });
