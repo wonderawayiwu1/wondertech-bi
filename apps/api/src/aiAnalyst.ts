@@ -53,6 +53,20 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import {
+  metricSql as metricSqlFor,
+  breakdownSql as breakdownSqlFor,
+  getSemanticModel,
+  certifyPlanItem,
+  computeMetrics,
+  semanticPromptSection,
+  findUnsupportedNumbers,
+  enforceMandatoryFilters,
+  detectJoinFanout,
+  type MetricComputation,
+  type SemanticModel
+} from './semanticEngine.js';
+
 /** Map packs shipped with the web app (apps/web/public/geo/manifest.json, copied to web/dist/geo). */
 function loadMapPacks(): { id: string; label: string; regions: string[] }[] {
   const here = path.dirname(fileURLToPath(import.meta.url));
@@ -830,6 +844,37 @@ function buildDeterministicAnalysisPlan(
 }
 
 /** Propose canonical business measures from real column names (works for Olist-style data too). */
+/** Certified semantic metrics as reusable model measures (single-table aggregates only). */
+function certifiedMeasures(workspaceId: string, model: SemanticModel, existing: CalculatedMeasure[]): CalculatedMeasure[] {
+  const out: CalculatedMeasure[] = [];
+  const taken = (name: string) => existing.some((m) => m.name.toLowerCase() === name.toLowerCase());
+  const wanted = ['valid_orders', 'units_sold', 'gross_sales', 'discount_amount', 'net_sales', 'refunds_total', 'marketing_spend'];
+  for (const id of wanted) {
+    const m = model.metrics.find((x) => x.id === id);
+    if (!m || !m.aggregateSql || !m.table || taken(m.name)) continue;
+    // Qualify columns with the table so the measure can be used in joined queries without ambiguity
+    const cols = new Set(m.sourceColumns);
+    const expr = m.aggregateSql.replace(/"([^"]+)"/g, (whole, c: string) => (cols.has(c) ? `${quoteIdent(m.table!)}.${whole}` : whole));
+    out.push({
+      id: newId('m'),
+      workspaceId,
+      name: m.name,
+      tableName: m.table,
+      expression: expr,
+      format: m.numberFormat === 'currency' ? 'currency' : m.numberFormat === 'percent' ? 'percent' : 'integer',
+      description: `Certified: ${m.formula}`,
+      createdAt: new Date().toISOString()
+    });
+  }
+  const aov = model.metrics.find((x) => x.id === 'avg_order_value');
+  const net = out.find((x) => /net sales/i.test(x.name));
+  const ord = out.find((x) => /orders$/i.test(x.name));
+  if (aov && net && ord && !taken(aov.name)) {
+    out.push({ id: newId('m'), workspaceId, name: aov.name, tableName: net.tableName, expression: `(${net.expression}) / NULLIF(${ord.expression}, 0)`, format: 'currency', description: `Certified: ${aov.formula}`, createdAt: new Date().toISOString() });
+  }
+  return out;
+}
+
 function proposeBusinessMeasures(workspaceId: string, schemas: TableSchema[], existing: CalculatedMeasure[]): CalculatedMeasure[] {
   const fact = pickFactTable(schemas);
   if (!fact) return [];
@@ -840,21 +885,24 @@ function proposeBusinessMeasures(workspaceId: string, schemas: TableSchema[], ex
   const add = (name: string, expression: string, format: CalculatedMeasure['format'], description: string) =>
     out.push({ id: newId('m'), workspaceId, name, tableName: fact.name, expression, format, description, createdAt: new Date().toISOString() });
 
+  const qty = col(/(qty|quantity|units)/i);
   const rev = col(/^(revenue|sales|total_sales|net_sales|amount|gmv|payment_value|price|total|total_amount)$/i) || col(/(revenue|sales|payment_value|amount|price)/i);
   const profit = col(/(profit|margin)/i);
   const cost = col(/(cost|cogs)/i);
   const freight = col(/(freight|shipping)/i);
-  const qty = col(/(qty|quantity|units)/i);
   const score = col(/(review_score|rating|score)/i);
   const orderKey = fact.columns.find((c) => /^(order_id|invoice_id|transaction_id|order_no|order_number)$/i.test(c.name));
 
-  if (rev && !has(/(gmv|total sales|revenue)/i)) add('Total Sales', `ROUND(SUM(${ref(rev.name)}), 2)`, 'currency', `Sum of ${rev.name}`);
+  const isUnitPrice = rev && /(unit_?price|^price$|selling_?price)/i.test(rev.name);
+  const salesExpr = rev && isUnitPrice && qty ? `${ref(qty.name)} * ${ref(rev.name)}` : rev ? ref(rev.name) : '';
+  if (rev && !has(/(gmv|total sales|revenue|net sales|gross sales)/i))
+    add('Total Sales', `ROUND(SUM(${salesExpr}), 2)`, 'currency', isUnitPrice && qty ? `Sum of ${qty.name} x ${rev.name}` : `Sum of ${rev.name}`);
   if (rev && profit && !has(/margin/i))
     add('Gross Margin %', `ROUND(100.0 * SUM(${ref(profit.name)}) / NULLIF(SUM(${ref(rev.name)}), 0), 2)`, 'percent', 'Profit as a share of sales');
   else if (rev && cost && !has(/margin/i))
     add('Gross Margin %', `ROUND(100.0 * (SUM(${ref(rev.name)}) - SUM(${ref(cost.name)})) / NULLIF(SUM(${ref(rev.name)}), 0), 2)`, 'percent', '(Sales - Cost) / Sales');
   if (rev && orderKey && !has(/(aov|average order)/i))
-    add('Average Order Value', `ROUND(SUM(${ref(rev.name)}) / NULLIF(COUNT(DISTINCT ${ref(orderKey.name)}), 0), 2)`, 'currency', `Sales per distinct ${orderKey.name}`);
+    add('Average Order Value', `ROUND(SUM(${salesExpr}) / NULLIF(COUNT(DISTINCT ${ref(orderKey.name)}), 0), 2)`, 'currency', `Sales per distinct ${orderKey.name}`);
   if (orderKey && !has(/order count|orders$/i))
     add('Order Count', `COUNT(DISTINCT ${ref(orderKey.name)})`, 'integer', `Distinct ${orderKey.name}`);
   if (rev && freight && !has(/freight/i))
@@ -925,6 +973,8 @@ async function verifyAndExecutePlanItem(
       };
     } catch (err) {
       lastError = err instanceof Error ? err.message : String(err);
+      // A statement the read-only layer refused (DROP, COPY, file reads...) is rejected, never "repaired" into something else.
+      if (/^(Only a single read-only|Reading files|Under row-level security|SQL has an unterminated)/.test(lastError)) break;
       if (!isLLMActive(aiCfg) || attempt === 2) break;
       // Auto-repair SQL using LLM with exact DuckDB error message
       try {
@@ -990,6 +1040,14 @@ export async function startAgentSession(workspaceId: string, clientBrief: string
   const fanOut = validatedRels.filter((r) => r.valid === false).length;
   if (fanOut > 0) notes.push(`${fanOut} relationship(s) would duplicate rows (many-to-many) and were switched off to keep totals correct.`);
   const proposedMeasures: CalculatedMeasure[] = [...liveMeasuresFor(workspaceId, schemas)];
+  // Certified metrics first (correct grain, filters and formulas), then generic suggestions for anything not covered.
+  try {
+    const model = await getSemanticModel(workspaceId);
+    proposedMeasures.push(...certifiedMeasures(workspaceId, model, proposedMeasures));
+    for (const w of model.warnings) notes.push(w);
+  } catch (err) {
+    notes.push(`Semantic metric inference failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
   proposedMeasures.push(...proposeBusinessMeasures(workspaceId, schemas, proposedMeasures));
   if (schemas.length === 0) notes.push('This workspace has no tables yet. Upload data in Data Hub first.');
 
@@ -1176,6 +1234,7 @@ export async function approveStage2ModelAndPlan(
 
   const schemas = await getAllTableSchemas(session.workspaceId);
   const aiCfg = store.data.aiSettings;
+  const model = await getSemanticModel(session.workspaceId);
   let draftItems: Omit<AgentPlanItem, 'verified'>[] = [];
 
   if (isLLMActive(aiCfg)) {
@@ -1184,7 +1243,7 @@ export async function approveStage2ModelAndPlan(
     const liveMeasures = measures.filter((m) =>
       [...m.expression.matchAll(/"([^"]+)"\s*\./g)].every((x) => tableNames.has(x[1].toLowerCase()))
     );
-    const schemaContext = buildSchemaPrompt(schemas, relationships, liveMeasures, glossary);
+    const schemaContext = buildSchemaPrompt(schemas, relationships, liveMeasures, glossary) + semanticPromptSection(model);
     const sections = splitBriefIntoDashboards(session.clientBrief);
     const pagePlan: NonNullable<AgentSession['pagePlan']> = [];
 
@@ -1282,16 +1341,23 @@ export async function approveStage2ModelAndPlan(
   }
 
   if (draftItems.length === 0) {
-    draftItems = buildDeterministicAnalysisPlan(schemas, relationships);
+    // Offline planner: certified metrics when the dataset is recognised, generic measures otherwise.
+    draftItems = semanticDeterministicPlan(model, schemas);
+    if (draftItems.length === 0) draftItems = buildDeterministicAnalysisPlan(schemas, relationships);
     if (draftItems.length === 0) {
       session.notes = [...(session.notes || []), 'No analysable tables found. Upload data in Data Hub first.'];
     }
   }
 
+  // Certify every planned visual against the semantic metric engine BEFORE executing it:
+  // certified KPIs use the engine's SQL, sales queries keep their mandatory filters, fan-out joins are caught.
+  const certification = await certifyItems(session.workspaceId, draftItems, model);
+  draftItems = certification.items;
+
   // Execute & verify every SQL query in DuckDB right now!
   const verifiedItems: AgentPlanItem[] = [];
   for (const item of draftItems) {
-    const verified = await verifyAndExecutePlanItem(session.workspaceId, item, schemas, relationships, aiCfg);
+    const verified = applyCertification(await verifyAndExecutePlanItem(session.workspaceId, item, schemas, relationships, aiCfg), certification);
     // Re-infer chartConfig accurately from actual returned columns if yFields empty
     if (verified.columns && verified.previewRows && (!verified.chartConfig.yFields || verified.chartConfig.yFields.length === 0)) {
       const { cardStyle, colorField, categoryColors, geoMap } = item.chartConfig;
@@ -1307,7 +1373,8 @@ export async function approveStage2ModelAndPlan(
   }
 
   // Pages driven by a slicer must not hard-code the selected entity (state, constituency, ...).
-  await removeHardcodedSlicerValues(session, verifiedItems, schemas, relationships, aiCfg);
+  // Certified metrics and the mandatory status filter are never stripped (they are definitions, not picks).
+  await removeHardcodedSlicerValues(session, verifiedItems, schemas, relationships, aiCfg, model);
   // Drill-through filters must point at a column that really holds the value (NDA -> party_alliance).
   for (const it of verifiedItems) {
     if (it.drillFilter) it.drillFilter = await resolveDrillFilter(session.workspaceId, it.drillFilter, schemas);
@@ -1330,24 +1397,52 @@ export async function buildDashboardAndInterpretStage45(
 
   const schemas = await getAllTableSchemas(session.workspaceId);
   const aiCfg = store.data.aiSettings;
+  const model = await getSemanticModel(session.workspaceId);
   const activeItems = approvedItems.filter((i) => i.approved);
 
-  // Re-verify any user-edited SQL
+  // Re-certify (an analyst may have edited SQL in the review step) and re-verify every item.
+  // A certified KPI whose SQL the analyst changed keeps the analyst's SQL but loses its certification.
+  const toCertify = activeItems.map((it) => {
+    if (it.calculation && it.sql.replace(/\s+/g, ' ') !== it.calculation.sql.replace(/\s+/g, ' ')) {
+      return { ...it, calculation: undefined, accuracyNotes: [...(it.accuracyNotes || []), 'SQL edited by the analyst during review: not a certified metric.'], __userEdited: true };
+    }
+    return it;
+  });
+  const certification = await certifyItems(
+    session.workspaceId,
+    toCertify.map((it) => ((it as { __userEdited?: boolean }).__userEdited ? { ...it, chartType: it.chartType === 'kpi' ? ('kpi_user' as AgentPlanItem['chartType']) : it.chartType } : it)),
+    model
+  );
   const finalItems: AgentPlanItem[] = [];
-  for (const item of activeItems) {
-    const v = await verifyAndExecutePlanItem(session.workspaceId, item, schemas, session.proposedRelationships, aiCfg);
+  for (const raw of certification.items) {
+    const item = { ...raw, chartType: (raw.chartType as string) === 'kpi_user' ? ('kpi' as const) : raw.chartType };
+    delete (item as { __userEdited?: boolean }).__userEdited;
+    const v = applyCertification(await verifyAndExecutePlanItem(session.workspaceId, item, schemas, session.proposedRelationships, aiCfg), certification);
     finalItems.push(v);
   }
+
+  // Headline metrics from the deterministic engine: the narrative and the KPI cards share these exact values.
+  const headline = await headlineSnapshot(session.workspaceId, model, finalItems);
 
   // Generate grounded Executive Summary & Recommendations strictly from verified query outputs
   let executiveSummary = '';
   let recommendations: string[] = [];
 
-  const dataDigest = finalItems.map((it) => ({
+  // Only validated results may feed the narrative.
+  const trusted = finalItems.filter((it) => it.verified);
+  const dataDigest = trusted.map((it) => ({
     title: it.title,
     question: it.businessQuestion,
+    ...(it.calculation ? { certifiedDefinition: it.calculation.formula } : {}),
     rows: (it.previewRows || []).slice(0, 8)
   }));
+  const certifiedDigest = (headline?.results || [])
+    .filter((r) => r.value != null && r.unit !== 'date')
+    .map((r) => ({ metric: r.name, value: r.formatted, definition: r.audit.formula }));
+  const allowedNumbers = [
+    ...(headline?.results || []).map((r) => r.value ?? NaN),
+    ...trusted.flatMap((it) => (it.previewRows || []).slice(0, 8).flatMap((row) => Object.values(row).map((v) => Number(v))))
+  ];
 
   if (isLLMActive(aiCfg) && dataDigest.length > 0) {
     try {
@@ -1357,7 +1452,9 @@ export async function buildDashboardAndInterpretStage45(
           {
             role: 'system',
             content: `You are a Principal Freelance Data Analyst writing the executive report for a client.
-Use ONLY the exact numbers present in the verified DuckDB results provided. Never invent figures and never add outside knowledge (people, events, causes) that is not in the data.
+Use ONLY the exact numbers present in the certified metrics and verified DuckDB results provided — copy them as given. Never invent, recompute or round figures differently, and never add outside knowledge (people, events, causes) that is not in the data.
+Headline figures (orders, sales, refunds, rates, marketing efficiency) MUST come from "Certified Metrics".
+Separate observed facts from possible explanations: describe patterns as observations; never claim one thing caused another (e.g. marketing spend caused sales) — say "may be related" and recommend how to test it.
 Return ONLY valid JSON:
 {
   "executiveSummary": "2-4 sentence executive takeaway citing exact numbers",
@@ -1367,7 +1464,7 @@ Return ONLY valid JSON:
           },
           {
             role: 'user',
-            content: `Client Brief: ${session.clientBrief}\n\nVerified DuckDB Results:\n${JSON.stringify(dataDigest, null, 2)}`
+            content: `Client Brief: ${session.clientBrief.slice(0, 6000)}\n\nCertified Metrics (deterministic engine, validated):\n${JSON.stringify(certifiedDigest, null, 2)}\n\nVerified DuckDB Results:\n${JSON.stringify(dataDigest, null, 2)}`
           }
         ],
         true
@@ -1377,11 +1474,23 @@ Return ONLY valid JSON:
         recommendations?: string[];
         itemInsights?: Record<string, string>;
       }>(narrRaw);
-      if (parsed.executiveSummary) executiveSummary = parsed.executiveSummary;
-      if (parsed.recommendations?.length) recommendations = parsed.recommendations;
+      // Every number the AI quotes must exist in the validated results, otherwise the narrative is rejected.
+      const unsupported = findUnsupportedNumbers(`${parsed.executiveSummary || ''} ${(parsed.recommendations || []).join(' ')}`, allowedNumbers);
+      if (unsupported.length > 0) {
+        session.notes = [
+          ...(session.notes || []),
+          `AI narrative quoted figures not found in the validated results (${unsupported.slice(0, 6).join(', ')}) — replaced with the deterministic certified summary.`
+        ];
+      } else {
+        if (parsed.executiveSummary) executiveSummary = parsed.executiveSummary;
+        if (parsed.recommendations?.length) recommendations = parsed.recommendations;
+      }
       if (parsed.itemInsights) {
         for (const it of finalItems) {
-          if (parsed.itemInsights[it.title]) it.insight = parsed.itemInsights[it.title];
+          const text = parsed.itemInsights[it.title];
+          if (!text || !it.verified) continue;
+          const itemAllowed = [...(it.previewRows || []).flatMap((row) => Object.values(row).map((v) => Number(v))), ...(headline?.results || []).map((r) => r.value ?? NaN)];
+          if (findUnsupportedNumbers(text, itemAllowed).length === 0) it.insight = text;
         }
       }
     } catch (err) {
@@ -1393,10 +1502,17 @@ Return ONLY valid JSON:
   }
 
   if (!executiveSummary) {
-    const kpiSummaries = finalItems
-      .filter((i) => i.chartType === 'kpi' && i.previewRows?.[0])
-      .map((i) => `${i.title}: ${Object.values(i.previewRows![0])[0]}`)
+    // Deterministic summary built from the certified, formatted metric values (identical to the KPI cards).
+    const certifiedLine = (headline?.results || [])
+      .filter((r) => r.value != null && r.unit !== 'date' && !r.id.startsWith('orders_status_') && r.id !== 'total_order_rows')
+      .map((r) => `${r.name}: ${r.formatted}`)
       .join(' | ');
+    const kpiSummaries =
+      certifiedLine ||
+      finalItems
+        .filter((i) => i.chartType === 'kpi' && i.verified && i.previewRows?.[0])
+        .map((i) => `${i.title}: ${Object.values(i.previewRows![0])[0]}`)
+        .join(' | ');
     executiveSummary = `Automated WonderTech BI analysis verified ${finalItems.length} metrics and visualizations across ${schemas.length} dataset table(s) for client brief: "${session.clientBrief.slice(0, 140)}". ${kpiSummaries ? `Headline figures: ${kpiSummaries}.` : ''}`;
     const hasTrend = finalItems.some((i) => ['line', 'area', 'combo'].includes(i.chartType));
     recommendations = [
@@ -1416,7 +1532,8 @@ Return ONLY valid JSON:
     // Slicer-controlled pages: the slicer filters every query, so a hard-coded value on the same
     // column (e.g. s.state = 'Andhra Pradesh') would fight the slicer and return 0 rows.
     const pagePlanEntry = session.pagePlan?.find((pp) => pp.name === item.pageName);
-    for (const sl of pagePlanEntry?.slicers || []) {
+    for (const sl of item.calculation ? [] : pagePlanEntry?.slicers || []) {
+      if (model.statusRule && sl.column === model.statusRule.column) continue; // mandatory metric filter, not a slicer pick
       const stripped = stripHardcodedFilter(item.sql, sl.column);
       if (stripped !== item.sql) {
         try {
@@ -1440,7 +1557,10 @@ Return ONLY valid JSON:
       mode: 'sql',
       sql: item.sql,
       chartConfig: item.chartConfig,
-      aiInsight: item.insight,
+      aiInsight: item.verified
+        ? item.insight
+        : `Accuracy warning: ${item.verificationNote || 'this visual failed validation'}${item.insight ? ` — ${item.insight}` : ''}`,
+      ...(item.calculation ? { calculation: item.calculation } : {}),
       createdAt: now,
       updatedAt: now
     };
@@ -1563,6 +1683,17 @@ Return ONLY valid JSON:
     executiveSummary,
     recommendations,
     pages,
+    ...(headline
+      ? {
+          metricSnapshot: {
+            computedAt: new Date().toISOString(),
+            datasetFingerprint: headline.fingerprint,
+            ok: headline.ok,
+            metrics: headline.results.map((r) => ({ id: r.id, name: r.name, value: r.value, formatted: r.formatted, status: r.status, definitionVersion: r.audit.definitionVersion })),
+            validations: headline.validations
+          }
+        }
+      : {}),
     createdAt: now,
     updatedAt: now
   };
@@ -1767,7 +1898,9 @@ export async function getStarterPromptsForWorkspace(workspaceId: string): Promis
   if (!info) return ['Show a preview of our dataset'];
 
   const { fact, numCols, dateCols, joinedDims, catCols } = info;
-  const m1 = numCols[0]?.name || 'records';
+  // Suggest the certified headline metric (e.g. "net sales before refunds"), never a raw unit-price column.
+  const certified = await getSemanticModel(workspaceId).then((m) => m.metrics.find((x) => x.id === 'net_sales')).catch(() => undefined);
+  const m1 = certified?.name || numCols[0]?.name || 'records';
   const d1 = joinedDims[0]?.col || catCols[0]?.name;
   const d2 = joinedDims[1]?.col || catCols[1]?.name;
   const dt = dateCols[0]?.col;
@@ -2355,7 +2488,7 @@ export async function askAnythingAI(req: AskAIRequest, userEmail?: string): Prom
   if (isLLMActive(aiCfg)) {
     try {
       providerUsed = `${aiCfg.provider} (${aiCfg.model})`;
-      const schemaPrompt = buildSchemaPrompt(schemas, rels, measures, glossary);
+      const schemaPrompt = buildSchemaPrompt(schemas, rels, measures, glossary) + semanticPromptSection(await getSemanticModel(req.workspaceId));
       thinkingSteps.push(`Checked semantic layer: ${schemas.length} table(s), ${rels.length} verified relationship(s), ${measures.length} metric(s).`);
       if (matchedExisting) {
         thinkingSteps.push(`Found related saved question "${matchedExisting.name}" in your library.`);
@@ -2453,6 +2586,11 @@ IMPORTANT:
       if (parsed.thinking) thinkingSteps.push(parsed.thinking);
       if (!parsed.sql) throw new Error('AI did not return a SQL query');
       sql = parsed.sql;
+      // Same guards as Autopilot: mandatory metric filters (e.g. completed orders only) and join fan-out detection.
+      const guarded = await guardAnalystSql(req.workspaceId, sql, req.question);
+      sql = guarded.sql;
+      for (const w of guarded.warnings) thinkingSteps.push(`Accuracy guard: ${w}`);
+      const accuracyWarnings = guarded.warnings.filter((w) => /double counting/i.test(w));
       const explicitReq = detectExplicitChartRequest(req.question);
       preferredChart = parsed.datasetMismatch ? 'table' : explicitReq.chartType || parsed.chartType;
       if (parsed.title) title = parsed.title;
@@ -2544,7 +2682,9 @@ IMPORTANT:
       });
 
       return {
-        answer: interpRaw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim(),
+        answer:
+          interpRaw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim() +
+          (accuracyWarnings.length > 0 ? `\n\n⚠ Accuracy warning: ${accuracyWarnings.join(' ')} Treat these totals as unverified.` : ''),
         thinkingSteps,
         sql: result.sql,
         repaired,
@@ -2631,12 +2771,14 @@ export async function generateSqlWithAI(
           role: 'system',
           content: `Generate clean, formatted DuckDB SQL grounded strictly in the provided schema. Return ONLY JSON: {"title": "...", "sql": "SELECT ...", "explanation": "1 short sentence"}.`
         },
-        { role: 'user', content: `${buildSchemaPrompt(schemas, rels, measures, glossary)}\n\nRequest: ${prompt}` }
+        { role: 'user', content: `${buildSchemaPrompt(schemas, rels, measures, glossary)}${semanticPromptSection(await getSemanticModel(workspaceId))}\n\nRequest: ${prompt}` }
       ],
       true
     );
     const parsed = extractJsonBlock<{ title?: string; sql?: string; explanation?: string }>(raw);
-    const sql = parsed.sql || 'SELECT 1';
+    const guarded = await guardAnalystSql(workspaceId, parsed.sql || 'SELECT 1', prompt);
+    const sql = guarded.sql;
+    if (guarded.warnings.length > 0) parsed.explanation = `${parsed.explanation || ''} ${guarded.warnings.join(' ')}`.trim();
     recordAIAudit({
       workspaceId,
       userEmail,
@@ -3677,13 +3819,15 @@ async function removeHardcodedSlicerValues(
   items: AgentPlanItem[],
   schemas: TableSchema[],
   rels: TableRelationship[],
-  aiCfg: AISettings
+  aiCfg: AISettings,
+  model?: SemanticModel
 ): Promise<void> {
   for (const page of session.pagePlan || []) {
     for (const sl of page.slicers || []) {
+      if (model?.statusRule && sl.column === model.statusRule.column) continue;
       const domain = await entityValueDomain(session.workspaceId, sl.column, schemas);
       if (domain.size === 0) continue;
-      const bad = items.filter((it) => it.pageName === page.name && sqlLiterals(it.sql).some((l) => domain.has(l)));
+      const bad = items.filter((it) => !it.calculation && it.pageName === page.name && sqlLiterals(it.sql).some((l) => domain.has(l)));
       if (bad.length === 0) continue;
 
       // 1) Ask the AI to rewrite them without the fixed pick (one call for the whole page)
@@ -3773,4 +3917,167 @@ async function resolveDrillFilter(
     }
   }
   return undefined;
+}
+
+
+// ============================================================================
+// Semantic certification helpers (shared by Stage 2/3 and Stage 4/5)
+// ============================================================================
+
+interface CertificationState {
+  items: Omit<AgentPlanItem, 'verified'>[];
+  byId: Map<string, { notes: string[]; fanout: { kind: string; detail: string }[]; metricId?: string }>;
+  snapshot?: MetricComputation;
+}
+
+async function certifyItems(workspaceId: string, items: Omit<AgentPlanItem, 'verified'>[], model: SemanticModel): Promise<CertificationState> {
+  const byId: CertificationState['byId'] = new Map();
+  const out: Omit<AgentPlanItem, 'verified'>[] = [];
+  for (const item of items) {
+    try {
+      const c = await certifyPlanItem(workspaceId, item, model);
+      out.push(c.item);
+      byId.set(item.id, { notes: c.notes, fanout: c.fanout, metricId: c.certified?.id });
+    } catch (err) {
+      out.push(item);
+      byId.set(item.id, { notes: [`Certification skipped: ${err instanceof Error ? err.message : String(err)}`], fanout: [] });
+    }
+  }
+  const ids = [...new Set([...byId.values()].map((v) => v.metricId).filter(Boolean) as string[])];
+  const snapshot = ids.length > 0 ? await computeMetrics(workspaceId, ids, { model }) : undefined;
+  return { items: out, byId, snapshot };
+}
+
+/** Attach lineage, reconcile the executed card value with the engine, and refuse to trust fan-out joins. */
+function applyCertification(item: AgentPlanItem, state: CertificationState): AgentPlanItem {
+  const c = state.byId.get(item.id);
+  if (!c) return item;
+  const notes = [...(item.accuracyNotes || []).filter((n) => !c.notes.includes(n)), ...c.notes];
+  const next: AgentPlanItem = { ...item, accuracyNotes: notes.length ? notes : undefined };
+  if (c.metricId) {
+    const r = state.snapshot?.results.find((x) => x.id === c.metricId);
+    if (r) {
+      next.calculation = r.audit;
+      const shown = Number(Object.values(item.previewRows?.[0] || {})[0]);
+      if (r.status === 'failed') {
+        next.verified = false;
+        next.verificationNote = `Certified metric failed: ${r.audit.validations.map((v) => v.detail).join('; ')}`;
+      } else if (r.value != null && Number.isFinite(shown) && Math.abs(shown - r.value) > 0.006 + Math.abs(r.value) * 1e-9) {
+        next.verified = false;
+        next.verificationNote = `Reconciliation failed: card query returned ${shown}, the metric engine computed ${r.value}.`;
+      } else if (item.verified) {
+        next.verificationNote = `Certified metric "${r.name}" (${r.audit.formula}) — ${r.status === 'validated' ? 'all validation rules passed' : 'validated with warnings'}.`;
+      }
+    }
+  }
+  if (c.fanout.length > 0) {
+    next.verified = false;
+    next.verificationNote = `Accuracy check failed — ${c.fanout[0].detail} Aggregate each fact table separately before combining.`;
+  }
+  return next;
+}
+
+/** Headline metrics for the executive summary: certified metrics used on the dashboard plus the core set. */
+async function headlineSnapshot(workspaceId: string, model: SemanticModel, items: AgentPlanItem[]): Promise<MetricComputation | undefined> {
+  if (model.metrics.length === 0) return undefined;
+  const core = ['valid_orders', 'units_sold', 'gross_sales', 'discount_amount', 'net_sales', 'avg_order_value', 'refunds_total', 'net_sales_after_refunds', 'orders_with_returns', 'return_rate', 'marketing_spend', 'marketing_efficiency', 'gross_margin_pct', 'items_below_reorder'];
+  const used = items.map((i) => i.calculation?.metricId).filter(Boolean) as string[];
+  const ids = [...new Set([...used, ...core])].filter((id) => model.metrics.some((m) => m.id === id));
+  try {
+    return await computeMetrics(workspaceId, ids, { model });
+  } catch {
+    return undefined;
+  }
+}
+
+/** Guard for AI Analyst SQL: mandatory metric filters + fan-out detection (returns warnings for the answer). */
+export async function guardAnalystSql(workspaceId: string, sql: string, question: string): Promise<{ sql: string; warnings: string[] }> {
+  try {
+    const model = await getSemanticModel(workspaceId);
+    const warnings: string[] = [];
+    const enforced = enforceMandatoryFilters(model, sql, question);
+    if (enforced.changed && enforced.reason) warnings.push(enforced.reason);
+    const fanout = await detectJoinFanout(workspaceId, enforced.sql, model);
+    for (const f of fanout) warnings.push(`Possible double counting: ${f.detail}`);
+    return { sql: enforced.sql, warnings };
+  } catch {
+    return { sql, warnings: [] };
+  }
+}
+
+
+/**
+ * Offline (no-LLM) Autopilot plan built from certified metrics: headline KPIs, a monthly trend and breakdowns of
+ * net sales by the fact's own categories and by attributes of unique dimensions (many-to-one, no fan-out).
+ */
+function semanticDeterministicPlan(model: SemanticModel, schemas: TableSchema[]): Omit<AgentPlanItem, 'verified'>[] {
+  const of = model.orderFact;
+  if (!of) return [];
+  const items: Omit<AgentPlanItem, 'verified'>[] = [];
+  const has = (id: string) => model.metrics.some((m) => m.id === id);
+  const metric = (id: string) => model.metrics.find((m) => m.id === id)!;
+  const cfg = (chartType: ChartType, title: string, numberFormat: ChartConfig['numberFormat'] = 'number', currencySymbol?: string): ChartConfig => ({
+    chartType,
+    title,
+    yFields: [],
+    palette: 'powerbi',
+    numberFormat,
+    ...(currencySymbol ? { currencySymbol } : {})
+  });
+  const push = (title: string, sql: string, chartType: ChartType, pageName: string, config: ChartConfig, businessQuestion = title) =>
+    items.push({ id: newId('plan'), title, businessQuestion, sql, chartType, chartConfig: config, pageName, approved: true });
+
+  for (const id of ['valid_orders', 'net_sales', 'avg_order_value', 'units_sold', 'net_sales_after_refunds', 'return_rate', 'marketing_efficiency', 'gross_margin_pct', 'items_below_reorder']) {
+    if (!has(id)) continue;
+    const m = metric(id);
+    push(m.name, metricSqlFor(model, id), 'kpi', 'Executive Overview', cfg('kpi', m.name, m.numberFormat, m.currencySymbol), m.description);
+  }
+  const net = metric('net_sales');
+  const cur = net.currencySymbol;
+  const factTable = model.tables.find((t) => t.name === of.table);
+  if (factTable?.dateColumn) {
+    const sql = breakdownSqlFor(model, 'net_sales', { table: of.table, column: factTable.dateColumn, month: true });
+    if (sql) push(`Monthly ${net.name} Trend`, sql, 'line', 'Executive Overview', cfg('line', `Monthly ${net.name} Trend`, 'currency', cur));
+  }
+  // Breakdowns: categorical columns of the fact, then of unique dimensions joined through the fact's keys
+  const factSchema = schemas.find((s) => s.name === of.table);
+  const dims: { table: string; column: string }[] = [];
+  const isCat = (c: TableSchema['columns'][number]) =>
+    /VARCHAR/i.test(c.type) && c.distinctCount >= 2 && c.distinctCount <= 25 && !/(_id$|^id$|_key$|name$|email|phone|date|month)/i.test(c.name);
+  for (const c of factSchema?.columns || []) if (isCat(c) && c.name !== model.statusRule?.column) dims.push({ table: of.table, column: c.name });
+  for (const t of model.tables.filter((x) => x.role === 'dimension')) {
+    const sc = schemas.find((s) => s.name === t.name);
+    if (!sc || !t.uniqueKeys.some((k) => factSchema?.columns.some((c) => c.name === k))) continue;
+    for (const c of sc.columns) if (isCat(c) || /^(store_name|product_name|category|region|segment|customer_segment)$/i.test(c.name)) dims.push({ table: t.name, column: c.name });
+  }
+  const seen = new Set<string>();
+  for (const d of dims) {
+    if (seen.has(d.column) || seen.size >= 5) continue;
+    const sql = breakdownSqlFor(model, 'net_sales', d);
+    if (!sql) continue;
+    seen.add(d.column);
+    const title = `${net.name} by ${prettyName(d.column)}`;
+    push(title, sql, seen.size % 2 === 0 ? 'donut' : 'bar_horizontal', 'Sales Performance', cfg(seen.size % 2 === 0 ? 'donut' : 'bar_horizontal', title, 'currency', cur));
+  }
+  if (model.statusRule) {
+    const title = 'Orders by Status';
+    push(title, `SELECT ${quoteIdent(model.statusRule.column)}, COUNT(DISTINCT ${quoteIdent(of.orderKey)}) AS orders FROM ${quoteIdent(of.table)} GROUP BY 1 ORDER BY 2 DESC`, 'donut', 'Sales Performance', cfg('donut', title, 'integer'), 'How many orders are in each status (all statuses)?');
+  }
+  const retTable = model.tables.find((t) => t.role === 'returns_fact');
+  const refund = has('refunds_total') ? metric('refunds_total') : undefined;
+  const retSchema = schemas.find((s) => s.name === retTable?.name);
+  const reason = retSchema?.columns.find((c) => /(reason|cause|category|type)/i.test(c.name) && /VARCHAR/i.test(c.type));
+  if (retTable && refund?.rowExpr && reason) {
+    const title = `Refunds by ${prettyName(reason.name)}`;
+    push(title, `SELECT ${quoteIdent(reason.name)}, ROUND(SUM(${refund.rowExpr}), 2) AS refunds FROM ${quoteIdent(retTable.name)} GROUP BY 1 ORDER BY 2 DESC`, 'bar_horizontal', 'Returns Analytics', cfg('bar_horizontal', title, 'currency', refund.currencySymbol));
+  }
+  const mktTable = model.tables.find((t) => t.role === 'marketing_fact');
+  const spend = has('marketing_spend') ? metric('marketing_spend') : undefined;
+  const mktSchema = schemas.find((s) => s.name === mktTable?.name);
+  const channel = mktSchema?.columns.find((c) => /(channel|campaign_type|platform|source)/i.test(c.name) && /VARCHAR/i.test(c.type));
+  if (mktTable && spend?.rowExpr && channel) {
+    const title = `Marketing Spend by ${prettyName(channel.name)}`;
+    push(title, `SELECT ${quoteIdent(channel.name)}, ROUND(SUM(${spend.rowExpr}), 2) AS marketing_spend FROM ${quoteIdent(mktTable.name)} GROUP BY 1 ORDER BY 2 DESC`, 'bar', 'Marketing Analytics', cfg('bar', title, 'currency', spend.currencySymbol));
+  }
+  return items;
 }

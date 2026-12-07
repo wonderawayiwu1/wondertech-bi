@@ -13,6 +13,7 @@ import {
   type WonderPrepOp
 } from './dataPrepEngine.js';
 import { newId, store } from './store.js';
+import { getSemanticModel, metricRowDefinition } from './semanticEngine.js';
 
 function escapeSqlLiteral(val: unknown): string {
   if (val === null || val === undefined) return 'NULL';
@@ -474,6 +475,15 @@ export interface ExplainDriverResult {
   delta: number;
   deltaPercent: number;
   drivers: { label: string; valueA: number; valueB: number; contribution: number; shareOfChangePct: number }[];
+  /** Metric actually compared (certified metric name, or the raw column). */
+  metricUsed?: string;
+  certifiedMetricId?: string;
+  /** Mandatory filters of the metric that were applied (e.g. order_status IN (Completed)). */
+  appliedFilters?: string[];
+  warnings?: string[];
+  /** Drivers are observed contributions, never confirmed causes. */
+  evidence: 'observed_contribution';
+  sql?: string;
 }
 
 export async function explainSpikeOrDrop(
@@ -485,100 +495,118 @@ export async function explainSpikeOrDrop(
     periodA: string;
     periodB: string;
     breakdownColumn?: string;
+    /** Certified semantic metric to explain (reuses its exact definition and mandatory filters). */
+    metricId?: string;
+    /** Filters active on the chart (slicers / cross-filters). */
+    filters?: DashboardFilter[];
   }
 ): Promise<ExplainDriverResult> {
   const schemas = await getAllTableSchemas(workspaceId);
   const rels = store.data.relationships.filter((r) => r.workspaceId === workspaceId && isUsableRelationship(r));
-  const baseSchema = schemas.find((s) => s.name === params.table);
-  if (!baseSchema) throw new Error(`Table ${params.table} not found`);
+  const warnings: string[] = [];
+  const appliedFilters: string[] = [];
 
-  // Pick best breakdown column (from base table or joined dim table)
-  let dimTable = params.table;
+  // Resolve the metric: a certified metric reuses its own table, row expression and mandatory filters.
+  const model = await getSemanticModel(workspaceId);
+  let table = params.table;
+  let valueExpr: string;
+  let mandatoryWhere: string | undefined;
+  let metricLabel = params.metricColumn;
+  let certifiedMetricId: string | undefined;
+  const certified = params.metricId ? metricRowDefinition(model, params.metricId) : undefined;
+  if (params.metricId && !certified) throw new Error(`Metric "${params.metricId}" cannot be explained by period (it is not an additive certified metric).`);
+  if (certified) {
+    table = certified.table;
+    valueExpr = `CAST((${certified.valueExpr}) AS DOUBLE)`;
+    mandatoryWhere = certified.whereSql;
+    metricLabel = certified.metric.name;
+    certifiedMetricId = certified.metric.id;
+    appliedFilters.push(...certified.metric.defaultFilters.map((f) => `${f.column} IN (${f.values.join(', ')})`));
+  } else {
+    if (!params.metricColumn) throw new Error('metricColumn or metricId is required.');
+    valueExpr = `CAST(${quoteIdent(params.metricColumn)} AS DOUBLE)`;
+    const rule = model.statusRule;
+    if (rule && rule.table === table) {
+      warnings.push(
+        `"${params.metricColumn}" is summed over every ${rule.column} (${[...rule.validValues, ...rule.excludedValues].join(', ')}), matching the chart. Certified sales metrics only count ${rule.validValues.join('/')} orders.`
+      );
+    }
+  }
+  const baseSchema = schemas.find((s) => s.name === table);
+  if (!baseSchema) throw new Error(`Table ${table} not found`);
+  const periodColumn = certified ? model.tables.find((t) => t.name === table)?.dateColumn || params.periodColumn : params.periodColumn;
+  if (!baseSchema.columns.some((c) => c.name === periodColumn)) throw new Error(`Period column ${periodColumn} not found on ${table}`);
+
+  // Breakdown: a column of the fact itself, or of a dimension reached through a verified many-to-one key.
   let dimCol = params.breakdownColumn;
-  let joinClause = '';
-
+  let dimSource: { table: string; fromColumn: string; toColumn: string } | undefined;
+  const manyToOne = rels.filter((r) => r.fromTable === table && r.cardinality !== 'many-to-many' && r.cardinality !== 'one-to-many');
   if (!dimCol) {
     const localCat = baseSchema.columns.find(
-      (c) => c.semanticType === 'categorical' && c.name !== params.periodColumn && c.distinctCount >= 2 && c.distinctCount <= 25
+      (c) => c.semanticType === 'categorical' && c.name !== periodColumn && !model.statusRule?.column.includes(c.name) && c.distinctCount >= 2 && c.distinctCount <= 25
     );
-    if (localCat) {
-      dimCol = localCat.name;
-    } else {
-      for (const r of rels.filter((x) => x.fromTable === params.table)) {
+    if (localCat) dimCol = localCat.name;
+    else {
+      for (const r of manyToOne) {
         const target = schemas.find((s) => s.name === r.toTable);
         const cat = target?.columns.find((c) => c.semanticType === 'categorical' && c.distinctCount >= 2 && c.distinctCount <= 25);
         if (cat && target) {
-          dimTable = target.name;
           dimCol = cat.name;
-          joinClause = `LEFT JOIN ${quoteIdent(target.name)} ON ${quoteIdent(params.table)}.${quoteIdent(r.fromColumn)} = ${quoteIdent(target.name)}.${quoteIdent(r.toColumn)}`;
+          dimSource = { table: target.name, fromColumn: r.fromColumn, toColumn: r.toColumn };
           break;
         }
       }
     }
-  } else {
-    // Find which table owns breakdownColumn
-    const inBase = baseSchema.columns.some((c) => c.name === dimCol);
-    if (!inBase) {
-      const rel = rels.find(
-        (r) =>
-          r.fromTable === params.table &&
-          schemas.find((s) => s.name === r.toTable)?.columns.some((c) => c.name === dimCol)
-      );
-      if (rel) {
-        dimTable = rel.toTable;
-        joinClause = `LEFT JOIN ${quoteIdent(rel.toTable)} ON ${quoteIdent(params.table)}.${quoteIdent(rel.fromColumn)} = ${quoteIdent(rel.toTable)}.${quoteIdent(rel.toColumn)}`;
-      }
-    }
+  } else if (!baseSchema.columns.some((c) => c.name === dimCol)) {
+    const rel = manyToOne.find((r) => schemas.find((s) => s.name === r.toTable)?.columns.some((c) => c.name === dimCol));
+    if (!rel) throw new Error(`Breakdown column ${dimCol} is not on ${table} or a dimension joined many-to-one.`);
+    dimSource = { table: rel.toTable, fromColumn: rel.fromColumn, toColumn: rel.toColumn };
   }
-
   if (!dimCol) throw new Error('No suitable categorical dimension found to explain this change.');
 
-  const pColInfo = baseSchema.columns.find((c) => c.name === params.periodColumn);
+  const pColInfo = baseSchema.columns.find((c) => c.name === periodColumn);
+  const monthText = /^\d{4}-\d{2}$/.test(params.periodA);
   const pExpr =
-    pColInfo?.semanticType === 'date' && /^\d{4}-\d{2}$/.test(params.periodA)
-      ? `strftime(CAST(${quoteIdent(params.table)}.${quoteIdent(params.periodColumn)} AS DATE), '%Y-%m')`
-      : `CAST(${quoteIdent(params.table)}.${quoteIdent(params.periodColumn)} AS VARCHAR)`;
+    monthText && (pColInfo?.semanticType === 'date' || /DATE|TIMESTAMP/i.test(pColInfo?.type || ''))
+      ? `strftime(CAST(${quoteIdent(periodColumn)} AS DATE), '%Y-%m')`
+      : `CAST(${quoteIdent(periodColumn)} AS VARCHAR)`;
+  // The dimension is attached inside a sub-query so the fact keeps its name: slicers push into FROM "<fact>".
+  const dimSelect = dimSource
+    ? `(SELECT f.*, d.${quoteIdent(dimCol)} AS __dim FROM ${quoteIdent(table)} AS f LEFT JOIN ${quoteIdent(dimSource.table)} AS d ON f.${quoteIdent(dimSource.fromColumn)} = d.${quoteIdent(dimSource.toColumn)})`
+    : undefined;
+  const dExpr = `COALESCE(CAST(${dimSource ? '__dim' : quoteIdent(dimCol)} AS VARCHAR), 'Unknown')`;
+  const where = [`${pExpr} IN (${escapeSqlLiteral(params.periodA)}, ${escapeSqlLiteral(params.periodB)})`, mandatoryWhere].filter(Boolean).join(' AND ');
+  const sql = `SELECT ${dExpr} AS label,
+      SUM(CASE WHEN ${pExpr} = ${escapeSqlLiteral(params.periodA)} THEN ${valueExpr} ELSE 0 END) AS val_a,
+      SUM(CASE WHEN ${pExpr} = ${escapeSqlLiteral(params.periodB)} THEN ${valueExpr} ELSE 0 END) AS val_b
+    FROM ${dimSelect ? `${dimSelect} AS ${quoteIdent(table)}` : quoteIdent(table)}
+    WHERE ${where}
+    GROUP BY 1`;
 
-  const mExpr = `CAST(${quoteIdent(params.table)}.${quoteIdent(params.metricColumn)} AS DOUBLE)`;
-  const dExpr = `COALESCE(CAST(${quoteIdent(dimTable)}.${quoteIdent(dimCol)} AS VARCHAR), 'Unknown')`;
-
-  const sql = `
-    SELECT
-      ${dExpr} AS label,
-      ROUND(SUM(CASE WHEN ${pExpr} = ${escapeSqlLiteral(params.periodA)} THEN ${mExpr} ELSE 0 END), 2) AS val_a,
-      ROUND(SUM(CASE WHEN ${pExpr} = ${escapeSqlLiteral(params.periodB)} THEN ${mExpr} ELSE 0 END), 2) AS val_b
-    FROM ${quoteIdent(params.table)}
-    ${joinClause}
-    WHERE ${pExpr} IN (${escapeSqlLiteral(params.periodA)}, ${escapeSqlLiteral(params.periodB)})
-    GROUP BY 1
-    ORDER BY ABS(val_b - val_a) DESC
-    LIMIT 12
-  `;
-
-  const res = await runRawSql(workspaceId, sql);
+  const filters = (params.filters || []).filter((f) => f && f.column && Array.isArray(f.values) && f.values.length > 0);
+  for (const f of filters) appliedFilters.push(`${f.column} IN (${f.values.slice(0, 10).join(', ')})`);
+  const res = filters.length > 0 ? await runDashboardFilteredSql(workspaceId, sql, filters) : await runRawSql(workspaceId, sql, { maxRows: 5000 });
+  // Totals come from EVERY group (not just the displayed top drivers).
   const totalA = res.rows.reduce((acc, r) => acc + Number(r.val_a ?? 0), 0);
   const totalB = res.rows.reduce((acc, r) => acc + Number(r.val_b ?? 0), 0);
   const delta = Math.round((totalB - totalA) * 100) / 100;
   const deltaPercent = totalA !== 0 ? Math.round(((totalB - totalA) / Math.abs(totalA)) * 1000) / 10 : 0;
 
-  const drivers = res.rows.map((r) => {
-    const valueA = Number(r.val_a ?? 0);
-    const valueB = Number(r.val_b ?? 0);
-    const contribution = Math.round((valueB - valueA) * 100) / 100;
-    const shareOfChangePct = delta !== 0 ? Math.round((contribution / delta) * 1000) / 10 : 0;
-    return {
-      label: String(r.label),
-      valueA,
-      valueB,
-      contribution,
-      shareOfChangePct
-    };
-  });
+  const drivers = res.rows
+    .map((r) => {
+      const valueA = Math.round(Number(r.val_a ?? 0) * 100) / 100;
+      const valueB = Math.round(Number(r.val_b ?? 0) * 100) / 100;
+      const contribution = Math.round((valueB - valueA) * 100) / 100;
+      const shareOfChangePct = delta !== 0 ? Math.round((contribution / delta) * 1000) / 10 : 0;
+      return { label: String(r.label), valueA, valueB, contribution, shareOfChangePct };
+    })
+    .sort((a, b) => Math.abs(b.contribution) - Math.abs(a.contribution))
+    .slice(0, 12);
 
   const top = drivers[0];
   const dirWord = delta >= 0 ? 'increased' : 'decreased';
   const summary = top
-    ? `${params.metricColumn} ${dirWord} by ${delta >= 0 ? '+' : ''}${delta.toLocaleString()} (${deltaPercent >= 0 ? '+' : ''}${deltaPercent}%) from ${params.periodA} to ${params.periodB}. The #1 driver by ${dimCol} was "${top.label}" (${top.contribution >= 0 ? '+' : ''}${top.contribution.toLocaleString()}, accounting for ${top.shareOfChangePct}% of the total change).`
+    ? `${metricLabel} ${dirWord} by ${delta >= 0 ? '+' : ''}${delta.toLocaleString()} (${deltaPercent >= 0 ? '+' : ''}${deltaPercent}%) from ${params.periodA} to ${params.periodB}. The largest observed contribution by ${dimCol} came from "${top.label}" (${top.contribution >= 0 ? '+' : ''}${top.contribution.toLocaleString()}, ${top.shareOfChangePct}% of the change). These are observed contributions, not confirmed causes.`
     : `No change detected between ${params.periodA} and ${params.periodB}.`;
 
   return {
@@ -590,7 +618,13 @@ export async function explainSpikeOrDrop(
     totalB: Math.round(totalB * 100) / 100,
     delta,
     deltaPercent,
-    drivers
+    drivers,
+    metricUsed: metricLabel,
+    certifiedMetricId,
+    appliedFilters,
+    warnings: warnings.length ? warnings : undefined,
+    evidence: 'observed_contribution',
+    sql: res.sql || sql
   };
 }
 

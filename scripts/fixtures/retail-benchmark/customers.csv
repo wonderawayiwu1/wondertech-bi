@@ -1,0 +1,651 @@
+customer_id,customer_name,city,region,customer_segment,signup_date
+C0001,Customer 0001,Takoradi,Western,Consumer,2024-05-08
+C0002,Customer 0002,Accra,Greater Accra,Consumer,2024-02-20
+C0003,Customer 0003,Ejisu,Ashanti,Corporate,2024-04-03
+C0004,Customer 0004,Accra,Greater Accra,Consumer,2024-10-09
+C0005,Customer 0005,Obuasi,Ashanti,Small Business,2024-08-19
+C0006,Customer 0006,Kasoa,Central,Consumer,2025-05-02
+C0007,Customer 0007,Accra,Greater Accra,Consumer,2023-06-02
+C0008,Customer 0008,Kumasi,Ashanti,Consumer,2023-05-31
+C0009,Customer 0009,Tema,Greater Accra,Small Business,2025-03-28
+C0010,Customer 0010,Winneba,Central,Consumer,2023-09-26
+C0011,Customer 0011,Madina,Greater Accra,Corporate,2023-04-07
+C0012,Customer 0012,Obuasi,Ashanti,Small Business,2024-01-17
+C0013,Customer 0013,Yendi,Northern,Consumer,2025-05-19
+C0014,Customer 0014,Nkawkaw,Eastern,Corporate,2023-12-12
+C0015,Customer 0015,Takoradi,Western,Small Business,2023-07-16
+C0016,Customer 0016,Tamale,Northern,Small Business,2023-11-15
+C0017,Customer 0017,Tema,Greater Accra,Consumer,2024-05-07
+C0018,Customer 0018,Tema,Greater Accra,Small Business,2024-10-13
+C0019,Customer 0019,Tema,Greater Accra,Small Business,2024-12-24
+C0020,Customer 0020,Madina,Greater Accra,Consumer,2023-11-14
+C0021,Customer 0021,Koforidua,Eastern,Consumer,2023-04-23
+C0022,Customer 0022,Nkawkaw,Eastern,Consumer,2023-02-15
+C0023,Customer 0023,Takoradi,Western,Small Business,2023-12-07
+C0024,Customer 0024,Tema,Greater Accra,Consumer,2023-04-23
+C0025,Customer 0025,Tarkwa,Western,Small Business,2024-05-19
+C0026,Customer 0026,Accra,Greater Accra,Small Business,2025-03-04
+C0027,Customer 0027,Tarkwa,Western,Consumer,2023-08-18
+C0028,Customer 0028,Madina,Greater Accra,Consumer,2023-07-03
+C0029,Customer 0029,Madina,Greater Accra,Consumer,2024-08-28
+C0030,Customer 0030,Winneba,Central,Consumer,2024-08-13
+C0031,Customer 0031,Accra,Greater Accra,Corporate,2023-07-27
+C0032,Customer 0032,Ejisu,Ashanti,Consumer,2024-04-27
+C0033,Customer 0033,Tarkwa,Western,Consumer,2024-02-14
+C0034,Customer 0034,Nkawkaw,Eastern,Consumer,2024-03-17
+C0035,Customer 0035,Winneba,Central,Consumer,2023-04-09
+C0036,Customer 0036,Axim,Western,Consumer,2025-06-08
+C0037,Customer 0037,Madina,Greater Accra,Small Business,2024-08-10
+C0038,Customer 0038,Obuasi,Ashanti,Small Business,2023-09-16
+C0039,Customer 0039,Madina,Greater Accra,Consumer,2023-05-16
+C0040,Customer 0040,Tema,Greater Accra,Consumer,2023-05-05
+C0041,Customer 0041,Ejisu,Ashanti,Consumer,2024-10-05
+C0042,Customer 0042,Kumasi,Ashanti,Consumer,2025-04-13
+C0043,Customer 0043,Accra,Greater Accra,Corporate,2023-09-08
+C0044,Customer 0044,Accra,Greater Accra,Consumer,2023-10-01
+C0045,Customer 0045,Akim Oda,Eastern,Small Business,2024-03-31
+C0046,Customer 0046,Obuasi,Ashanti,Small Business,2023-06-12
+C0047,Customer 0047,Accra,Greater Accra,Small Business,2025-03-18
+C0048,Customer 0048,Accra,Greater Accra,Consumer,2023-10-30
+C0049,Customer 0049,Ejisu,Ashanti,Consumer,2024-09-11
+C0050,Customer 0050,Obuasi,Ashanti,Consumer,2023-02-11
+C0051,Customer 0051,Ejisu,Ashanti,Consumer,2023-04-03
+C0052,Customer 0052,Obuasi,Ashanti,Consumer,2023-05-30
+C0053,Customer 0053,Madina,Greater Accra,Consumer,2024-11-12
+C0054,Customer 0054,Madina,Greater Accra,Consumer,2023-10-25
+C0055,Customer 0055,Obuasi,Ashanti,Consumer,2025-01-08
+C0056,Customer 0056,Cape Coast,Central,Consumer,2024-04-10
+C0057,Customer 0057,Accra,Greater Accra,Consumer,2023-01-07
+C0058,Customer 0058,Nkawkaw,Eastern,Consumer,2024-02-20
+C0059,Customer 0059,Winneba,Central,Small Business,2024-10-14
+C0060,Customer 0060,Akim Oda,Eastern,Consumer,2025-04-05
+C0061,Customer 0061,Madina,Greater Accra,Consumer,2023-01-10
+C0062,Customer 0062,Winneba,Central,Consumer,2025-04-19
+C0063,Customer 0063,Madina,Greater Accra,Consumer,2024-04-04
+C0064,Customer 0064,Accra,Greater Accra,Consumer,2024-08-08
+C0065,Customer 0065,Accra,Greater Accra,Consumer,2024-01-28
+C0066,Customer 0066,Tema,Greater Accra,Consumer,2023-04-04
+C0067,Customer 0067,Tema,Greater Accra,Corporate,2024-01-01
+C0068,Customer 0068,Takoradi,Western,Small Business,2024-05-14
+C0069,Customer 0069,Nkawkaw,Eastern,Consumer,2024-02-23
+C0070,Customer 0070,Kumasi,Ashanti,Consumer,2025-03-03
+C0071,Customer 0071,Tema,Greater Accra,Small Business,2024-01-20
+C0072,Customer 0072,Koforidua,Eastern,Corporate,2024-10-07
+C0073,Customer 0073,Tarkwa,Western,Consumer,2023-09-14
+C0074,Customer 0074,Obuasi,Ashanti,Small Business,2025-01-29
+C0075,Customer 0075,Accra,Greater Accra,Consumer,2024-05-28
+C0076,Customer 0076,Tamale,Northern,Consumer,2023-03-18
+C0077,Customer 0077,Ejisu,Ashanti,Consumer,2023-07-29
+C0078,Customer 0078,Koforidua,Eastern,Consumer,2025-05-27
+C0079,Customer 0079,Accra,Greater Accra,Consumer,2024-04-17
+C0080,Customer 0080,Kumasi,Ashanti,Consumer,2024-05-13
+C0081,Customer 0081,Madina,Greater Accra,Small Business,2023-05-15
+C0082,Customer 0082,Koforidua,Eastern,Consumer,2023-04-07
+C0083,Customer 0083,Madina,Greater Accra,Consumer,2025-01-13
+C0084,Customer 0084,Accra,Greater Accra,Small Business,2025-04-03
+C0085,Customer 0085,Kumasi,Ashanti,Small Business,2024-08-14
+C0086,Customer 0086,Accra,Greater Accra,Consumer,2024-10-23
+C0087,Customer 0087,Kasoa,Central,Corporate,2023-07-10
+C0088,Customer 0088,Madina,Greater Accra,Consumer,2023-12-19
+C0089,Customer 0089,Tema,Greater Accra,Consumer,2023-07-11
+C0090,Customer 0090,Tema,Greater Accra,Consumer,2023-08-06
+C0091,Customer 0091,Accra,Greater Accra,Consumer,2024-01-17
+C0092,Customer 0092,Tema,Greater Accra,Consumer,2024-07-06
+C0093,Customer 0093,Madina,Greater Accra,Consumer,2024-06-22
+C0094,Customer 0094,Winneba,Central,Consumer,2023-10-20
+C0095,Customer 0095,Tarkwa,Western,Small Business,2024-09-01
+C0096,Customer 0096,Kasoa,Central,Small Business,2024-11-09
+C0097,Customer 0097,Kumasi,Ashanti,Consumer,2024-12-01
+C0098,Customer 0098,Accra,Greater Accra,Consumer,2023-02-06
+C0099,Customer 0099,Kasoa,Central,Consumer,2025-02-05
+C0100,Customer 0100,Tarkwa,Western,Consumer,2024-07-21
+C0101,Customer 0101,Tema,Greater Accra,Small Business,2024-12-02
+C0102,Customer 0102,Nkawkaw,Eastern,Consumer,2024-11-29
+C0103,Customer 0103,Koforidua,Eastern,Small Business,2024-03-11
+C0104,Customer 0104,Koforidua,Eastern,Consumer,2025-05-22
+C0105,Customer 0105,Accra,Greater Accra,Consumer,2024-03-31
+C0106,Customer 0106,Winneba,Central,Consumer,2024-05-17
+C0107,Customer 0107,Akim Oda,Eastern,Consumer,2024-07-23
+C0108,Customer 0108,Tema,Greater Accra,Consumer,2023-06-17
+C0109,Customer 0109,Kumasi,Ashanti,Consumer,2024-03-12
+C0110,Customer 0110,Madina,Greater Accra,Consumer,2023-07-05
+C0111,Customer 0111,Accra,Greater Accra,Consumer,2023-01-04
+C0112,Customer 0112,Tema,Greater Accra,Consumer,2023-08-23
+C0113,Customer 0113,Madina,Greater Accra,Consumer,2023-04-06
+C0114,Customer 0114,Obuasi,Ashanti,Consumer,2025-02-07
+C0115,Customer 0115,Accra,Greater Accra,Consumer,2025-01-04
+C0116,Customer 0116,Madina,Greater Accra,Consumer,2024-02-06
+C0117,Customer 0117,Akim Oda,Eastern,Consumer,2024-02-06
+C0118,Customer 0118,Madina,Greater Accra,Small Business,2023-12-04
+C0119,Customer 0119,Madina,Greater Accra,Small Business,2025-03-23
+C0120,Customer 0120,Koforidua,Eastern,Small Business,2024-09-13
+C0121,Customer 0121,Yendi,Northern,Consumer,2023-11-23
+C0122,Customer 0122,Kumasi,Ashanti,Consumer,2025-05-31
+C0123,Customer 0123,Accra,Greater Accra,Consumer,2023-07-07
+C0124,Customer 0124,Ejisu,Ashanti,Small Business,2025-04-27
+C0125,Customer 0125,Accra,Greater Accra,Small Business,2023-05-27
+C0126,Customer 0126,Obuasi,Ashanti,Consumer,2025-03-12
+C0127,Customer 0127,Tema,Greater Accra,Consumer,2024-07-17
+C0128,Customer 0128,Savelugu,Northern,Small Business,2023-04-17
+C0129,Customer 0129,Savelugu,Northern,Consumer,2024-09-15
+C0130,Customer 0130,Kasoa,Central,Consumer,2023-01-22
+C0131,Customer 0131,Accra,Greater Accra,Consumer,2024-05-22
+C0132,Customer 0132,Tema,Greater Accra,Consumer,2025-01-03
+C0133,Customer 0133,Takoradi,Western,Consumer,2023-11-08
+C0134,Customer 0134,Takoradi,Western,Small Business,2024-09-16
+C0135,Customer 0135,Madina,Greater Accra,Small Business,2024-01-02
+C0136,Customer 0136,Cape Coast,Central,Consumer,2024-03-31
+C0137,Customer 0137,Ejisu,Ashanti,Corporate,2023-01-21
+C0138,Customer 0138,Madina,Greater Accra,Small Business,2023-04-10
+C0139,Customer 0139,Madina,Greater Accra,Consumer,2023-01-30
+C0140,Customer 0140,Tamale,Northern,Consumer,2024-12-08
+C0141,Customer 0141,Axim,Western,Consumer,2025-04-27
+C0142,Customer 0142,Accra,Greater Accra,Small Business,2024-09-29
+C0143,Customer 0143,Madina,Greater Accra,Consumer,2023-06-16
+C0144,Customer 0144,Madina,Greater Accra,Consumer,2023-12-25
+C0145,Customer 0145,Akim Oda,Eastern,Consumer,2023-08-15
+C0146,Customer 0146,Tarkwa,Western,Consumer,2024-02-28
+C0147,Customer 0147,Ejisu,Ashanti,Consumer,2023-04-14
+C0148,Customer 0148,Kumasi,Ashanti,Consumer,2023-01-18
+C0149,Customer 0149,Madina,Greater Accra,Small Business,2023-07-31
+C0150,Customer 0150,Obuasi,Ashanti,Consumer,2025-05-14
+C0151,Customer 0151,Ejisu,Ashanti,Consumer,2024-08-22
+C0152,Customer 0152,Nkawkaw,Eastern,Consumer,2025-04-23
+C0153,Customer 0153,Madina,Greater Accra,Consumer,2024-12-01
+C0154,Customer 0154,Yendi,Northern,Consumer,2023-01-11
+C0155,Customer 0155,Koforidua,Eastern,Consumer,2023-10-15
+C0156,Customer 0156,Accra,Greater Accra,Consumer,2024-05-12
+C0157,Customer 0157,Accra,Greater Accra,Consumer,2023-05-18
+C0158,Customer 0158,Obuasi,Ashanti,Consumer,2025-01-27
+C0159,Customer 0159,Ejisu,Ashanti,Consumer,2024-03-20
+C0160,Customer 0160,Ejisu,Ashanti,Consumer,2024-12-15
+C0161,Customer 0161,Madina,Greater Accra,Consumer,2024-06-01
+C0162,Customer 0162,Accra,Greater Accra,Small Business,2024-09-20
+C0163,Customer 0163,Axim,Western,Consumer,2023-09-03
+C0164,Customer 0164,Tarkwa,Western,Consumer,2025-01-14
+C0165,Customer 0165,Accra,Greater Accra,Consumer,2025-02-15
+C0166,Customer 0166,Ejisu,Ashanti,Consumer,2024-12-30
+C0167,Customer 0167,Savelugu,Northern,Consumer,2023-07-10
+C0168,Customer 0168,Kumasi,Ashanti,Consumer,2023-07-19
+C0169,Customer 0169,Winneba,Central,Consumer,2023-01-10
+C0170,Customer 0170,Tema,Greater Accra,Small Business,2024-08-11
+C0171,Customer 0171,Tema,Greater Accra,Consumer,2025-05-12
+C0172,Customer 0172,Ejisu,Ashanti,Small Business,2024-05-02
+C0173,Customer 0173,Madina,Greater Accra,Consumer,2023-04-26
+C0174,Customer 0174,Kumasi,Ashanti,Consumer,2024-08-22
+C0175,Customer 0175,Koforidua,Eastern,Small Business,2023-09-17
+C0176,Customer 0176,Accra,Greater Accra,Consumer,2023-04-30
+C0177,Customer 0177,Obuasi,Ashanti,Consumer,2023-11-09
+C0178,Customer 0178,Madina,Greater Accra,Consumer,2024-08-22
+C0179,Customer 0179,Ejisu,Ashanti,Small Business,2024-06-22
+C0180,Customer 0180,Accra,Greater Accra,Consumer,2025-06-08
+C0181,Customer 0181,Nkawkaw,Eastern,Small Business,2024-01-19
+C0182,Customer 0182,Obuasi,Ashanti,Consumer,2024-01-14
+C0183,Customer 0183,Winneba,Central,Consumer,2025-01-20
+C0184,Customer 0184,Ejisu,Ashanti,Consumer,2024-02-26
+C0185,Customer 0185,Axim,Western,Small Business,2024-11-22
+C0186,Customer 0186,Obuasi,Ashanti,Consumer,2023-11-08
+C0187,Customer 0187,Tema,Greater Accra,Small Business,2024-07-09
+C0188,Customer 0188,Takoradi,Western,Small Business,2023-07-08
+C0189,Customer 0189,Kasoa,Central,Consumer,2024-03-28
+C0190,Customer 0190,Nkawkaw,Eastern,Small Business,2024-11-18
+C0191,Customer 0191,Madina,Greater Accra,Corporate,2023-08-04
+C0192,Customer 0192,Kumasi,Ashanti,Consumer,2024-06-05
+C0193,Customer 0193,Ejisu,Ashanti,Consumer,2023-01-23
+C0194,Customer 0194,Accra,Greater Accra,Consumer,2025-06-14
+C0195,Customer 0195,Tema,Greater Accra,Consumer,2024-07-04
+C0196,Customer 0196,Savelugu,Northern,Consumer,2024-06-30
+C0197,Customer 0197,Akim Oda,Eastern,Consumer,2023-02-13
+C0198,Customer 0198,Ejisu,Ashanti,Small Business,2023-04-06
+C0199,Customer 0199,Kumasi,Ashanti,Small Business,2024-05-01
+C0200,Customer 0200,Cape Coast,Central,Consumer,2023-07-01
+C0201,Customer 0201,Accra,Greater Accra,Consumer,2025-06-11
+C0202,Customer 0202,Yendi,Northern,Consumer,2023-04-08
+C0203,Customer 0203,Tamale,Northern,Consumer,2024-04-21
+C0204,Customer 0204,Yendi,Northern,Small Business,2024-09-08
+C0205,Customer 0205,Madina,Greater Accra,Consumer,2025-02-24
+C0206,Customer 0206,Madina,Greater Accra,Consumer,2023-02-24
+C0207,Customer 0207,Takoradi,Western,Consumer,2023-04-22
+C0208,Customer 0208,Ejisu,Ashanti,Consumer,2024-09-01
+C0209,Customer 0209,Ejisu,Ashanti,Consumer,2024-06-27
+C0210,Customer 0210,Tema,Greater Accra,Consumer,2023-10-31
+C0211,Customer 0211,Tema,Greater Accra,Consumer,2024-06-13
+C0212,Customer 0212,Tarkwa,Western,Consumer,2023-07-05
+C0213,Customer 0213,Cape Coast,Central,Consumer,2024-09-22
+C0214,Customer 0214,Akim Oda,Eastern,Consumer,2024-01-13
+C0215,Customer 0215,Ejisu,Ashanti,Consumer,2023-11-11
+C0216,Customer 0216,Savelugu,Northern,Corporate,2023-06-27
+C0217,Customer 0217,Madina,Greater Accra,Consumer,2023-12-14
+C0218,Customer 0218,Kasoa,Central,Consumer,2024-01-11
+C0219,Customer 0219,Madina,Greater Accra,Consumer,2024-01-17
+C0220,Customer 0220,Ejisu,Ashanti,Consumer,2025-06-14
+C0221,Customer 0221,Accra,Greater Accra,Consumer,2024-12-31
+C0222,Customer 0222,Kumasi,Ashanti,Consumer,2025-05-20
+C0223,Customer 0223,Koforidua,Eastern,Small Business,2024-09-29
+C0224,Customer 0224,Yendi,Northern,Small Business,2023-05-18
+C0225,Customer 0225,Kumasi,Ashanti,Consumer,2025-04-04
+C0226,Customer 0226,Accra,Greater Accra,Consumer,2024-02-11
+C0227,Customer 0227,Kumasi,Ashanti,Consumer,2024-05-17
+C0228,Customer 0228,Tema,Greater Accra,Consumer,2023-04-11
+C0229,Customer 0229,Madina,Greater Accra,Consumer,2024-03-06
+C0230,Customer 0230,Tarkwa,Western,Consumer,2024-02-12
+C0231,Customer 0231,Tamale,Northern,Consumer,2024-05-27
+C0232,Customer 0232,Madina,Greater Accra,Consumer,2024-01-22
+C0233,Customer 0233,Madina,Greater Accra,Consumer,2024-10-30
+C0234,Customer 0234,Winneba,Central,Corporate,2024-04-03
+C0235,Customer 0235,Yendi,Northern,Consumer,2023-02-21
+C0236,Customer 0236,Savelugu,Northern,Consumer,2024-10-05
+C0237,Customer 0237,Takoradi,Western,Consumer,2024-03-11
+C0238,Customer 0238,Kumasi,Ashanti,Consumer,2023-08-20
+C0239,Customer 0239,Yendi,Northern,Small Business,2023-08-01
+C0240,Customer 0240,Madina,Greater Accra,Consumer,2024-11-11
+C0241,Customer 0241,Akim Oda,Eastern,Consumer,2024-05-07
+C0242,Customer 0242,Obuasi,Ashanti,Consumer,2024-03-13
+C0243,Customer 0243,Tema,Greater Accra,Consumer,2023-03-05
+C0244,Customer 0244,Madina,Greater Accra,Consumer,2024-03-02
+C0245,Customer 0245,Nkawkaw,Eastern,Consumer,2023-04-28
+C0246,Customer 0246,Takoradi,Western,Consumer,2024-01-17
+C0247,Customer 0247,Koforidua,Eastern,Consumer,2024-08-28
+C0248,Customer 0248,Obuasi,Ashanti,Small Business,2023-12-02
+C0249,Customer 0249,Takoradi,Western,Consumer,2023-06-10
+C0250,Customer 0250,Axim,Western,Corporate,2024-04-14
+C0251,Customer 0251,Kumasi,Ashanti,Consumer,2024-11-22
+C0252,Customer 0252,Yendi,Northern,Consumer,2023-03-29
+C0253,Customer 0253,Yendi,Northern,Consumer,2024-06-12
+C0254,Customer 0254,Akim Oda,Eastern,Consumer,2023-10-09
+C0255,Customer 0255,Tema,Greater Accra,Consumer,2024-10-31
+C0256,Customer 0256,Nkawkaw,Eastern,Consumer,2024-02-09
+C0257,Customer 0257,Savelugu,Northern,Consumer,2023-04-01
+C0258,Customer 0258,Winneba,Central,Consumer,2024-07-04
+C0259,Customer 0259,Accra,Greater Accra,Corporate,2023-08-29
+C0260,Customer 0260,Cape Coast,Central,Small Business,2024-10-05
+C0261,Customer 0261,Kasoa,Central,Small Business,2024-02-04
+C0262,Customer 0262,Akim Oda,Eastern,Consumer,2024-12-14
+C0263,Customer 0263,Tema,Greater Accra,Consumer,2023-06-10
+C0264,Customer 0264,Cape Coast,Central,Small Business,2023-03-22
+C0265,Customer 0265,Madina,Greater Accra,Consumer,2023-03-05
+C0266,Customer 0266,Savelugu,Northern,Consumer,2025-05-11
+C0267,Customer 0267,Nkawkaw,Eastern,Small Business,2025-03-24
+C0268,Customer 0268,Accra,Greater Accra,Consumer,2024-08-11
+C0269,Customer 0269,Obuasi,Ashanti,Consumer,2024-10-01
+C0270,Customer 0270,Koforidua,Eastern,Consumer,2024-11-11
+C0271,Customer 0271,Kumasi,Ashanti,Consumer,2024-03-15
+C0272,Customer 0272,Tema,Greater Accra,Consumer,2024-12-26
+C0273,Customer 0273,Obuasi,Ashanti,Consumer,2023-10-03
+C0274,Customer 0274,Axim,Western,Consumer,2024-01-23
+C0275,Customer 0275,Ejisu,Ashanti,Small Business,2023-09-04
+C0276,Customer 0276,Tema,Greater Accra,Consumer,2024-01-02
+C0277,Customer 0277,Winneba,Central,Consumer,2025-05-06
+C0278,Customer 0278,Axim,Western,Consumer,2024-05-23
+C0279,Customer 0279,Kasoa,Central,Consumer,2024-11-13
+C0280,Customer 0280,Tema,Greater Accra,Consumer,2025-05-10
+C0281,Customer 0281,Kumasi,Ashanti,Consumer,2024-03-23
+C0282,Customer 0282,Cape Coast,Central,Consumer,2025-03-19
+C0283,Customer 0283,Accra,Greater Accra,Consumer,2025-01-09
+C0284,Customer 0284,Tema,Greater Accra,Consumer,2024-11-06
+C0285,Customer 0285,Kumasi,Ashanti,Consumer,2024-04-13
+C0286,Customer 0286,Ejisu,Ashanti,Consumer,2024-12-31
+C0287,Customer 0287,Takoradi,Western,Consumer,2023-06-24
+C0288,Customer 0288,Nkawkaw,Eastern,Small Business,2025-03-16
+C0289,Customer 0289,Takoradi,Western,Consumer,2023-07-28
+C0290,Customer 0290,Madina,Greater Accra,Consumer,2025-05-04
+C0291,Customer 0291,Obuasi,Ashanti,Consumer,2025-02-06
+C0292,Customer 0292,Ejisu,Ashanti,Consumer,2023-10-11
+C0293,Customer 0293,Accra,Greater Accra,Consumer,2025-05-31
+C0294,Customer 0294,Accra,Greater Accra,Consumer,2023-05-15
+C0295,Customer 0295,Kumasi,Ashanti,Consumer,2024-12-23
+C0296,Customer 0296,Obuasi,Ashanti,Consumer,2024-05-04
+C0297,Customer 0297,Accra,Greater Accra,Consumer,2023-05-24
+C0298,Customer 0298,Ejisu,Ashanti,Small Business,2024-02-26
+C0299,Customer 0299,Accra,Greater Accra,Consumer,2024-01-14
+C0300,Customer 0300,Accra,Greater Accra,Consumer,2024-08-24
+C0301,Customer 0301,Tema,Greater Accra,Consumer,2024-01-21
+C0302,Customer 0302,Axim,Western,Consumer,2023-01-06
+C0303,Customer 0303,Takoradi,Western,Small Business,2024-09-23
+C0304,Customer 0304,Akim Oda,Eastern,Consumer,2025-05-19
+C0305,Customer 0305,Tema,Greater Accra,Consumer,2024-10-13
+C0306,Customer 0306,Madina,Greater Accra,Small Business,2024-07-25
+C0307,Customer 0307,Obuasi,Ashanti,Consumer,2025-06-03
+C0308,Customer 0308,Obuasi,Ashanti,Small Business,2025-01-23
+C0309,Customer 0309,Takoradi,Western,Corporate,2024-09-05
+C0310,Customer 0310,Tema,Greater Accra,Consumer,2024-01-23
+C0311,Customer 0311,Kumasi,Ashanti,Consumer,2025-06-15
+C0312,Customer 0312,Tema,Greater Accra,Consumer,2023-11-25
+C0313,Customer 0313,Accra,Greater Accra,Consumer,2024-06-11
+C0314,Customer 0314,Tema,Greater Accra,Small Business,2023-09-05
+C0315,Customer 0315,Madina,Greater Accra,Small Business,2025-05-14
+C0316,Customer 0316,Madina,Greater Accra,Consumer,2023-07-12
+C0317,Customer 0317,Axim,Western,Corporate,2025-01-31
+C0318,Customer 0318,Kasoa,Central,Consumer,2023-12-04
+C0319,Customer 0319,Axim,Western,Consumer,2024-06-22
+C0320,Customer 0320,Nkawkaw,Eastern,Consumer,2024-06-29
+C0321,Customer 0321,Axim,Western,Consumer,2024-10-02
+C0322,Customer 0322,Tarkwa,Western,Consumer,2025-04-01
+C0323,Customer 0323,Kasoa,Central,Corporate,2023-09-23
+C0324,Customer 0324,Yendi,Northern,Consumer,2024-10-12
+C0325,Customer 0325,Yendi,Northern,Consumer,2024-06-22
+C0326,Customer 0326,Kumasi,Ashanti,Small Business,2025-02-10
+C0327,Customer 0327,Obuasi,Ashanti,Consumer,2023-02-04
+C0328,Customer 0328,Accra,Greater Accra,Consumer,2024-09-11
+C0329,Customer 0329,Accra,Greater Accra,Consumer,2025-01-30
+C0330,Customer 0330,Axim,Western,Small Business,2023-06-08
+C0331,Customer 0331,Accra,Greater Accra,Consumer,2023-02-21
+C0332,Customer 0332,Obuasi,Ashanti,Consumer,2024-07-09
+C0333,Customer 0333,Ejisu,Ashanti,Consumer,2024-11-26
+C0334,Customer 0334,Madina,Greater Accra,Consumer,2025-05-02
+C0335,Customer 0335,Tamale,Northern,Small Business,2025-03-29
+C0336,Customer 0336,Koforidua,Eastern,Consumer,2025-02-14
+C0337,Customer 0337,Madina,Greater Accra,Consumer,2025-04-07
+C0338,Customer 0338,Obuasi,Ashanti,Consumer,2024-07-17
+C0339,Customer 0339,Tema,Greater Accra,Consumer,2023-12-16
+C0340,Customer 0340,Accra,Greater Accra,Consumer,2023-02-28
+C0341,Customer 0341,Accra,Greater Accra,Consumer,2024-09-25
+C0342,Customer 0342,Ejisu,Ashanti,Consumer,2025-03-10
+C0343,Customer 0343,Savelugu,Northern,Consumer,2024-06-07
+C0344,Customer 0344,Tema,Greater Accra,Small Business,2023-01-07
+C0345,Customer 0345,Accra,Greater Accra,Small Business,2025-05-14
+C0346,Customer 0346,Tarkwa,Western,Consumer,2023-04-21
+C0347,Customer 0347,Accra,Greater Accra,Corporate,2025-02-10
+C0348,Customer 0348,Akim Oda,Eastern,Consumer,2023-09-04
+C0349,Customer 0349,Accra,Greater Accra,Small Business,2025-03-29
+C0350,Customer 0350,Akim Oda,Eastern,Consumer,2023-07-14
+C0351,Customer 0351,Savelugu,Northern,Consumer,2023-10-02
+C0352,Customer 0352,Tema,Greater Accra,Consumer,2024-01-08
+C0353,Customer 0353,Tema,Greater Accra,Consumer,2023-09-16
+C0354,Customer 0354,Ejisu,Ashanti,Consumer,2023-09-12
+C0355,Customer 0355,Ejisu,Ashanti,Consumer,2023-03-08
+C0356,Customer 0356,Accra,Greater Accra,Consumer,2024-12-10
+C0357,Customer 0357,Obuasi,Ashanti,Consumer,2023-02-20
+C0358,Customer 0358,Kumasi,Ashanti,Consumer,2024-06-25
+C0359,Customer 0359,Accra,Greater Accra,Consumer,2025-05-22
+C0360,Customer 0360,Yendi,Northern,Consumer,2024-01-30
+C0361,Customer 0361,Kumasi,Ashanti,Small Business,2025-04-04
+C0362,Customer 0362,Savelugu,Northern,Consumer,2024-04-03
+C0363,Customer 0363,Ejisu,Ashanti,Consumer,2024-02-03
+C0364,Customer 0364,Tarkwa,Western,Consumer,2025-02-04
+C0365,Customer 0365,Accra,Greater Accra,Small Business,2023-12-23
+C0366,Customer 0366,Kumasi,Ashanti,Consumer,2023-02-26
+C0367,Customer 0367,Takoradi,Western,Consumer,2023-07-23
+C0368,Customer 0368,Yendi,Northern,Consumer,2024-08-15
+C0369,Customer 0369,Axim,Western,Consumer,2023-11-21
+C0370,Customer 0370,Takoradi,Western,Consumer,2024-08-27
+C0371,Customer 0371,Nkawkaw,Eastern,Small Business,2025-03-06
+C0372,Customer 0372,Tarkwa,Western,Consumer,2023-09-23
+C0373,Customer 0373,Akim Oda,Eastern,Consumer,2025-02-05
+C0374,Customer 0374,Tema,Greater Accra,Consumer,2024-11-26
+C0375,Customer 0375,Akim Oda,Eastern,Consumer,2024-04-10
+C0376,Customer 0376,Tema,Greater Accra,Small Business,2023-12-14
+C0377,Customer 0377,Koforidua,Eastern,Consumer,2023-02-25
+C0378,Customer 0378,Obuasi,Ashanti,Consumer,2024-11-29
+C0379,Customer 0379,Tema,Greater Accra,Small Business,2023-08-12
+C0380,Customer 0380,Koforidua,Eastern,Small Business,2025-02-07
+C0381,Customer 0381,Tarkwa,Western,Consumer,2025-03-28
+C0382,Customer 0382,Akim Oda,Eastern,Consumer,2024-01-06
+C0383,Customer 0383,Accra,Greater Accra,Consumer,2024-04-21
+C0384,Customer 0384,Kasoa,Central,Consumer,2023-04-11
+C0385,Customer 0385,Kumasi,Ashanti,Consumer,2024-05-06
+C0386,Customer 0386,Kumasi,Ashanti,Consumer,2024-11-28
+C0387,Customer 0387,Takoradi,Western,Consumer,2023-12-27
+C0388,Customer 0388,Cape Coast,Central,Consumer,2023-09-06
+C0389,Customer 0389,Accra,Greater Accra,Consumer,2024-03-05
+C0390,Customer 0390,Tema,Greater Accra,Consumer,2023-02-16
+C0391,Customer 0391,Obuasi,Ashanti,Small Business,2023-09-19
+C0392,Customer 0392,Obuasi,Ashanti,Consumer,2023-11-13
+C0393,Customer 0393,Madina,Greater Accra,Consumer,2023-02-10
+C0394,Customer 0394,Kasoa,Central,Small Business,2023-11-07
+C0395,Customer 0395,Akim Oda,Eastern,Small Business,2024-01-21
+C0396,Customer 0396,Tema,Greater Accra,Consumer,2023-07-05
+C0397,Customer 0397,Accra,Greater Accra,Small Business,2025-03-08
+C0398,Customer 0398,Winneba,Central,Consumer,2024-06-02
+C0399,Customer 0399,Tarkwa,Western,Consumer,2023-03-27
+C0400,Customer 0400,Tema,Greater Accra,Consumer,2025-04-04
+C0401,Customer 0401,Accra,Greater Accra,Consumer,2023-03-24
+C0402,Customer 0402,Tema,Greater Accra,Small Business,2024-02-24
+C0403,Customer 0403,Kumasi,Ashanti,Corporate,2025-04-17
+C0404,Customer 0404,Kumasi,Ashanti,Small Business,2023-07-29
+C0405,Customer 0405,Nkawkaw,Eastern,Consumer,2024-06-09
+C0406,Customer 0406,Winneba,Central,Consumer,2023-04-22
+C0407,Customer 0407,Tema,Greater Accra,Consumer,2023-05-05
+C0408,Customer 0408,Cape Coast,Central,Consumer,2024-03-26
+C0409,Customer 0409,Kumasi,Ashanti,Consumer,2023-10-16
+C0410,Customer 0410,Kumasi,Ashanti,Consumer,2023-11-18
+C0411,Customer 0411,Tema,Greater Accra,Consumer,2023-12-14
+C0412,Customer 0412,Tamale,Northern,Corporate,2024-12-14
+C0413,Customer 0413,Tema,Greater Accra,Consumer,2023-02-06
+C0414,Customer 0414,Akim Oda,Eastern,Consumer,2024-06-23
+C0415,Customer 0415,Akim Oda,Eastern,Consumer,2023-07-12
+C0416,Customer 0416,Winneba,Central,Consumer,2025-06-14
+C0417,Customer 0417,Akim Oda,Eastern,Small Business,2024-11-24
+C0418,Customer 0418,Tarkwa,Western,Small Business,2023-04-20
+C0419,Customer 0419,Takoradi,Western,Consumer,2023-06-05
+C0420,Customer 0420,Accra,Greater Accra,Consumer,2023-02-27
+C0421,Customer 0421,Takoradi,Western,Consumer,2025-05-06
+C0422,Customer 0422,Accra,Greater Accra,Consumer,2023-08-22
+C0423,Customer 0423,Ejisu,Ashanti,Small Business,2024-03-01
+C0424,Customer 0424,Winneba,Central,Consumer,2023-06-28
+C0425,Customer 0425,Madina,Greater Accra,Consumer,2025-01-31
+C0426,Customer 0426,Tema,Greater Accra,Consumer,2023-04-04
+C0427,Customer 0427,Accra,Greater Accra,Small Business,2024-03-23
+C0428,Customer 0428,Akim Oda,Eastern,Small Business,2024-10-09
+C0429,Customer 0429,Cape Coast,Central,Consumer,2023-04-24
+C0430,Customer 0430,Madina,Greater Accra,Consumer,2024-09-06
+C0431,Customer 0431,Winneba,Central,Corporate,2024-01-13
+C0432,Customer 0432,Accra,Greater Accra,Consumer,2025-01-21
+C0433,Customer 0433,Tamale,Northern,Consumer,2024-04-13
+C0434,Customer 0434,Koforidua,Eastern,Consumer,2025-02-19
+C0435,Customer 0435,Yendi,Northern,Small Business,2023-06-20
+C0436,Customer 0436,Madina,Greater Accra,Consumer,2025-01-19
+C0437,Customer 0437,Yendi,Northern,Consumer,2024-11-30
+C0438,Customer 0438,Tema,Greater Accra,Small Business,2023-07-04
+C0439,Customer 0439,Tema,Greater Accra,Consumer,2024-05-11
+C0440,Customer 0440,Kasoa,Central,Consumer,2023-03-17
+C0441,Customer 0441,Nkawkaw,Eastern,Consumer,2023-12-15
+C0442,Customer 0442,Obuasi,Ashanti,Small Business,2023-10-03
+C0443,Customer 0443,Akim Oda,Eastern,Small Business,2024-04-13
+C0444,Customer 0444,Madina,Greater Accra,Consumer,2024-05-14
+C0445,Customer 0445,Cape Coast,Central,Consumer,2023-01-14
+C0446,Customer 0446,Tema,Greater Accra,Consumer,2023-09-16
+C0447,Customer 0447,Tema,Greater Accra,Consumer,2023-06-06
+C0448,Customer 0448,Winneba,Central,Consumer,2024-02-14
+C0449,Customer 0449,Cape Coast,Central,Corporate,2025-02-10
+C0450,Customer 0450,Obuasi,Ashanti,Consumer,2023-10-02
+C0451,Customer 0451,Nkawkaw,Eastern,Consumer,2023-12-11
+C0452,Customer 0452,Akim Oda,Eastern,Small Business,2024-09-01
+C0453,Customer 0453,Takoradi,Western,Small Business,2023-03-09
+C0454,Customer 0454,Kumasi,Ashanti,Consumer,2024-05-14
+C0455,Customer 0455,Accra,Greater Accra,Consumer,2025-03-07
+C0456,Customer 0456,Takoradi,Western,Consumer,2023-11-03
+C0457,Customer 0457,Kasoa,Central,Consumer,2024-12-02
+C0458,Customer 0458,Nkawkaw,Eastern,Consumer,2023-08-30
+C0459,Customer 0459,Obuasi,Ashanti,Consumer,2024-12-21
+C0460,Customer 0460,Obuasi,Ashanti,Consumer,2023-11-01
+C0461,Customer 0461,Obuasi,Ashanti,Consumer,2023-01-09
+C0462,Customer 0462,Tamale,Northern,Consumer,2024-12-09
+C0463,Customer 0463,Tema,Greater Accra,Consumer,2023-11-12
+C0464,Customer 0464,Winneba,Central,Small Business,2025-01-04
+C0465,Customer 0465,Obuasi,Ashanti,Consumer,2024-09-02
+C0466,Customer 0466,Madina,Greater Accra,Consumer,2023-10-22
+C0467,Customer 0467,Takoradi,Western,Small Business,2023-07-15
+C0468,Customer 0468,Accra,Greater Accra,Consumer,2025-03-19
+C0469,Customer 0469,Akim Oda,Eastern,Consumer,2023-11-26
+C0470,Customer 0470,Kasoa,Central,Consumer,2023-05-04
+C0471,Customer 0471,Kumasi,Ashanti,Consumer,2024-01-03
+C0472,Customer 0472,Obuasi,Ashanti,Consumer,2025-01-04
+C0473,Customer 0473,Ejisu,Ashanti,Small Business,2023-02-26
+C0474,Customer 0474,Ejisu,Ashanti,Corporate,2025-05-27
+C0475,Customer 0475,Koforidua,Eastern,Consumer,2023-06-03
+C0476,Customer 0476,Obuasi,Ashanti,Consumer,2024-11-23
+C0477,Customer 0477,Tema,Greater Accra,Consumer,2025-06-11
+C0478,Customer 0478,Kasoa,Central,Corporate,2023-03-07
+C0479,Customer 0479,Cape Coast,Central,Consumer,2024-02-25
+C0480,Customer 0480,Tamale,Northern,Small Business,2023-10-03
+C0481,Customer 0481,Akim Oda,Eastern,Consumer,2023-02-24
+C0482,Customer 0482,Savelugu,Northern,Small Business,2024-03-30
+C0483,Customer 0483,Madina,Greater Accra,Small Business,2024-01-06
+C0484,Customer 0484,Kumasi,Ashanti,Small Business,2023-03-01
+C0485,Customer 0485,Tarkwa,Western,Consumer,2023-11-30
+C0486,Customer 0486,Winneba,Central,Consumer,2023-11-11
+C0487,Customer 0487,Kumasi,Ashanti,Consumer,2025-01-22
+C0488,Customer 0488,Tarkwa,Western,Consumer,2023-01-20
+C0489,Customer 0489,Tarkwa,Western,Consumer,2024-06-19
+C0490,Customer 0490,Obuasi,Ashanti,Corporate,2023-08-29
+C0491,Customer 0491,Ejisu,Ashanti,Consumer,2025-01-07
+C0492,Customer 0492,Ejisu,Ashanti,Consumer,2025-05-03
+C0493,Customer 0493,Madina,Greater Accra,Consumer,2024-06-02
+C0494,Customer 0494,Nkawkaw,Eastern,Consumer,2023-12-13
+C0495,Customer 0495,Tema,Greater Accra,Corporate,2024-08-31
+C0496,Customer 0496,Tarkwa,Western,Consumer,2024-09-20
+C0497,Customer 0497,Tema,Greater Accra,Consumer,2023-09-22
+C0498,Customer 0498,Tema,Greater Accra,Consumer,2023-03-01
+C0499,Customer 0499,Accra,Greater Accra,Small Business,2024-01-26
+C0500,Customer 0500,Obuasi,Ashanti,Consumer,2025-02-04
+C0501,Customer 0501,Kasoa,Central,Small Business,2025-01-03
+C0502,Customer 0502,Tema,Greater Accra,Small Business,2024-03-28
+C0503,Customer 0503,Tema,Greater Accra,Consumer,2023-08-08
+C0504,Customer 0504,Tarkwa,Western,Consumer,2023-11-30
+C0505,Customer 0505,Tema,Greater Accra,Consumer,2024-03-26
+C0506,Customer 0506,Cape Coast,Central,Consumer,2023-08-12
+C0507,Customer 0507,Tarkwa,Western,Consumer,2024-09-09
+C0508,Customer 0508,Obuasi,Ashanti,Consumer,2023-10-27
+C0509,Customer 0509,Ejisu,Ashanti,Corporate,2024-09-18
+C0510,Customer 0510,Koforidua,Eastern,Consumer,2024-05-24
+C0511,Customer 0511,Cape Coast,Central,Small Business,2025-03-31
+C0512,Customer 0512,Kumasi,Ashanti,Consumer,2023-03-22
+C0513,Customer 0513,Madina,Greater Accra,Consumer,2024-08-04
+C0514,Customer 0514,Accra,Greater Accra,Consumer,2023-09-17
+C0515,Customer 0515,Tema,Greater Accra,Consumer,2025-06-02
+C0516,Customer 0516,Takoradi,Western,Consumer,2024-03-31
+C0517,Customer 0517,Tema,Greater Accra,Consumer,2024-08-27
+C0518,Customer 0518,Madina,Greater Accra,Consumer,2024-11-18
+C0519,Customer 0519,Madina,Greater Accra,Consumer,2023-12-27
+C0520,Customer 0520,Tarkwa,Western,Consumer,2023-01-13
+C0521,Customer 0521,Winneba,Central,Consumer,2023-06-29
+C0522,Customer 0522,Savelugu,Northern,Small Business,2025-05-10
+C0523,Customer 0523,Yendi,Northern,Consumer,2024-04-10
+C0524,Customer 0524,Accra,Greater Accra,Consumer,2024-03-01
+C0525,Customer 0525,Tema,Greater Accra,Small Business,2024-03-07
+C0526,Customer 0526,Tarkwa,Western,Consumer,2023-01-26
+C0527,Customer 0527,Accra,Greater Accra,Consumer,2024-10-29
+C0528,Customer 0528,Accra,Greater Accra,Consumer,2025-06-04
+C0529,Customer 0529,Accra,Greater Accra,Consumer,2023-07-22
+C0530,Customer 0530,Obuasi,Ashanti,Consumer,2024-08-04
+C0531,Customer 0531,Tema,Greater Accra,Consumer,2025-02-06
+C0532,Customer 0532,Madina,Greater Accra,Consumer,2023-12-02
+C0533,Customer 0533,Obuasi,Ashanti,Small Business,2023-11-22
+C0534,Customer 0534,Tamale,Northern,Consumer,2025-05-25
+C0535,Customer 0535,Obuasi,Ashanti,Consumer,2023-12-13
+C0536,Customer 0536,Savelugu,Northern,Consumer,2024-10-05
+C0537,Customer 0537,Savelugu,Northern,Consumer,2024-10-06
+C0538,Customer 0538,Accra,Greater Accra,Small Business,2024-11-15
+C0539,Customer 0539,Accra,Greater Accra,Consumer,2023-03-19
+C0540,Customer 0540,Takoradi,Western,Small Business,2024-03-20
+C0541,Customer 0541,Accra,Greater Accra,Corporate,2025-01-31
+C0542,Customer 0542,Accra,Greater Accra,Consumer,2024-09-09
+C0543,Customer 0543,Akim Oda,Eastern,Small Business,2023-11-09
+C0544,Customer 0544,Tema,Greater Accra,Consumer,2025-05-01
+C0545,Customer 0545,Tema,Greater Accra,Consumer,2023-11-30
+C0546,Customer 0546,Koforidua,Eastern,Consumer,2024-11-25
+C0547,Customer 0547,Cape Coast,Central,Corporate,2024-11-17
+C0548,Customer 0548,Madina,Greater Accra,Consumer,2023-04-25
+C0549,Customer 0549,Cape Coast,Central,Consumer,2024-12-24
+C0550,Customer 0550,Akim Oda,Eastern,Corporate,2023-10-23
+C0551,Customer 0551,Tamale,Northern,Small Business,2024-04-19
+C0552,Customer 0552,Ejisu,Ashanti,Consumer,2024-09-17
+C0553,Customer 0553,Tamale,Northern,Consumer,2023-05-19
+C0554,Customer 0554,Tema,Greater Accra,Consumer,2024-05-14
+C0555,Customer 0555,Axim,Western,Corporate,2023-02-21
+C0556,Customer 0556,Akim Oda,Eastern,Consumer,2025-01-22
+C0557,Customer 0557,Kumasi,Ashanti,Corporate,2023-09-17
+C0558,Customer 0558,Winneba,Central,Small Business,2023-05-31
+C0559,Customer 0559,Cape Coast,Central,Small Business,2024-01-07
+C0560,Customer 0560,Madina,Greater Accra,Consumer,2023-09-19
+C0561,Customer 0561,Ejisu,Ashanti,Consumer,2024-01-23
+C0562,Customer 0562,Kasoa,Central,Consumer,2025-05-02
+C0563,Customer 0563,Accra,Greater Accra,Small Business,2023-09-28
+C0564,Customer 0564,Accra,Greater Accra,Consumer,2024-10-25
+C0565,Customer 0565,Tema,Greater Accra,Consumer,2023-05-29
+C0566,Customer 0566,Obuasi,Ashanti,Consumer,2025-05-15
+C0567,Customer 0567,Obuasi,Ashanti,Small Business,2024-05-02
+C0568,Customer 0568,Takoradi,Western,Consumer,2024-08-11
+C0569,Customer 0569,Obuasi,Ashanti,Consumer,2023-08-12
+C0570,Customer 0570,Tamale,Northern,Consumer,2023-04-01
+C0571,Customer 0571,Madina,Greater Accra,Consumer,2023-11-17
+C0572,Customer 0572,Kumasi,Ashanti,Consumer,2024-05-24
+C0573,Customer 0573,Accra,Greater Accra,Small Business,2023-07-31
+C0574,Customer 0574,Akim Oda,Eastern,Consumer,2023-04-11
+C0575,Customer 0575,Ejisu,Ashanti,Consumer,2025-05-31
+C0576,Customer 0576,Ejisu,Ashanti,Consumer,2025-01-10
+C0577,Customer 0577,Madina,Greater Accra,Consumer,2025-03-13
+C0578,Customer 0578,Madina,Greater Accra,Consumer,2023-02-26
+C0579,Customer 0579,Nkawkaw,Eastern,Consumer,2023-04-02
+C0580,Customer 0580,Ejisu,Ashanti,Small Business,2023-10-18
+C0581,Customer 0581,Tema,Greater Accra,Consumer,2023-12-21
+C0582,Customer 0582,Savelugu,Northern,Consumer,2024-07-30
+C0583,Customer 0583,Yendi,Northern,Consumer,2023-12-15
+C0584,Customer 0584,Tarkwa,Western,Small Business,2023-11-11
+C0585,Customer 0585,Madina,Greater Accra,Small Business,2024-12-13
+C0586,Customer 0586,Obuasi,Ashanti,Corporate,2023-12-30
+C0587,Customer 0587,Ejisu,Ashanti,Consumer,2025-01-20
+C0588,Customer 0588,Tema,Greater Accra,Consumer,2023-10-29
+C0589,Customer 0589,Nkawkaw,Eastern,Consumer,2023-10-02
+C0590,Customer 0590,Savelugu,Northern,Consumer,2025-02-14
+C0591,Customer 0591,Accra,Greater Accra,Consumer,2023-06-25
+C0592,Customer 0592,Accra,Greater Accra,Small Business,2023-05-08
+C0593,Customer 0593,Accra,Greater Accra,Small Business,2023-12-05
+C0594,Customer 0594,Tema,Greater Accra,Consumer,2023-10-02
+C0595,Customer 0595,Yendi,Northern,Consumer,2023-06-08
+C0596,Customer 0596,Tarkwa,Western,Consumer,2023-02-09
+C0597,Customer 0597,Tamale,Northern,Consumer,2024-09-21
+C0598,Customer 0598,Savelugu,Northern,Consumer,2023-07-23
+C0599,Customer 0599,Tema,Greater Accra,Consumer,2024-08-16
+C0600,Customer 0600,Axim,Western,Corporate,2025-04-20
+C0601,Customer 0601,Madina,Greater Accra,Consumer,2023-02-12
+C0602,Customer 0602,Nkawkaw,Eastern,Consumer,2023-10-03
+C0603,Customer 0603,Cape Coast,Central,Consumer,2024-07-11
+C0604,Customer 0604,Koforidua,Eastern,Consumer,2025-01-02
+C0605,Customer 0605,Accra,Greater Accra,Consumer,2023-02-06
+C0606,Customer 0606,Savelugu,Northern,Consumer,2025-03-24
+C0607,Customer 0607,Savelugu,Northern,Small Business,2024-06-12
+C0608,Customer 0608,Kumasi,Ashanti,Corporate,2023-09-14
+C0609,Customer 0609,Cape Coast,Central,Corporate,2025-05-02
+C0610,Customer 0610,Kumasi,Ashanti,Small Business,2024-06-24
+C0611,Customer 0611,Tarkwa,Western,Small Business,2023-08-26
+C0612,Customer 0612,Obuasi,Ashanti,Small Business,2025-05-03
+C0613,Customer 0613,Nkawkaw,Eastern,Consumer,2025-05-09
+C0614,Customer 0614,Kasoa,Central,Small Business,2023-03-06
+C0615,Customer 0615,Tema,Greater Accra,Consumer,2024-11-01
+C0616,Customer 0616,Accra,Greater Accra,Consumer,2023-08-18
+C0617,Customer 0617,Winneba,Central,Small Business,2024-02-02
+C0618,Customer 0618,Accra,Greater Accra,Small Business,2023-10-07
+C0619,Customer 0619,Akim Oda,Eastern,Small Business,2024-10-24
+C0620,Customer 0620,Ejisu,Ashanti,Small Business,2024-05-09
+C0621,Customer 0621,Kumasi,Ashanti,Consumer,2025-05-11
+C0622,Customer 0622,Madina,Greater Accra,Consumer,2024-01-04
+C0623,Customer 0623,Kumasi,Ashanti,Consumer,2024-06-29
+C0624,Customer 0624,Kumasi,Ashanti,Consumer,2023-10-29
+C0625,Customer 0625,Kasoa,Central,Consumer,2025-01-20
+C0626,Customer 0626,Kumasi,Ashanti,Consumer,2023-12-26
+C0627,Customer 0627,Tema,Greater Accra,Consumer,2023-06-09
+C0628,Customer 0628,Ejisu,Ashanti,Consumer,2023-10-31
+C0629,Customer 0629,Cape Coast,Central,Consumer,2024-09-02
+C0630,Customer 0630,Koforidua,Eastern,Consumer,2024-06-07
+C0631,Customer 0631,Winneba,Central,Corporate,2023-11-25
+C0632,Customer 0632,Winneba,Central,Small Business,2023-11-29
+C0633,Customer 0633,Tema,Greater Accra,Consumer,2023-07-03
+C0634,Customer 0634,Obuasi,Ashanti,Consumer,2023-05-29
+C0635,Customer 0635,Accra,Greater Accra,Consumer,2023-12-22
+C0636,Customer 0636,Tamale,Northern,Small Business,2025-02-06
+C0637,Customer 0637,Madina,Greater Accra,Consumer,2023-09-12
+C0638,Customer 0638,Akim Oda,Eastern,Small Business,2023-07-18
+C0639,Customer 0639,Obuasi,Ashanti,Small Business,2024-07-08
+C0640,Customer 0640,Madina,Greater Accra,Consumer,2024-12-26
+C0641,Customer 0641,Obuasi,Ashanti,Consumer,2024-04-17
+C0642,Customer 0642,Tema,Greater Accra,Corporate,2024-01-04
+C0643,Customer 0643,Cape Coast,Central,Consumer,2024-07-09
+C0644,Customer 0644,Tema,Greater Accra,Consumer,2024-07-19
+C0645,Customer 0645,Kasoa,Central,Consumer,2023-04-01
+C0646,Customer 0646,Obuasi,Ashanti,Small Business,2023-07-01
+C0647,Customer 0647,Madina,Greater Accra,Consumer,2025-03-21
+C0648,Customer 0648,Tema,Greater Accra,Consumer,2025-03-01
+C0649,Customer 0649,Accra,Greater Accra,Consumer,2023-01-13
+C0650,Customer 0650,Obuasi,Ashanti,Consumer,2025-04-27

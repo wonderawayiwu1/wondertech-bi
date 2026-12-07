@@ -149,6 +149,7 @@ export const ExploreStudioPage: React.FC<ExploreStudioPageProps> = ({
   const [explainResult, setExplainResult] = useState<{
     summary: string;
     dimensionUsed: string;
+    warnings?: string[];
     drivers: { label: string; valueA: number; valueB: number; contribution: number; shareOfChangePct: number }[];
   } | null>(null);
 
@@ -1359,6 +1360,9 @@ export const ExploreStudioPage: React.FC<ExploreStudioPageProps> = ({
               <div className="space-y-3">
                 <div className="p-3 rounded-xl bg-[#EEF6FC] dark:bg-sky-500/10 border border-[#509EE3]/30 text-xs">
                   {explainResult.summary}
+                  {(explainResult.warnings || []).map((w) => (
+                    <span key={w} role="note" className="block mt-1.5 text-[11.5px] text-amber-700 dark:text-amber-300">⚠ {w}</span>
+                  ))}
                 </div>
                 <VisualRenderer
                   config={{

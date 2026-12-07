@@ -488,6 +488,8 @@ export interface SavedQuestion {
   sql: string;
   chartConfig: ChartConfig;
   aiInsight?: string;
+  /** Calculation lineage for certified metrics ("why is this number displayed?"). */
+  calculation?: CalculationAudit;
   createdAt: string;
   updatedAt: string;
 }
@@ -574,6 +576,14 @@ export interface Dashboard {
   pages: DashboardPage[];
   executiveSummary?: string;
   recommendations?: string[];
+  /** Certified headline metrics the executive summary was written from (identical to the KPI cards). */
+  metricSnapshot?: {
+    computedAt: string;
+    datasetFingerprint: string;
+    ok: boolean;
+    metrics: { id: string; name: string; value: number | null; formatted: string; status: 'validated' | 'warning' | 'failed'; definitionVersion: string }[];
+    validations: { id: string; description: string; ok: boolean; detail?: string }[];
+  };
   createdAt: string;
   updatedAt: string;
 }
@@ -725,6 +735,30 @@ export interface CleaningSuggestion {
   recommendedOp?: Record<string, unknown>;
 }
 
+/** Why a number is displayed: the certified metric, its definition, filters, SQL and validation outcome. */
+export interface CalculationAudit {
+  metricId: string;
+  metricName: string;
+  definitionVersion: string;
+  engineVersion: string;
+  formula: string;
+  sourceTables: string[];
+  sourceColumns: string[];
+  mandatoryFilters: string[];
+  appliedFilters: string[];
+  unappliedFilters: string[];
+  grain: string;
+  /** Canonical SQL saved with the visual (slicers push their filters into it). */
+  sql: string;
+  /** SQL actually executed for this computation. */
+  executedSql?: string;
+  status: 'validated' | 'warning' | 'failed';
+  validations: { id: string; ok: boolean; detail?: string }[];
+  durationMs: number;
+  computedAt: string;
+  datasetFingerprint: string;
+}
+
 export interface AgentPlanItem {
   id: string;
   title: string;
@@ -742,6 +776,10 @@ export interface AgentPlanItem {
   columns?: { name: string; type: string }[];
   insight?: string;
   approved: boolean;
+  /** Present when the visual is a certified semantic metric (or was corrected by the metric guards). */
+  calculation?: CalculationAudit;
+  /** Guard notes: mandatory filters applied, fan-out detected, ... */
+  accuracyNotes?: string[];
 }
 
 export interface AgentSession {

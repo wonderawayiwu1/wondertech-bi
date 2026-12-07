@@ -75,6 +75,7 @@ import {
 } from './duckdb.js';
 import { testExternalConnection, importExternalTablesToDuckDB } from './connectors.js';
 import { assertPublicHttpUrl } from './netGuard.js';
+import { getSemanticModel, computeMetrics, metricSql } from './semanticEngine.js';
 import {
   compileVisualQuery,
   compileVisualCountQuery,
@@ -168,7 +169,7 @@ app.addHook('onSend', async (request, reply, payload) => {
 // with DuckDB's message so analysts can fix their query. Anything else is a server fault: log it with an id and,
 // in production, never send internal details (stack traces, file paths) to the client.
 const CLIENT_ERROR_RE =
-  /^(Catalog|Binder|Parser|Conversion|Invalid Input|Invalid Error|Constraint|Out of Range|Not implemented|Dependency|Permission|Syntax) Error|^Only a single read-only|^Reading files|^Under row-level security|^SQL query is empty|^SQL has an unterminated|^Unsupported WonderPrep|^Custom SQL|^This transform compiles|^A source table is required|^At least one key column|^Select at least|^Nothing to (undo|redo)|^Requested history step|^Cannot restore|^Only local file paths|^Only data files|^Files inside|^This path is outside|^Zero-copy local file attach|^Glob patterns|^File not found|^Directory not found|^Workspace not found|^Invalid \.wtbi/;
+  /^(Catalog|Binder|Parser|Conversion|Invalid Input|Invalid Error|Constraint|Out of Range|Not implemented|Dependency|Permission|Syntax) Error|^Only a single read-only|^Reading files|^Under row-level security|^SQL query is empty|^SQL has an unterminated|^Unsupported WonderPrep|^Custom SQL|^This transform compiles|^A source table is required|^At least one key column|^Select at least|^Nothing to (undo|redo)|^Requested history step|^Cannot restore|^Only local file paths|^Only data files|^Files inside|^This path is outside|^Zero-copy local file attach|^Glob patterns|^File not found|^Directory not found|^Workspace not found|^Invalid \.wtbi|^Query timed out|^Unknown metric|^Metric "|^Period column|^Breakdown column|^metricColumn or metricId|^No suitable categorical|^Table \S+ not found/;
 app.setErrorHandler((err: Error & { statusCode?: number; validation?: unknown }, request, reply) => {
   let code = err.statusCode && err.statusCode >= 400 && err.statusCode < 600 ? err.statusCode : 500;
   if (code === 500 && CLIENT_ERROR_RE.test(err.message || '')) code = 400;
@@ -1152,6 +1153,43 @@ app.post('/api/v1/workspaces/:workspaceId/query/dax', { preHandler: requireAuth 
   } catch (err) {
     return reply.code(400).send({ error: err instanceof Error ? err.message : String(err) });
   }
+});
+
+// ============================================================================
+// Semantic Metric Engine: certified definitions, deterministic values, calculation lineage
+// ============================================================================
+
+app.get('/api/v1/workspaces/:workspaceId/semantic/model', { preHandler: requireAuth }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const { refresh } = request.query as { refresh?: string };
+  const model = await getSemanticModel(workspaceId, { force: refresh === '1' });
+  return {
+    fingerprint: model.fingerprint,
+    engineVersion: model.engineVersion,
+    builtAt: model.builtAt,
+    tables: model.tables,
+    statusRule: model.statusRule,
+    warnings: model.warnings,
+    metrics: model.metrics.map(({ derive: _d, ...m }) => ({ ...m, sql: metricSql(model, m.id) }))
+  };
+});
+
+app.post('/api/v1/workspaces/:workspaceId/semantic/metrics', { preHandler: requireAuth }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const { metricIds, filters } = request.body as { metricIds?: unknown; filters?: unknown };
+  if (metricIds !== undefined && (!Array.isArray(metricIds) || metricIds.some((m) => typeof m !== 'string'))) throw badRequest('metricIds must be a list of metric ids');
+  const rls = getActiveRlsRulesForUser(workspaceId, request.authUser);
+  return computeMetrics(workspaceId, metricIds as string[] | undefined, { filters: parseFilters(filters), rls });
+});
+
+app.get('/api/v1/workspaces/:workspaceId/questions/:id/calculation', { preHandler: requireAuth }, async (request, reply) => {
+  const { workspaceId, id } = request.params as { workspaceId: string; id: string };
+  const q = store.data.questions.find((x) => x.workspaceId === workspaceId && x.id === id);
+  if (!q) return reply.code(404).send({ error: 'Question not found' });
+  if (!q.calculation) return { certified: false, sql: q.sql, note: 'This visual is not a certified metric; its SQL is shown as saved.' };
+  // Recompute now so the lineage shows whether the stored value is still current for the latest data.
+  const now = await computeMetrics(workspaceId, [q.calculation.metricId], { rls: getActiveRlsRulesForUser(workspaceId, request.authUser) });
+  return { certified: true, stored: q.calculation, current: now.results[0] };
 });
 
 app.post('/api/v1/workspaces/:workspaceId/explain-change', { preHandler: requireAuth }, async (request) => {

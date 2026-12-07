@@ -369,8 +369,28 @@ export async function runRawSql(
     if (!options?.allowWrite) await assertReadOnlyParsed(conn, trimmed, rlsActive);
     if (rlsActive) await installRlsViews(conn, options!.rls!);
     const started = performance.now();
+    // Read-only analytical queries are interrupted after QUERY_TIMEOUT_MS (default 120s) so one runaway
+    // AI-generated query cannot pin the engine. Write paths (prep / ingestion) are not time-limited here.
+    const timeoutMs = Number(process.env.QUERY_TIMEOUT_MS || 120_000);
+    let timedOut = false;
+    const timer = !options?.allowWrite && timeoutMs > 0 ? setTimeout(() => {
+      timedOut = true;
+      try {
+        conn.interrupt();
+      } catch {
+        // ignore
+      }
+    }, timeoutMs) : undefined;
     // Stream only what we need — never materialize millions of rows in Node memory.
-    const reader = await conn.streamAndReadUntil(trimmed, maxRows + 1);
+    let reader: Awaited<ReturnType<typeof conn.streamAndReadUntil>>;
+    try {
+      reader = await conn.streamAndReadUntil(trimmed, maxRows + 1);
+    } catch (err) {
+      if (timedOut) throw new Error(`Query timed out after ${Math.round(timeoutMs / 1000)}s and was cancelled. Add filters or aggregate further.`);
+      throw err;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
     const executionMs = Math.round((performance.now() - started) * 10) / 10;
 
     const colNames = reader.columnNames();

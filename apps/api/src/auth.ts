@@ -122,7 +122,9 @@ const RLS_SAFE_ROUTES = new Set<string>([
   'DELETE /api/v1/workspaces/:workspaceId/chat-sessions/:sessionId',
   'GET /api/v1/workspaces/:workspaceId/glossary',
   'GET /api/v1/workspaces/:workspaceId/rls',
-  'GET /api/v1/workspaces/:workspaceId/ai/starters'
+  'GET /api/v1/workspaces/:workspaceId/ai/starters',
+  'GET /api/v1/workspaces/:workspaceId/semantic/model',
+  'POST /api/v1/workspaces/:workspaceId/semantic/metrics'
 ]);
 
 export function getActiveRlsRulesForUser(workspaceId: string, user?: User | null): { table: string; column: string; values: string[] }[] {

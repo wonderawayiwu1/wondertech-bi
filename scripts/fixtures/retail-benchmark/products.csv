@@ -1,0 +1,26 @@
+product_id,product_name,category,unit_price_ghs,unit_cost_ghs
+P001,Smartphone,Electronics,2932,3453.92
+P002,Laptop,Electronics,6850,4046.26
+P003,Headphones,Electronics,663,297.67
+P004,Power Bank,Electronics,124,285.5
+P005,Smart TV,Electronics,6049,3300.05
+P006,Blender,Home & Kitchen,277,551.66
+P007,Rice Cooker,Home & Kitchen,951,690.21
+P008,Standing Fan,Home & Kitchen,597,650.36
+P009,Microwave,Home & Kitchen,1470,1291.58
+P010,Kettle,Home & Kitchen,415,186.14
+P011,Sneakers,Fashion,513,354.66
+P012,Backpack,Fashion,372,128.49
+P013,T-Shirt,Fashion,268,44.09
+P014,Jeans,Fashion,467,280.91
+P015,Watch,Fashion,278,423.82
+P016,Skincare Set,Beauty,359,231.15
+P017,Perfume,Beauty,186,195.19
+P018,Hair Dryer,Beauty,501,506.88
+P019,Makeup Kit,Beauty,633,122.61
+P020,Body Lotion,Beauty,159,108.5
+P021,Printer,Office Supplies,1345,1270.94
+P022,Office Chair,Office Supplies,713,606.62
+P023,Notebook Pack,Office Supplies,91,78.46
+P024,Desk Lamp,Office Supplies,346,199.72
+P025,Paper Carton,Office Supplies,323,242.42

@@ -213,6 +213,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
 
   // Modals
   const [deliverOpen, setDeliverOpen] = useState(false);
+  const [lineage, setLineage] = useState<{ title: string; calc: NonNullable<SavedQuestion['calculation']> } | null>(null);
   const [htmlPassword, setHtmlPassword] = useState('');
   const [htmlClientName, setHtmlClientName] = useState('');
   const [sharePassword, setSharePassword] = useState('');
@@ -1703,6 +1704,22 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                       </button>
                     )}
 
+                    {q?.calculation && (
+                      <button
+                        type="button"
+                        onClick={() => setLineage({ title: q.name, calc: q.calculation! })}
+                        title={`Certified metric: ${q.calculation.formula}`}
+                        className={`relative z-10 mt-2 ${isKpiCard ? 'self-center' : 'self-start'} inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-semibold cursor-pointer no-print ${
+                          q.calculation.status === 'validated'
+                            ? 'bg-emerald-50 text-emerald-700 border border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-900'
+                            : 'bg-amber-50 text-amber-700 border border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-900'
+                        }`}
+                      >
+                        <ShieldCheck className="w-3 h-3" aria-hidden="true" />
+                        {q.calculation.status === 'validated' ? 'Certified' : 'Certified (warnings)'} · Why this number?
+                      </button>
+                    )}
+
                     {/* The saved insight describes the unfiltered data, so hide it while filters are applied */}
                     {q?.aiInsight && !hasActiveFilters && (
                       <div className={`relative z-10 mt-3.5 rounded-xl bg-slate-50/85 dark:bg-slate-950/55 border border-slate-100 dark:border-slate-800/80 px-3.5 py-2.5 flex items-start gap-2 text-[12px] leading-[1.6] text-slate-600 dark:text-slate-300 ${isKpiCard ? 'text-center justify-center' : ''}`}>
@@ -1718,6 +1735,38 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             </div>
           )}
         </>
+      )}
+
+      {/* CALCULATION LINEAGE — "Why is this number displayed?" */}
+      {lineage && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4" role="dialog" aria-modal="true" aria-label="Calculation lineage" onClick={() => setLineage(null)}>
+          <div className="w-full max-w-2xl max-h-[85vh] overflow-y-auto rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-3 text-xs text-slate-700 dark:text-slate-200" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="text-[11px] uppercase tracking-wide text-slate-500">Certified metric</div>
+                <h2 className="text-base font-extrabold text-slate-900 dark:text-white">{lineage.calc.metricName}</h2>
+                <div className="text-slate-500">Shown as "{lineage.title}"</div>
+              </div>
+              <button type="button" onClick={() => setLineage(null)} aria-label="Close" className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <dl className="grid grid-cols-[9rem_1fr] gap-x-3 gap-y-1.5">
+              <dt className="font-semibold">Formula</dt><dd className="font-mono break-words">{lineage.calc.formula}</dd>
+              <dt className="font-semibold">Mandatory filters</dt><dd>{lineage.calc.mandatoryFilters.join('; ') || 'None'}</dd>
+              <dt className="font-semibold">Source tables</dt><dd>{lineage.calc.sourceTables.join(', ')}</dd>
+              <dt className="font-semibold">Source columns</dt><dd>{lineage.calc.sourceColumns.join(', ') || '—'}</dd>
+              <dt className="font-semibold">Grain</dt><dd>{lineage.calc.grain}</dd>
+              <dt className="font-semibold">Status</dt><dd>{lineage.calc.status}{lineage.calc.validations.length > 0 ? ` — ${lineage.calc.validations.map((v) => v.detail || v.id).join('; ')}` : ' — all validation rules passed'}</dd>
+              <dt className="font-semibold">Definition version</dt><dd className="font-mono">{lineage.calc.definitionVersion} (engine {lineage.calc.engineVersion})</dd>
+              <dt className="font-semibold">Computed</dt><dd>{new Date(lineage.calc.computedAt).toLocaleString()} · {lineage.calc.durationMs} ms</dd>
+            </dl>
+            <div>
+              <div className="font-semibold mb-1">SQL (dashboard slicers are applied on top of this)</div>
+              <pre className="whitespace-pre-wrap break-words rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-3 font-mono text-[11px]">{lineage.calc.sql}</pre>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* DELIVER TO CLIENT MODAL — Executive Light & Dark Suite */}
