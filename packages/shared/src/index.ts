@@ -1078,3 +1078,191 @@ export const COLOR_PALETTES: Record<ColorPaletteId, string[]> = {
   sunset: ['#F97316', '#EC4899', '#8B5CF6', '#EAB308', '#EF4444', '#06B6D4', '#10B981', '#6366F1', '#F43F5E', '#14B8A6'],
   corporate: ['#1E3A8A', '#2563EB', '#0284C7', '#0D9488', '#475569', '#D97706', '#DC2626', '#7C3AED', '#059669', '#64748B']
 };
+
+// ============================================================================
+// Phase 2: Deep Profiling & User-Defined Validation Rules
+// ============================================================================
+
+export type ProfileComputationMode = 'exact' | 'sampled' | 'estimated';
+
+export interface HistogramBin {
+  binIndex: number;
+  lowerBound: number;
+  upperBound: number;
+  count: number;
+  pct: number;
+}
+
+export interface FrequencyItem {
+  value: string;
+  count: number;
+  pct: number;
+}
+
+export type PiiCategory = 'email' | 'phone' | 'ssn_national_id' | 'credit_card' | 'ip_address' | 'iban';
+
+export interface PiiDetection {
+  type: PiiCategory;
+  label: string;
+  matchCount: number;
+  matchPct: number;
+  confidence: 'high' | 'medium';
+  maskedSamples: string[];
+}
+
+export interface DateGapSample {
+  from: string;
+  to: string;
+  missingPeriods: number;
+}
+
+export interface DateCoverageProfile {
+  minDate: string | null;
+  maxDate: string | null;
+  spanDays: number;
+  distinctDates: number;
+  inferredPeriodicity: 'daily' | 'weekly' | 'monthly' | 'irregular' | 'single';
+  missingGapCount: number;
+  sampleGaps: DateGapSample[];
+  futureDateCount: number;
+}
+
+export interface NumericDistributionProfile {
+  min: number;
+  max: number;
+  mean: number;
+  median: number;
+  p05: number;
+  p25: number;
+  p75: number;
+  p95: number;
+  iqr: number;
+  stddev: number;
+  variance: number;
+  zeroCount: number;
+  negativeCount: number;
+  positiveCount: number;
+  outlierCount: number;
+  lowerFence: number;
+  upperFence: number;
+  histogram: HistogramBin[];
+}
+
+export interface TextLengthProfile {
+  minLength: number;
+  maxLength: number;
+  avgLength: number;
+  emptyStringCount: number;
+  whitespaceOnlyCount: number;
+  leadingTrailingSpaceCount: number;
+}
+
+export interface ColumnDeepProfile {
+  name: string;
+  type: string;
+  semanticType: ColumnProfile['semanticType'];
+  mode: ProfileComputationMode;
+  totalRows: number;
+  evaluatedRows: number;
+  nullCount: number;
+  nullPercent: number;
+  distinctCount: number;
+  distinctPercent: number;
+  isUnique: boolean;
+  isConstant: boolean;
+  numeric?: NumericDistributionProfile;
+  topValues?: FrequencyItem[];
+  textLength?: TextLengthProfile;
+  dateCoverage?: DateCoverageProfile;
+  pii?: PiiDetection[];
+  sampleValues: string[];
+}
+
+export interface TableDeepProfile {
+  workspaceId: string;
+  tableName: string;
+  totalRows: number;
+  columnCount: number;
+  mode: ProfileComputationMode;
+  sampleSize: number | null;
+  samplingReason?: string;
+  completenessPct: number;
+  duplicateRowCount: number;
+  duplicateRowMode: ProfileComputationMode;
+  columns: ColumnDeepProfile[];
+  piiColumns: { column: string; types: PiiCategory[] }[];
+  generatedAt: string;
+  durationMs: number;
+}
+
+export type ValidationRuleType =
+  | 'not_null'
+  | 'unique'
+  | 'range'
+  | 'allowed_values'
+  | 'regex'
+  | 'cross_column'
+  | 'row_expression'
+  | 'referential_integrity';
+
+export type ValidationRuleSeverity = 'error' | 'warning';
+
+export interface ValidationRuleConfig {
+  min?: number;
+  max?: number;
+  allowedValues?: string[];
+  pattern?: string;
+  compareColumn?: string;
+  operator?: '=' | '!=' | '>' | '>=' | '<' | '<=';
+  expression?: string;
+  refTable?: string;
+  refColumn?: string;
+}
+
+export interface ValidationRule {
+  id: string;
+  workspaceId: string;
+  name: string;
+  description?: string;
+  tableName: string;
+  columnName?: string;
+  ruleType: ValidationRuleType;
+  severity: ValidationRuleSeverity;
+  enabled: boolean;
+  config: ValidationRuleConfig;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ValidationRuleResult {
+  ruleId: string;
+  ruleName: string;
+  tableName: string;
+  columnName?: string;
+  ruleType: ValidationRuleType;
+  severity: ValidationRuleSeverity;
+  status: 'passed' | 'failed' | 'error';
+  totalRows: number;
+  failedRows: number;
+  passedRows: number;
+  passRatePct: number;
+  errorMessage?: string;
+  sampleFailedRows: Record<string, unknown>[];
+  executedSql?: string;
+  durationMs: number;
+}
+
+export interface ValidationRunReport {
+  id: string;
+  workspaceId: string;
+  tableName?: string;
+  executedAt: string;
+  durationMs: number;
+  totalRules: number;
+  passedRules: number;
+  failedErrorRules: number;
+  failedWarningRules: number;
+  erroredRules: number;
+  overallStatus: 'passed' | 'warning' | 'failed';
+  results: ValidationRuleResult[];
+}
