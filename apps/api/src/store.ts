@@ -77,8 +77,33 @@ export interface MetadataState {
         renamedFrom?: string;
         created?: boolean;
         dropped?: boolean;
+        /** True when the step only rewrote its own table from itself, so it can be re-executed to rebuild state. */
+        replayable?: boolean;
+        /** Snapshot was not kept (table too large or pruned); state is rebuilt by replaying from an earlier base. */
+        snapshotSkipped?: boolean;
+        user?: string;
+        rowsBefore?: number;
+        columnsBefore?: string[];
+        columnsAfter?: string[];
       }[];
     }
+  >;
+  /** Immutable originals per workspace/table (Parquet copy, or the source file reference for zero-copy views). */
+  sourceVault?: Record<
+    string,
+    Record<
+      string,
+      {
+        kind: 'parquet' | 'view';
+        file?: string;
+        viewSql?: string;
+        rowCount: number;
+        columns: string[];
+        bytes?: number;
+        preservedAt: string;
+        origin: string;
+      }
+    >
   >;
   alertRules: AlertRule[];
   alertEvents: AlertEvent[];

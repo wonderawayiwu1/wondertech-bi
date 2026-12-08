@@ -75,6 +75,7 @@ import {
 } from './duckdb.js';
 import { testExternalConnection, importExternalTablesToDuckDB } from './connectors.js';
 import { assertPublicHttpUrl } from './netGuard.js';
+import { listVault, forgetVaultEntry } from './sourceVault.js';
 import { getSemanticModel, computeMetrics, metricSql } from './semanticEngine.js';
 import {
   compileVisualQuery,
@@ -87,6 +88,7 @@ import {
   undoPrepStep,
   redoPrepStep,
   restorePrepHistoryStep,
+  restoreTableOriginal,
   normalizePeriodChangeSql
 } from './queryEngine.js';
 import {
@@ -169,7 +171,7 @@ app.addHook('onSend', async (request, reply, payload) => {
 // with DuckDB's message so analysts can fix their query. Anything else is a server fault: log it with an id and,
 // in production, never send internal details (stack traces, file paths) to the client.
 const CLIENT_ERROR_RE =
-  /^(Catalog|Binder|Parser|Conversion|Invalid Input|Invalid Error|Constraint|Out of Range|Not implemented|Dependency|Permission|Syntax) Error|^Only a single read-only|^Reading files|^Under row-level security|^SQL query is empty|^SQL has an unterminated|^Unsupported WonderPrep|^Custom SQL|^This transform compiles|^A source table is required|^At least one key column|^Select at least|^Nothing to (undo|redo)|^Requested history step|^Cannot restore|^Only local file paths|^Only data files|^Files inside|^This path is outside|^Zero-copy local file attach|^Glob patterns|^File not found|^Directory not found|^Workspace not found|^Invalid \.wtbi|^Query timed out|^Unknown metric|^Metric "|^Period column|^Breakdown column|^metricColumn or metricId|^No suitable categorical|^Table \S+ not found/;
+  /^(Catalog|Binder|Parser|Conversion|Invalid Input|Invalid Error|Constraint|Out of Range|Not implemented|Dependency|Permission|Syntax) Error|^Only a single read-only|^Reading files|^Under row-level security|^SQL query is empty|^SQL has an unterminated|^Unsupported WonderPrep|^Custom SQL|^This transform compiles|^A source table is required|^At least one key column|^Select at least|^Nothing to (undo|redo)|^Requested history step|^Cannot restore|^Only local file paths|^Only data files|^Files inside|^This path is outside|^Zero-copy local file attach|^Glob patterns|^File not found|^Directory not found|^Workspace not found|^Invalid \.wtbi|^No preserved original|^Query timed out|^Unknown metric|^Metric "|^Period column|^Breakdown column|^metricColumn or metricId|^No suitable categorical|^Table \S+ not found/;
 app.setErrorHandler((err: Error & { statusCode?: number; validation?: unknown }, request, reply) => {
   let code = err.statusCode && err.statusCode >= 400 && err.statusCode < 600 ? err.statusCode : 500;
   if (code === 500 && CLIENT_ERROR_RE.test(err.message || '')) code = 400;
@@ -635,6 +637,7 @@ app.get('/api/v1/workspaces/:workspaceId/tables/:table/preview', { preHandler: r
 app.delete('/api/v1/workspaces/:workspaceId/tables/:table', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
   const { workspaceId, table } = request.params as { workspaceId: string; table: string };
   await executeStatement(workspaceId, `DROP TABLE IF EXISTS ${quoteIdent(table)}`);
+  forgetVaultEntry(workspaceId, table);
   store.data.relationships = store.data.relationships.filter(
     (r) => !(r.workspaceId === workspaceId && (r.fromTable === table || r.toTable === table))
   );
@@ -908,6 +911,29 @@ app.post('/api/v1/workspaces/:workspaceId/prep/restore', { preHandler: requireRo
   const idx = Number(index ?? 0);
   if (!Number.isInteger(idx) || idx < 0) throw badRequest('index must be a non-negative integer');
   const res = await restorePrepHistoryStep(workspaceId, idx);
+  await revalidateWorkspaceRelationships(workspaceId).catch(() => undefined);
+  return res;
+});
+
+// Source vault: untouched originals of every prepared table (any size), restorable after any number of steps
+app.get('/api/v1/workspaces/:workspaceId/prep/originals', { preHandler: requireAuth }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  return Object.entries(listVault(workspaceId)).map(([table, e]) => ({
+    table,
+    kind: e.kind,
+    rowCount: e.rowCount,
+    columns: e.columns,
+    bytes: e.bytes,
+    preservedAt: e.preservedAt,
+    origin: e.origin
+  }));
+});
+
+app.post('/api/v1/workspaces/:workspaceId/prep/restore-original', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const { table } = (request.body || {}) as { table?: unknown };
+  if (!isNonEmptyString(table)) throw badRequest('table is required');
+  const res = await restoreTableOriginal(workspaceId, table);
   await revalidateWorkspaceRelationships(workspaceId).catch(() => undefined);
   return res;
 });

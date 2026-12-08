@@ -163,9 +163,33 @@ check(
   tabs.includes('other') && !tabs.includes('other_renamed') && (await count('sales')) === 3,
   `${tabs.join(',')} / sales=${await count('sales')} / cursor was ${h.cursor}`
 );
+// Lost undo snapshots: Redo must either rebuild EXACTLY what a normal Redo produces (from the source vault +
+// replay), or refuse with a clear message and leave every table unchanged. A silently wrong rebuild fails.
+const stateHash = async () => {
+  const out = [];
+  for (const t of (await listTables(ws)).sort()) {
+    out.push(`${t}=${Object.values((await runRawSql(ws, `SELECT md5(COALESCE(string_agg(CAST(x AS VARCHAR), '|'), '')) FROM (SELECT x FROM "${t}" AS x)`)).rows[0])[0]}`);
+  }
+  return out.join(';');
+};
+const atStart = await stateHash();
+await redoPrepStep(ws);
+const afterNormalRedo = await stateHash();
+await undoPrepStep(ws);
+check('Undo/redo round trip is exact before snapshots are lost', (await stateHash()) === atStart);
 await executeStatement(ws, 'DROP SCHEMA IF EXISTS _wt_hist CASCADE');
-check('Restore with missing snapshots fails cleanly with a clear message', await rejects(() => redoPrepStep(ws), /no longer exist/));
-check('...and live tables are unchanged', (await count('sales')) === 3);
+let lostErr = null;
+try {
+  await redoPrepStep(ws);
+} catch (err) {
+  lostErr = err;
+}
+const afterLostRedo = await stateHash();
+check(
+  'Redo with all snapshots lost either rebuilds the exact state or refuses cleanly (never a wrong state)',
+  lostErr ? /Cannot restore/.test(lostErr.message) && afterLostRedo === atStart : afterLostRedo === afterNormalRedo,
+  lostErr ? `refused: ${lostErr.message.slice(0, 120)}` : 'rebuilt exactly from the source vault'
+);
 
 // --- detector accuracy
 const typoCases = [

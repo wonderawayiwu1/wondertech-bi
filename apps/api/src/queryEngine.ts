@@ -14,6 +14,7 @@ import {
 } from './dataPrepEngine.js';
 import { newId, store } from './store.js';
 import { getSemanticModel, metricRowDefinition } from './semanticEngine.js';
+import { preserveOriginal, getVaultEntry, originalSourceSql, renameVaultEntry, restoreOriginal } from './sourceVault.js';
 
 function escapeSqlLiteral(val: unknown): string {
   if (val === null || val === undefined) return 'NULL';
@@ -646,6 +647,13 @@ export interface PrepHistoryEntry {
   created?: boolean;
   /** This step dropped `table`; there is no snapshot for the dropped state. */
   dropped?: boolean;
+  /** The step only rewrote its own table from itself (CREATE OR REPLACE t AS ... FROM t), so it can be re-run. */
+  replayable?: boolean;
+  /** No snapshot is kept for this state (table too large, or pruned); it is rebuilt by replay when needed. */
+  snapshotSkipped?: boolean;
+  rowsBefore?: number;
+  columnsBefore?: string[];
+  columnsAfter?: string[];
 }
 
 interface WorkspaceHistoryState {
@@ -653,8 +661,13 @@ interface WorkspaceHistoryState {
   entries: PrepHistoryEntry[];
 }
 
-const MAX_HISTORY_ENTRIES = 50;
-const SNAPSHOT_ROW_LIMIT = 2_000_000;
+/** History entries are small (label + SQL); they are kept far longer than the heavy snapshot tables. */
+const MAX_HISTORY_ENTRIES = 500;
+/** Snapshot tables kept per workspace (newest first). Older states are rebuilt by replay from an earlier base. */
+const MAX_SNAPSHOTS = 50;
+const SNAPSHOT_ROW_LIMIT = Number(process.env.PREP_SNAPSHOT_ROW_LIMIT || 2_000_000);
+/** Ops that read other tables or are random can't be re-executed to rebuild a past state. */
+const NON_REPLAYABLE_OPS = new Set(['merge_tables', 'append_tables', 'drop_orphan_rows', 'custom_sql', 'sample_table', 'drop_table']);
 
 function getWsHistory(workspaceId: string): WorkspaceHistoryState {
   if (!store.data.prepHistory) {
@@ -697,13 +710,26 @@ async function tableExists(workspaceId: string, tableName: string): Promise<bool
   return Number(res.rows[0]?.c ?? 0) > 0;
 }
 
-async function createDuckSnapshot(workspaceId: string, tableName: string, snapName: string): Promise<{ ok: boolean; rowCount?: number }> {
+async function tableColumns(workspaceId: string, tableName: string): Promise<string[]> {
   try {
-    // Big-data guardrail: never clone 2M-200M row tables/views for Undo snapshots (protects disk & speed!)
+    const res = await runRawSql(
+      workspaceId,
+      `SELECT column_name FROM information_schema.columns WHERE table_schema = 'main' AND table_name = '${tableName.replace(/'/g, "''")}' ORDER BY ordinal_position`,
+      { maxRows: 10_000 }
+    );
+    return res.rows.map((r) => String(r.column_name));
+  } catch {
+    return [];
+  }
+}
+
+async function createDuckSnapshot(workspaceId: string, tableName: string, snapName: string): Promise<{ ok: boolean; rowCount?: number; tooLarge?: boolean }> {
+  try {
+    // Big-data guardrail: never clone multi-million-row tables for Undo snapshots (the vault + replay covers them)
     const cntRes = await runRawSql(workspaceId, `SELECT COUNT(*) AS cnt FROM main.${quoteIdent(tableName)}`, { maxRows: 1 });
     const rowCount = Number(cntRes.rows[0]?.cnt ?? 0);
     if (rowCount > SNAPSHOT_ROW_LIMIT) {
-      return { ok: false, rowCount };
+      return { ok: false, rowCount, tooLarge: true };
     }
     await executeStatement(workspaceId, `CREATE SCHEMA IF NOT EXISTS _wt_hist`);
     await executeStatement(
@@ -731,7 +757,7 @@ export function getPrepHistory(workspaceId: string): {
   };
 }
 
-type DesiredTableState = { kind: 'absent' } | { kind: 'snapshot'; entry: PrepHistoryEntry } | { kind: 'untouched' };
+type DesiredTableState = { kind: 'absent' } | { kind: 'snapshot'; entry: PrepHistoryEntry; index: number } | { kind: 'untouched' };
 
 /** What a table should look like once history position `index` is restored. */
 function desiredStateAt(entries: PrepHistoryEntry[], table: string, index: number): DesiredTableState {
@@ -740,20 +766,69 @@ function desiredStateAt(entries: PrepHistoryEntry[], table: string, index: numbe
     if (e.renamedFrom === table && e.table !== table) return { kind: 'absent' };
     if (e.table !== table) continue;
     if (e.dropped) return { kind: 'absent' };
-    return { kind: 'snapshot', entry: e };
+    return { kind: 'snapshot', entry: e, index: i };
   }
   // No event at or before `index`: the table's state before its first recorded change.
-  const first = entries.find((e, i) => i > index && (e.table === table || e.renamedFrom === table));
+  const firstIdx = entries.findIndex((e, i) => i > index && (e.table === table || e.renamedFrom === table));
+  const first = firstIdx >= 0 ? entries[firstIdx] : undefined;
   if (!first) return { kind: 'untouched' };
   if (first.table === table && (first.created || (first.renamedFrom && first.renamedFrom !== table))) return { kind: 'absent' };
-  if (first.table === table && !first.dropped && /^Source \(/.test(first.label)) return { kind: 'snapshot', entry: first };
+  if (first.table === table && !first.dropped && /^Source \(/.test(first.label)) return { kind: 'snapshot', entry: first, index: firstIdx };
   return { kind: 'untouched' };
+}
+
+/**
+ * SQL producing `table`'s content at history `index` when its snapshot is gone: start from the nearest earlier
+ * snapshot (or the vault original for a "Source" state) and re-run the recorded in-place steps in order.
+ * Returns the list of statements to execute into `intoTable`, or throws with a clear reason.
+ */
+function rebuildPlan(
+  workspaceId: string,
+  entries: PrepHistoryEntry[],
+  table: string,
+  index: number,
+  snaps: Set<string>,
+  intoTable: string
+): string[] {
+  const replay: PrepHistoryEntry[] = [];
+  for (let i = index; i >= 0; i--) {
+    const e = entries[i];
+    if (e.table !== table) continue;
+    if (e.snapName && snaps.has(e.snapName)) {
+      return [
+        `CREATE OR REPLACE TABLE main.${quoteIdent(intoTable)} AS SELECT * FROM _wt_hist.${quoteIdent(e.snapName)}`,
+        ...replay.reverse().map((r) => retarget(r.sql!, table, intoTable))
+      ];
+    }
+    if (/^(Source|Restore original) \(/.test(e.label)) {
+      const vault = getVaultEntry(workspaceId, table);
+      if (!vault) break;
+      return [`CREATE OR REPLACE TABLE main.${quoteIdent(intoTable)} AS ${originalSourceSql(vault)}`, ...replay.reverse().map((r) => retarget(r.sql!, table, intoTable))];
+    }
+    if (e.renamedFrom && e.renamedFrom !== table) {
+      // State right after a rename = the old table's state just before it.
+      return [...rebuildPlan(workspaceId, entries, e.renamedFrom, i - 1, snaps, intoTable), ...replay.reverse().map((r) => retarget(r.sql!, table, intoTable))];
+    }
+    if (!e.replayable || !e.sql) {
+      throw new Error(
+        `"${e.label}" on "${table}" has no saved snapshot and cannot be re-run safely (it reads other tables or is random), so this point in history cannot be rebuilt. Use "Restore original" or re-run the steps.`
+      );
+    }
+    replay.push(e);
+  }
+  throw new Error(`No saved base state exists for "${table}" at this point in history. Use "Restore original" instead.`);
+}
+
+/** Point a recorded in-place statement (… main."t" … main."t") at another table name. */
+function retarget(sql: string, from: string, to: string): string {
+  if (from === to) return sql;
+  return sql.split(`main.${quoteIdent(from)}`).join(`main.${quoteIdent(to)}`);
 }
 
 export async function restorePrepHistoryStep(
   workspaceId: string,
   targetIndex: number
-): Promise<{ ok: boolean; restored: PrepHistoryEntry; history: ReturnType<typeof getPrepHistory>; restoredTables: string[] }> {
+): Promise<{ ok: boolean; restored: PrepHistoryEntry; history: ReturnType<typeof getPrepHistory>; restoredTables: string[]; rebuiltByReplay: string[] }> {
   const st = getWsHistory(workspaceId);
   if (!Number.isInteger(targetIndex) || targetIndex < 0 || targetIndex >= st.entries.length) {
     throw new Error('Requested history step is out of range.');
@@ -776,39 +851,38 @@ export async function restorePrepHistoryStep(
     state: desiredStateAt(st.entries, table, targetIndex)
   }));
 
-  // Validate every snapshot exists BEFORE touching live tables (workspace DB may have been reset or replaced).
+  // Resolve every table's SQL BEFORE touching live tables: either its snapshot, or a replay from an earlier base.
   const snaps = await existingSnapshotNames(workspaceId);
-  const missing = plan.filter((p) => p.state.kind === 'snapshot' && !snaps.has(p.state.entry.snapName));
-  if (missing.length > 0) {
-    const missingNames = new Set(missing.map((m) => (m.state as { entry: PrepHistoryEntry }).entry.snapName));
-    const before = st.entries.length;
-    st.entries = st.entries.filter((e) => e.dropped || !e.snapName || snaps.has(e.snapName));
-    st.cursor = Math.min(st.cursor, st.entries.length - 1);
-    if (st.entries.length !== before) store.save();
-    throw new Error(
-      `Cannot restore: ${missingNames.size} undo snapshot(s) no longer exist in this workspace database (it may have been reset). ` +
-        `Those history steps were removed; your live tables were not changed.`
-    );
+  const statements = new Map<string, string[]>();
+  const rebuiltByReplay: string[] = [];
+  for (const { table, state } of plan) {
+    if (state.kind !== 'snapshot') continue;
+    if (state.entry.snapName && snaps.has(state.entry.snapName)) {
+      statements.set(table, [`CREATE OR REPLACE TABLE main.${quoteIdent(table)} AS SELECT * FROM _wt_hist.${quoteIdent(state.entry.snapName)}`]);
+    } else {
+      try {
+        statements.set(table, rebuildPlan(workspaceId, st.entries, table, state.index, snaps, table));
+        rebuiltByReplay.push(table);
+      } catch (err) {
+        throw new Error(`Cannot restore: ${err instanceof Error ? err.message : String(err)} Your live tables were not changed.`);
+      }
+    }
   }
 
   const restoredTables: string[] = [];
   for (const { table, state } of plan) {
     if (state.kind === 'untouched') continue;
+    await executeStatement(workspaceId, `DROP VIEW IF EXISTS main.${quoteIdent(table)}`).catch(() => undefined);
     if (state.kind === 'absent') {
       await executeStatement(workspaceId, `DROP TABLE IF EXISTS main.${quoteIdent(table)}`).catch(() => undefined);
-      await executeStatement(workspaceId, `DROP VIEW IF EXISTS main.${quoteIdent(table)}`).catch(() => undefined);
     } else {
-      await executeStatement(workspaceId, `DROP VIEW IF EXISTS main.${quoteIdent(table)}`).catch(() => undefined);
-      await executeStatement(
-        workspaceId,
-        `CREATE OR REPLACE TABLE main.${quoteIdent(table)} AS SELECT * FROM _wt_hist.${quoteIdent(state.entry.snapName)}`
-      );
+      for (const sql of statements.get(table) || []) await executeStatement(workspaceId, sql);
     }
     restoredTables.push(table);
   }
   st.cursor = targetIndex;
   store.save();
-  return { ok: true, restored: st.entries[targetIndex], history: getPrepHistory(workspaceId), restoredTables };
+  return { ok: true, restored: st.entries[targetIndex], history: getPrepHistory(workspaceId), restoredTables, rebuiltByReplay };
 }
 
 export async function undoPrepStep(workspaceId: string) {
@@ -832,6 +906,13 @@ async function pushHistoryEntry(workspaceId: string, entry: PrepHistoryEntry): P
     await dropSnapshots(workspaceId, trimmed);
   }
   st.entries.push(entry);
+  // Keep the newest MAX_SNAPSHOTS snapshot tables; older states stay reachable by replay (entries keep their SQL).
+  const withSnap = st.entries.filter((e) => e.snapName && !e.snapshotSkipped && !e.dropped);
+  for (const old of withSnap.slice(0, Math.max(0, withSnap.length - MAX_SNAPSHOTS))) {
+    if (/^Source \(/.test(old.label) && !getVaultEntry(workspaceId, old.table)) continue; // no other base for this table
+    await dropSnapshots(workspaceId, [old]);
+    old.snapshotSkipped = true;
+  }
   while (st.entries.length > MAX_HISTORY_ENTRIES) {
     const removed = st.entries.shift();
     if (removed) await dropSnapshots(workspaceId, [removed]);
@@ -840,7 +921,7 @@ async function pushHistoryEntry(workspaceId: string, entry: PrepHistoryEntry): P
   store.save();
 }
 
-/** Forget every history step for a table (used when a step could not be snapshotted, so Undo would be wrong). */
+/** Forget every history step for a table (used when a step can neither be snapshotted nor replayed). */
 async function purgeTableHistory(workspaceId: string, table: string): Promise<void> {
   const st = getWsHistory(workspaceId);
   const removed = st.entries.filter((e) => e.table === table || e.renamedFrom === table);
@@ -856,23 +937,37 @@ export async function recordCustomHistorySnapshot(
   table: string,
   label: string,
   sql?: string,
-  extra?: Pick<PrepHistoryEntry, 'renamedFrom' | 'created'>
+  extra?: Pick<PrepHistoryEntry, 'renamedFrom' | 'created' | 'replayable' | 'rowsBefore' | 'columnsBefore'> & { allowSkip?: boolean }
 ): Promise<boolean> {
   const snapName = `s_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
   const snap = await createDuckSnapshot(workspaceId, table, snapName);
-  if (!snap.ok) return false;
+  if (!snap.ok && !(snap.tooLarge && extra?.allowSkip)) return false;
   await pushHistoryEntry(workspaceId, {
     id: snapName,
     table,
     label,
-    snapName,
+    snapName: snap.ok ? snapName : '',
     sql,
     rowCount: snap.rowCount,
     timestamp: new Date().toISOString(),
+    columnsAfter: await tableColumns(workspaceId, table),
+    ...(snap.ok ? {} : { snapshotSkipped: true }),
     ...(extra?.renamedFrom ? { renamedFrom: extra.renamedFrom } : {}),
-    ...(extra?.created ? { created: true } : {})
+    ...(extra?.created ? { created: true } : {}),
+    ...(extra?.replayable ? { replayable: true } : {}),
+    ...(extra?.rowsBefore !== undefined ? { rowsBefore: extra.rowsBefore } : {}),
+    ...(extra?.columnsBefore ? { columnsBefore: extra.columnsBefore } : {})
   });
   return true;
+}
+
+/** Replace a table with its preserved original (any size) and record it as an undoable history step. */
+export async function restoreTableOriginal(workspaceId: string, table: string): Promise<{ ok: boolean; rowCount: number; history: ReturnType<typeof getPrepHistory> }> {
+  const res = await restoreOriginal(workspaceId, table);
+  const st = getWsHistory(workspaceId);
+  if (!st.entries.some((e) => e.table === table)) await recordCustomHistorySnapshot(workspaceId, table, `Source (${table})`, undefined, { allowSkip: true });
+  else await recordCustomHistorySnapshot(workspaceId, table, `Restore original (${table})`, undefined, { allowSkip: true, replayable: false });
+  return { ok: true, rowCount: res.rowCount, history: getPrepHistory(workspaceId) };
 }
 
 export async function applyDataPrepTransform(
@@ -901,6 +996,9 @@ export async function applyDataPrepTransform(
           ? op.tables[0]
           : undefined;
 
+  // The untouched original goes to the source vault before anything changes — for an attached view that is the
+  // view definition itself (its files), so it must be captured before the view is materialized below.
+  if (sourceTable) await preserveOriginal(workspaceId, sourceTable, 'before_first_transform').catch(() => undefined);
   // Auto-materialize read-only VIEWs into BASE TABLEs before mutating
   let materializedView = false;
   if (sourceTable && op.type !== 'drop_table' && op.type !== 'duplicate_table' && op.type !== 'sample_table') {
@@ -926,11 +1024,12 @@ export async function applyDataPrepTransform(
   }
   const warnings: string[] = [];
 
+  const columnsBefore = sourceTable ? await tableColumns(workspaceId, sourceTable) : undefined;
   // Capture pre-transform "Source (Original)" snapshot if this table has no snapshot yet (enables 1-click Undo!)
   const st = getWsHistory(workspaceId);
   const hasHistory = (t: string) => st.entries.some((e) => e.table === t || e.renamedFrom === t);
   if (sourceTable && !hasHistory(sourceTable)) {
-    await recordCustomHistorySnapshot(workspaceId, sourceTable, `Source (${sourceTable})`);
+    await recordCustomHistorySnapshot(workspaceId, sourceTable, `Source (${sourceTable})`, undefined, { allowSkip: Boolean(getVaultEntry(workspaceId, sourceTable)) });
   }
   const target = built.targetTable;
   const isRename = op.type === 'rename_table';
@@ -968,17 +1067,28 @@ export async function applyDataPrepTransform(
     } catch {
       rowsAfter = rowsBefore;
     }
+    // In-place steps (t rebuilt from t) can be re-run to rebuild history without a snapshot; renames need no copy.
+    const replayable = Boolean(sourceTable && target === sourceTable && !NON_REPLAYABLE_OPS.has(op.type));
+    if (isRename && sourceTable) renameVaultEntry(workspaceId, sourceTable, target);
     const recorded = await recordCustomHistorySnapshot(workspaceId, target, stepLabel || op.type, built.sql, {
       renamedFrom: isRename && sourceTable && sourceTable !== target ? sourceTable : undefined,
-      created: targetCreated && !isRename
+      created: targetCreated && !isRename,
+      replayable,
+      rowsBefore,
+      columnsBefore,
+      allowSkip: replayable || isRename
     });
     if (!recorded) {
-      // Too large (or failed) to snapshot: older snapshots of this table would now restore the wrong state.
+      // Too large to snapshot AND not replayable (reads other tables): older states can no longer be rebuilt.
       await purgeTableHistory(workspaceId, target);
       if (isRename && sourceTable) await purgeTableHistory(workspaceId, sourceTable);
       warnings.push(
-        `"${target}" has more than ${SNAPSHOT_ROW_LIMIT.toLocaleString()} rows, so this step was applied without an Undo snapshot. Undo history for this table was cleared.`
+        `"${target}" has more than ${SNAPSHOT_ROW_LIMIT.toLocaleString()} rows and this step reads other tables, so it cannot be undone step-by-step. Its original is still available through "Restore original"${getVaultEntry(workspaceId, sourceTable || target) ? '' : ' for the source table'}.`
       );
+    } else if (!replayable && !isRename) {
+      // snapshot kept: fully undoable
+    } else if (getWsHistory(workspaceId).entries.at(-1)?.snapshotSkipped) {
+      warnings.push(`"${target}" is large, so Undo for this step rebuilds the table by replaying steps from its saved original (slower, but exact).`);
     }
   } else if (built.isTableDrop && sourceTable) {
     rowsAfter = 0;

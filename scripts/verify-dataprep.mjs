@@ -14,8 +14,11 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'wt-prep-'));
 process.env.DATA_DIR = path.join(TMP, 'data');
+// Tables above 1,000 rows get no Undo snapshot in this run, so the vault + replay paths are exercised on small data.
+process.env.PREP_SNAPSHOT_ROW_LIMIT = '1000';
 const dist = (p) => new URL(`file://${path.join(ROOT, 'apps/api/dist', p).replace(/\\/g, '/')}`).href;
 const { executeStatement, runRawSql, listTables } = await import(dist('duckdb.js'));
+const vault = await import(dist('sourceVault.js'));
 const prep = await import(dist('dataPrepEngine.js'));
 const qe = await import(dist('queryEngine.js'));
 const { store } = await import(dist('store.js'));
@@ -250,6 +253,110 @@ check('merge_tables preview warns about join fan-out when the right key repeats'
 check('Previews leave no staging tables behind', Number(await scalar(`SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = '_wt_preview'`)) === 0);
 
 // ============================================================================
+console.log('\n=== 2b. Source vault, replayable history, snapshot pruning ===\n');
+// A) "Large" table (above the snapshot limit): every step is undone by rebuilding from the vault original + replay
+await executeStatement(WS, `CREATE TABLE lt AS SELECT i AS id, 'O-' || (i // 2) AS order_no, CASE i % 3 WHEN 0 THEN ' accra ' WHEN 1 THEN 'ACCRA' ELSE 'Kumasi' END AS city, CASE i % 4 WHEN 0 THEN '$1,200' WHEN 1 THEN '(300)' ELSE CAST(i AS VARCHAR) END AS amt FROM range(5000) t(i)`);
+const ltHashes = [await tableHash('lt')];
+for (const op of [
+  { type: 'trim', table: 'lt', column: 'city' },
+  { type: 'cast_numeric', table: 'lt', column: 'amt' },
+  { type: 'dedupe_by_key', table: 'lt', keys: ['order_no'], strategy: 'keep_first' }
+]) {
+  await qe.applyDataPrepTransform(WS, op);
+  ltHashes.push(await tableHash('lt'));
+}
+const ltEntries = qe.getPrepHistory(WS).entries.filter((e) => e.table === 'lt');
+check('Large-table steps are kept in history without snapshots (not purged)', ltEntries.length === 4 && ltEntries.every((e) => e.snapshotSkipped), ltEntries.map((e) => `${e.label}:${e.snapshotSkipped ? 'replay' : 'snap'}`).join(', '));
+check('The untouched original of the large table is in the source vault', vault.getVaultEntry(WS, 'lt')?.kind === 'parquet' && vault.getVaultEntry(WS, 'lt').rowCount === 5000);
+let replayOk = true;
+for (let k = 2; k >= 0; k--) {
+  await qe.undoPrepStep(WS);
+  if ((await tableHash('lt')) !== ltHashes[k]) replayOk = false;
+}
+check('Undo on the large table rebuilds every earlier state exactly (vault + replay)', replayOk);
+await qe.redoPrepStep(WS);
+await qe.redoPrepStep(WS);
+await qe.redoPrepStep(WS);
+check('Redo on the large table returns to the final state exactly', (await tableHash('lt')) === ltHashes[3]);
+
+// B) More steps than snapshot slots: old states are still reachable
+await executeStatement(WS, `CREATE TABLE many AS SELECT i AS id, i * 1.0 AS v FROM range(20) t(i)`);
+const manyHashes = [];
+for (let k = 0; k < 55; k++) {
+  await qe.applyDataPrepTransform(WS, { type: 'round_column', table: 'many', column: 'v', decimals: 0 });
+  await qe.applyDataPrepTransform(WS, { type: 'calculated_column', table: 'many', newColumn: `c${k}`, expression: `v + ${k}` });
+  manyHashes.push(await tableHash('many'));
+}
+const manyHist = qe.getPrepHistory(WS);
+const idxStep2 = manyHist.entries.findIndex((e) => e.table === 'many' && e.label === 'calculated_column' && e.columnsAfter?.includes('c1') && !e.columnsAfter?.includes('c2'));
+const pruned = manyHist.entries.filter((e) => e.table === 'many' && e.snapshotSkipped).length;
+await qe.restorePrepHistoryStep(WS, idxStep2);
+check('After >50 snapshots, an early step is still restorable exactly (pruned snapshots rebuilt by replay)', pruned > 0 && (await tableHash('many')) === manyHashes[1], `${pruned} pruned snapshots`);
+check('Snapshot tables are capped (disk stays bounded)', Number(await scalar(`SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = '_wt_hist'`)) <= 55);
+
+// C) Restore original works after any number of steps and is itself undoable
+await executeStatement(WS, `CREATE TABLE ro AS SELECT * FROM base`);
+const roOriginal = await tableHash('ro');
+await qe.applyDataPrepTransform(WS, { type: 'trim', table: 'ro', column: 'city' });
+await qe.applyDataPrepTransform(WS, { type: 'drop_column', table: 'ro', column: 'notes' });
+const roChanged = await tableHash('ro');
+await qe.restoreTableOriginal(WS, 'ro');
+check('Restore original brings back the untouched table', (await tableHash('ro')) === roOriginal);
+await qe.undoPrepStep(WS);
+check('Restore original can itself be undone', (await tableHash('ro')) === roChanged);
+
+// D) Zero-copy views: the original is the source file, so the view itself is restored (no data copy)
+const pq = path.join(TMP, 'view_src.parquet').replace(/\\/g, '/');
+await executeStatement(WS, `COPY (SELECT * FROM base) TO '${pq}' (FORMAT PARQUET)`);
+await executeStatement(WS, `CREATE VIEW vsrc AS SELECT * FROM read_parquet('${pq}')`);
+await qe.applyDataPrepTransform(WS, { type: 'trim', table: 'vsrc', column: 'city' });
+const vEntry = vault.getVaultEntry(WS, 'vsrc');
+await qe.restoreTableOriginal(WS, 'vsrc');
+const vType = await scalar(`SELECT table_type FROM information_schema.tables WHERE table_name = 'vsrc'`);
+check('Attached views are preserved by reference and restored as the original view', vEntry?.kind === 'view' && vType === 'VIEW' && (await col('vsrc', 'city'))[1] === 'accra ', `${vEntry?.kind} ${vType}`);
+
+// E) Rename of a large table is undoable without a snapshot
+await executeStatement(WS, `CREATE TABLE lt2 AS SELECT * FROM range(3000) t(i)`);
+await qe.applyDataPrepTransform(WS, { type: 'rename_table', table: 'lt2', newName: 'lt2_renamed' });
+await qe.undoPrepStep(WS);
+const lt2Tabs = await listTables(WS);
+check('Undo of a large-table rename restores the old name with all rows', lt2Tabs.includes('lt2') && !lt2Tabs.includes('lt2_renamed') && Number(await scalar('SELECT COUNT(*) FROM lt2')) === 3000);
+
+// F) A large step that reads another table cannot be replayed: clear warning, original still restorable
+await executeStatement(WS, `CREATE TABLE lt3 AS SELECT i AS id, CASE WHEN i % 2 = 0 THEN 'A-1' ELSE 'ZZ' END AS order_no FROM range(3000) t(i)`);
+const nonReplay = await qe.applyDataPrepTransform(WS, { type: 'drop_orphan_rows', table: 'lt3', column: 'order_no', refTable: 'ref_orders', refColumn: 'order_no' });
+check('Non-replayable large step warns that step-by-step Undo is not available', (nonReplay.warnings || []).some((w) => /cannot be undone step-by-step/.test(w)), (nonReplay.warnings || []).join(' | '));
+await qe.restoreTableOriginal(WS, 'lt3');
+check('...but its original is still restorable from the vault', Number(await scalar('SELECT COUNT(*) FROM lt3')) === 3000);
+
+console.log('\n=== 2c. Row order survives every in-place transform (300k rows, parallel execution) ===\n');
+await executeStatement(WS, `CREATE TABLE ord_ref AS SELECT 'K' || i AS k FROM range(0, 300000, 2) t(i)`);
+const ORDER_OPS = [
+  ['dedupe', { type: 'dedupe' }], ['dedupe_by_key keep_first', { type: 'dedupe_by_key', keys: ['k'], strategy: 'keep_first' }],
+  ['dedupe_by_key most_complete', { type: 'dedupe_by_key', keys: ['k'], strategy: 'most_complete' }], ['flag_duplicates', { type: 'flag_duplicates', keys: ['k'] }],
+  ['impute forward_fill', { type: 'impute_null', column: 'v', strategy: 'forward_fill' }], ['impute median', { type: 'impute_null', column: 'v', strategy: 'median' }],
+  ['impute mode', { type: 'impute_null', column: 'cat', strategy: 'mode' }], ['standardize_variants', { type: 'standardize_variants', column: 'cat' }],
+  ['cap_outliers', { type: 'cap_outliers', column: 'v' }], ['handle_outliers median', { type: 'handle_outliers', column: 'v', action: 'median' }],
+  ['flag_outliers', { type: 'flag_outliers', column: 'v' }], ['remove_edge_rows', { type: 'remove_edge_rows', topN: 1, bottomN: 1 }],
+  ['window running_total', { type: 'window_column', newColumn: 'rt', func: 'running_total', valueColumn: 'v', orderBy: 'v' }],
+  ['window rank by partition', { type: 'window_column', newColumn: 'rk', func: 'rank', valueColumn: 'v', partitionBy: ['cat'], orderBy: 'v' }],
+  ['bin quantile', { type: 'bin_column', column: 'v', newColumn: 'b', method: 'quantile', bins: 4 }], ['scale zscore', { type: 'scale_column', column: 'v', method: 'zscore' }],
+  ['drop_orphan_rows', { type: 'drop_orphan_rows', column: 'k', refTable: 'ord_ref', refColumn: 'k' }], ['filter_rows in', { type: 'filter_rows', column: 'cat', operator: 'in', value: ['a', 'B'] }],
+  ['map_values', { type: 'map_values', column: 'cat', mappings: { a: 'A' } }], ['normalize_nulls', { type: 'normalize_nulls' }],
+  ['drop_null_rows', { type: 'drop_null_rows', columns: ['v'] }], ['fix_negatives remove', { type: 'fix_negatives', column: 'v', mode: 'remove' }],
+  ['cast_numeric', { type: 'cast_numeric', column: 'cat' }]
+];
+const reordered = [];
+for (const [label, op] of ORDER_OPS) {
+  const t = `ord_${label.replace(/[^a-z]/gi, '_')}`;
+  await executeStatement(WS, `CREATE TABLE "${t}" AS SELECT i AS id, 'K' || (i % 150000) AS k, CASE i % 5 WHEN 0 THEN 'a' WHEN 1 THEN 'A ' WHEN 2 THEN 'b' WHEN 3 THEN 'B' ELSE NULL END AS cat, CASE WHEN i % 7 = 0 THEN NULL WHEN i % 1000 = 0 THEN 99999.0 ELSE (i % 97) - 5 END AS v FROM range(300000) t(i)`);
+  await qe.applyDataPrepTransform(WS, { ...op, table: t });
+  const bad = Number(await scalar(`SELECT COUNT(*) FROM (SELECT id, LAG(id) OVER (ORDER BY rowid) AS p FROM "${t}") WHERE id < p`));
+  if (bad > 0) reordered.push(`${label} (${bad})`);
+  await executeStatement(WS, `DROP TABLE "${t}"`);
+}
+check(`All ${ORDER_OPS.length} in-place transforms keep the table's row order (windows, joins, de-duplication included)`, reordered.length === 0, reordered.join(', '));
+
 console.log('\n=== 3. Large data: sampled audit, row order, keep-first at scale, speed ===\n');
 const BIG_ROWS = Number(process.env.PREP_BIG_ROWS || 6_000_000);
 let t0 = performance.now();

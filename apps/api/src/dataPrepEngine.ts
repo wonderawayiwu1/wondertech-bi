@@ -1519,7 +1519,35 @@ export interface BuiltPrepSql {
  * Compile any WonderPrepOp into safe, type-preserving DuckDB SQL.
  * If `overrideTargetTable` is provided (for Dry-Run preview), writes to that table instead of mutating live data.
  */
+/**
+ * Row-wise in-place transforms (t rebuilt from t, same rows or a filtered subset). Their result is written with
+ * an explicit ORDER BY on the source row number, so the table's row order is guaranteed regardless of DuckDB's
+ * parallel write path (an intermittent row-group swap was observed on file-backed databases without it).
+ */
+const ROW_WISE_OPS = new Set([
+  'normalize_nulls', 'fill_null', 'impute_null', 'drop_null_rows', 'remove_empty_rows', 'flag_outliers', 'cap_outliers',
+  'handle_outliers', 'fix_negatives', 'clean_text', 'trim', 'text_case', 'replace_value', 'map_values', 'regex_replace',
+  'regex_extract', 'cast_numeric', 'cast_int', 'cast_text', 'cast_date', 'smart_cast_date', 'cast_boolean', 'drop_columns',
+  'duplicate_column', 'split_column', 'merge_columns', 'round_column', 'extract_date_part', 'scale_column', 'bin_column',
+  'calculated_column', 'conditional_column', 'filter_rows'
+]);
+
 export async function buildWonderPrepSql(
+  workspaceId: string,
+  op: WonderPrepOp,
+  overrideTargetTable?: string
+): Promise<BuiltPrepSql> {
+  const built = await buildWonderPrepSqlUnordered(workspaceId, op, overrideTargetTable);
+  if (!ROW_WISE_OPS.has(op.type) || !built.sourceTable || built.targetTable !== built.sourceTable) return built;
+  const target = overrideTargetTable || `main.${quoteIdent(built.sourceTable)}`;
+  const prefix = `CREATE OR REPLACE TABLE ${target} AS`;
+  if (!built.sql.startsWith(prefix) || built.sql.includes('_wt_ord')) return built;
+  const src = `main.${quoteIdent(built.sourceTable)}`;
+  const body = built.sql.slice(prefix.length).split(src).join(`(SELECT *, ROW_NUMBER() OVER () AS _wt_ord FROM ${src})`);
+  return { ...built, sql: `${prefix} SELECT * EXCLUDE (_wt_ord) FROM (${body}) ORDER BY _wt_ord` };
+}
+
+async function buildWonderPrepSqlUnordered(
   workspaceId: string,
   op: WonderPrepOp,
   overrideTargetTable?: string
@@ -1554,7 +1582,11 @@ export async function buildWonderPrepSql(
         quarantineSql = `CREATE OR REPLACE TABLE ${qTbl} AS SELECT *, 'exact_duplicate' AS _quarantine_reason FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY COLUMNS(*)) AS _wt_rn FROM ${st}) WHERE _wt_rn > 1`;
       }
       return {
-        sql: `CREATE OR REPLACE TABLE ${qt} AS SELECT DISTINCT * FROM ${st}`,
+        // Keep-first instead of SELECT DISTINCT: DISTINCT is a hash aggregate and returned rows in arbitrary order.
+        sql: `CREATE OR REPLACE TABLE ${qt} AS
+          WITH _wt_n AS (SELECT *, ROW_NUMBER() OVER () AS _wt_ord FROM ${st}),
+               _wt_r AS (SELECT *, ROW_NUMBER() OVER (PARTITION BY COLUMNS(* EXCLUDE (_wt_ord)) ORDER BY _wt_ord) AS _wt_rn FROM _wt_n)
+          SELECT * EXCLUDE (_wt_ord, _wt_rn) FROM _wt_r WHERE _wt_rn = 1 ORDER BY _wt_ord`,
         quarantineSql,
         sourceTable: op.table,
         targetTable: op.table
@@ -1568,7 +1600,7 @@ export async function buildWonderPrepSql(
       const partBy = op.keys.map(quoteIdent).join(', ');
       const outCol = quoteIdent(op.outputColumn || `${op.keys[0]}_is_duplicate`);
       return {
-        sql: `CREATE OR REPLACE TABLE ${qt} AS SELECT *, (COUNT(*) OVER (PARTITION BY ${partBy}) > 1) AS ${outCol} FROM ${st}`,
+        sql: `CREATE OR REPLACE TABLE ${qt} AS SELECT * EXCLUDE (_wt_ord) FROM (SELECT *, (COUNT(*) OVER (PARTITION BY ${partBy}) > 1) AS ${outCol} FROM (SELECT *, ROW_NUMBER() OVER () AS _wt_ord FROM ${st})) ORDER BY _wt_ord`,
         sourceTable: op.table,
         targetTable: op.table
       };
@@ -1603,7 +1635,7 @@ export async function buildWonderPrepSql(
         quarantineSql = `CREATE OR REPLACE TABLE ${qTbl} AS ${rankedCte} SELECT * EXCLUDE (_wt_orig_row, _wt_rn), 'duplicate_key' AS _quarantine_reason FROM _wt_ranked WHERE _wt_rn > 1`;
       }
       return {
-        sql: `CREATE OR REPLACE TABLE ${qt} AS ${rankedCte} SELECT * EXCLUDE (_wt_orig_row, _wt_rn) FROM _wt_ranked WHERE _wt_rn = 1`,
+        sql: `CREATE OR REPLACE TABLE ${qt} AS ${rankedCte} SELECT * EXCLUDE (_wt_orig_row, _wt_rn) FROM _wt_ranked WHERE _wt_rn = 1 ORDER BY _wt_orig_row`,
         quarantineSql,
         sourceTable: op.table,
         targetTable: op.table
@@ -1911,8 +1943,9 @@ export async function buildWonderPrepSql(
         sql: `CREATE OR REPLACE TABLE ${qt} AS
           WITH _variants AS (SELECT ${key(qc)} AS _k, ${tidy(qc)} AS _v, COUNT(*) AS _n FROM ${st} WHERE ${qc} IS NOT NULL GROUP BY ALL),
                _canon AS (SELECT _k, first(_v ORDER BY _n DESC, _v ASC) AS _canonical FROM _variants GROUP BY _k)
-          SELECT _src.* REPLACE (CASE WHEN _src.${qc} IS NULL THEN NULL ELSE COALESCE(_canon._canonical, _src.${qc}) END AS ${qc})
-          FROM ${st} AS _src LEFT JOIN _canon ON ${key(`_src.${qc}`)} = _canon._k`,
+          SELECT _src.* EXCLUDE (_wt_ord) REPLACE (CASE WHEN _src.${qc} IS NULL THEN NULL ELSE COALESCE(_canon._canonical, _src.${qc}) END AS ${qc})
+          FROM (SELECT *, ROW_NUMBER() OVER () AS _wt_ord FROM ${st}) AS _src LEFT JOIN _canon ON ${key(`_src.${qc}`)} = _canon._k
+          ORDER BY _src._wt_ord`,
         sourceTable: op.table,
         targetTable: op.table
       };
@@ -2172,8 +2205,10 @@ export async function buildWonderPrepSql(
       let sql = '';
       if (op.method === 'quantile') {
         sql = `CREATE OR REPLACE TABLE ${targetRef(op.table)} AS
-          SELECT *, CASE WHEN ${qc} IS NULL THEN NULL ELSE 'Q' || CAST(NTILE(${bins}) OVER (ORDER BY TRY_CAST(${qc} AS DOUBLE)) AS VARCHAR) END AS ${outCol}
-          FROM ${srcRef(op.table)}`;
+          SELECT * EXCLUDE (_wt_ord) FROM (
+            SELECT *, CASE WHEN ${qc} IS NULL THEN NULL ELSE 'Q' || CAST(NTILE(${bins}) OVER (ORDER BY TRY_CAST(${qc} AS DOUBLE)) AS VARCHAR) END AS ${outCol}
+            FROM (SELECT *, ROW_NUMBER() OVER () AS _wt_ord FROM ${srcRef(op.table)})
+          ) ORDER BY _wt_ord`;
       } else {
         sql = `CREATE OR REPLACE TABLE ${targetRef(op.table)} AS
           WITH _r AS (SELECT MIN(TRY_CAST(${qc} AS DOUBLE)) AS mn, MAX(TRY_CAST(${qc} AS DOUBLE)) AS mx FROM ${srcRef(op.table)} WHERE ${qc} IS NOT NULL)
@@ -2222,7 +2257,8 @@ export async function buildWonderPrepSql(
       else if (op.func === 'lag' && vc) expr = `LAG(${vc}) ${over}`;
       else if (op.func === 'lead' && vc) expr = `LEAD(${vc}) ${over}`;
       return {
-        sql: `CREATE OR REPLACE TABLE ${targetRef(op.table)} AS SELECT *, (${expr}) AS ${quoteIdent(op.newColumn)} FROM ${srcRef(op.table)}`,
+        // Window functions emit rows in partition order: number the rows first and restore the table's order.
+        sql: `CREATE OR REPLACE TABLE ${targetRef(op.table)} AS SELECT * EXCLUDE (_wt_ord) FROM (SELECT *, (${expr}) AS ${quoteIdent(op.newColumn)} FROM (SELECT *, ROW_NUMBER() OVER () AS _wt_ord FROM ${srcRef(op.table)})) ORDER BY _wt_ord`,
         sourceTable: op.table,
         targetTable: op.table
       };
@@ -2409,7 +2445,7 @@ export async function buildWonderPrepSql(
         quarantineSql = `CREATE OR REPLACE TABLE main.${quoteIdent(`${op.table}_quarantine`)} AS SELECT *, 'orphan_foreign_key' AS _quarantine_reason FROM ${st} WHERE ${fc} IS NOT NULL AND NOT (${matchCond})`;
       }
       return {
-        sql: `CREATE OR REPLACE TABLE ${qt} AS SELECT * FROM ${st} WHERE ${fc} IS NULL OR ${matchCond}`,
+        sql: `CREATE OR REPLACE TABLE ${qt} AS SELECT * EXCLUDE (_wt_ord) FROM (SELECT *, ROW_NUMBER() OVER () AS _wt_ord FROM ${st}) WHERE ${fc} IS NULL OR ${matchCond} ORDER BY _wt_ord`,
         quarantineSql,
         sourceTable: op.table,
         targetTable: op.table

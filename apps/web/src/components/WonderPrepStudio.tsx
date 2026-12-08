@@ -30,7 +30,7 @@ import type {
   WorkspaceHealthAudit
 } from '@wondertech/shared';
 import { apiFetch } from '../api';
-import { swalToast } from '../lib/swal';
+import { swalConfirm, swalToast } from '../lib/swal';
 import { LiveAuditWorkbench } from './LiveAuditWorkbench';
 
 interface HistoryState {
@@ -214,6 +214,29 @@ export const WonderPrepStudio: React.FC<WonderPrepStudioProps> = ({
       );
     } catch (err) {
       swalToast(err instanceof Error ? err.message : 'Transform failed', 'error');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const restoreOriginalTable = async (table: string) => {
+    const ok = await swalConfirm(
+      `Restore the original "${table}"?`,
+      'The table goes back to exactly how it was before its first transform (any size). This is recorded as a new step, so you can undo it.',
+      { confirmText: 'Restore original' }
+    );
+    if (!ok) return;
+    setBusy(true);
+    try {
+      const res = await apiFetch<{ rowCount: number }>(`/api/v1/workspaces/${workspaceId}/prep/restore-original`, {
+        method: 'POST',
+        body: JSON.stringify({ table })
+      });
+      await onDataChanged();
+      await loadAudit();
+      swalToast(`Restored original "${table}" (${res.rowCount.toLocaleString()} rows)`, 'success');
+    } catch (err) {
+      swalToast(err instanceof Error ? err.message : 'Restore failed', 'error');
     } finally {
       setBusy(false);
     }
@@ -1058,9 +1081,21 @@ export const WonderPrepStudio: React.FC<WonderPrepStudioProps> = ({
                 <History className="w-4 h-4 text-indigo-500" /> Reversible Stage Timeline (Persisted DuckDB Snapshots)
               </h3>
               <p className="text-xs text-slate-400">
-                Click any historical stage to restore your table instantly — forward or backward, even across sessions.
+                Click any historical stage to restore your table — forward or backward, even across sessions. Large tables are rebuilt
+                exactly by replaying steps from their saved original.
               </p>
             </div>
+            {activeSchema && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => restoreOriginalTable(activeSchema.name)}
+                title="Every table's untouched original is kept from its first transform onwards, whatever its size."
+                className="shrink-0 px-3 py-1.5 rounded-lg text-xs font-semibold border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+              >
+                Restore original "{activeSchema.name}"
+              </button>
+            )}
           </div>
           {historyState.entries.length === 0 ? (
             <div className="text-xs text-slate-400 py-4">
@@ -1088,6 +1123,14 @@ export const WonderPrepStudio: React.FC<WonderPrepStudioProps> = ({
                       {entry.rowCount !== undefined && (
                         <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-500">
                           {entry.rowCount.toLocaleString()} rows
+                        </span>
+                      )}
+                      {(entry as { snapshotSkipped?: boolean }).snapshotSkipped && (
+                        <span
+                          className="text-[10px] px-1.5 py-0.5 rounded bg-sky-100 text-sky-800 dark:bg-sky-950/50 dark:text-sky-300"
+                          title="No snapshot is stored for this stage (large table or older stage). Restoring it replays the recorded steps from an earlier saved state — slower, but exact."
+                        >
+                          rebuilt on restore
                         </span>
                       )}
                     </div>
