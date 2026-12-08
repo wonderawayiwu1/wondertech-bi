@@ -3,6 +3,13 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
+import {
+  collectMetadataSecretFields,
+  encryptStateSecretsInPlace,
+  isEncryptedSecret,
+  migrateMetadataFileSecrets,
+  validateEncryptionConfig
+} from './secrets.js';
 import type {
   User,
   BrandingSettings,
@@ -44,6 +51,7 @@ export interface StoredAgentApiKey extends AgentApiKey {
 }
 
 export interface MetadataState {
+  bootstrapCompleted?: boolean;
   users: StoredUser[];
   branding: BrandingSettings;
   aiSettings: AISettings;
@@ -123,11 +131,29 @@ export function getDataDir(): string {
   return DATA_DIR;
 }
 
+export function getStorePath(): string {
+  return STORE_PATH;
+}
+
+const VALID_WORKSPACE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
+
+/** Strictly validate a workspace ID before resolving any filesystem or DuckDB path. */
+export function assertValidWorkspaceId(workspaceId: string): string {
+  if (typeof workspaceId !== 'string' || !VALID_WORKSPACE_ID_RE.test(workspaceId)) {
+    throw new Error('Invalid workspace identifier.');
+  }
+  return workspaceId;
+}
+
 export function getWorkspaceDbPath(workspaceId: string): string {
-  const dir = path.join(getDataDir(), 'workspaces');
+  const validId = assertValidWorkspaceId(workspaceId);
+  const dir = path.resolve(getDataDir(), 'workspaces');
   fs.mkdirSync(dir, { recursive: true });
-  const safeId = workspaceId.replace(/[^a-zA-Z0-9_-]/g, '_');
-  return path.join(dir, `${safeId}.duckdb`);
+  const resolved = path.resolve(dir, `${validId}.duckdb`);
+  if (!resolved.startsWith(dir + path.sep)) {
+    throw new Error('Workspace database path escaped allowed directory.');
+  }
+  return resolved;
 }
 
 export function getUploadsDir(): string {
@@ -141,10 +167,54 @@ export function newId(prefix = ''): string {
   return prefix ? `${prefix}_${raw}` : raw;
 }
 
+function buildInitialUsers(now: string): { users: StoredUser[]; bootstrapCompleted: boolean } {
+  const isProd = process.env.NODE_ENV === 'production';
+  const envEmail = (process.env.BOOTSTRAP_ADMIN_EMAIL || '').trim();
+  const envPass = (process.env.BOOTSTRAP_ADMIN_PASSWORD || '').trim();
+
+  if (envEmail && envPass) {
+    if (envPass.length < 12 || envPass === 'admin123') {
+      throw new Error('BOOTSTRAP_ADMIN_PASSWORD must be at least 12 characters and must not be the default password.');
+    }
+    return {
+      users: [
+        {
+          id: 'usr_admin',
+          email: envEmail,
+          name: 'WonderTech Admin',
+          role: 'admin',
+          passwordHash: bcrypt.hashSync(envPass, 10),
+          createdAt: now
+        }
+      ],
+      bootstrapCompleted: true
+    };
+  }
+
+  if (isProd) {
+    // Production never seeds a known default password. Use BOOTSTRAP_ADMIN_EMAIL/PASSWORD or POST /api/v1/auth/bootstrap.
+    return { users: [], bootstrapCompleted: false };
+  }
+
+  return {
+    users: [
+      {
+        id: 'usr_admin',
+        email: 'admin@wondertech.bi',
+        name: 'WonderTech Admin',
+        role: 'admin',
+        passwordHash: bcrypt.hashSync('admin123', 10),
+        createdAt: now
+      }
+    ],
+    bootstrapCompleted: false
+  };
+}
+
 function createInitialState(): MetadataState {
   const now = new Date().toISOString();
   const demoWsId = 'ws_demo_retail';
-  const adminPasswordHash = bcrypt.hashSync('admin123', 10);
+  const { users: initialUsers, bootstrapCompleted } = buildInitialUsers(now);
 
   const qRevTrendId = 'q_rev_trend';
   const qRevRegionId = 'q_rev_region';
@@ -509,16 +579,8 @@ function createInitialState(): MetadataState {
   ];
 
   return {
-    users: [
-      {
-        id: 'usr_admin',
-        email: 'admin@wondertech.bi',
-        name: 'WonderTech Admin',
-        role: 'admin',
-        passwordHash: adminPasswordHash,
-        createdAt: now
-      }
-    ],
+    bootstrapCompleted,
+    users: initialUsers,
     branding: {
       appName: 'WonderTech BI',
       tagline: 'Explore your data with AI & Interactive Analytics',
@@ -728,6 +790,17 @@ class MetadataStore {
   constructor() {
     getDataDir();
     if (fs.existsSync(STORE_PATH)) {
+      // Automatically and atomically migrate legacy plaintext secrets when SECRETS_ENCRYPTION_KEY is configured
+      if (validateEncryptionConfig().configured) {
+        try {
+          const mig = migrateMetadataFileSecrets(STORE_PATH);
+          if (mig.migratedCount > 0) {
+            console.log(`🔐 Migrated ${mig.migratedCount} plaintext credential(s) in metadata.json to AES-256-GCM (backup: ${mig.backupPath}).`);
+          }
+        } catch (err) {
+          console.error(`⚠  Credential migration failed (original metadata preserved): ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
       try {
         const raw = fs.readFileSync(STORE_PATH, 'utf-8');
         const parsed = JSON.parse(raw) as Partial<MetadataState>;
@@ -769,7 +842,21 @@ class MetadataStore {
         ] as const) {
           if (!Array.isArray(this.state[key])) (this.state as unknown as Record<string, unknown[]>)[key] = [];
         }
-        if (this.state.users.length === 0) this.state.users = defaults.users;
+        if (this.state.users.length === 0 && !this.state.bootstrapCompleted && process.env.NODE_ENV !== 'production') {
+          this.state.users = defaults.users;
+        }
+        // Warn if plaintext credentials remain on disk without SECRETS_ENCRYPTION_KEY
+        const plaintextCount = collectMetadataSecretFields(this.state as unknown as Record<string, unknown>).filter(
+          (f) => {
+            const v = f.get();
+            return Boolean(v && v.trim() && !isEncryptedSecret(v));
+          }
+        ).length;
+        if (plaintextCount > 0 && !validateEncryptionConfig().configured) {
+          console.warn(
+            `⚠  ${plaintextCount} unencrypted credential(s) detected in metadata.json. Set SECRETS_ENCRYPTION_KEY to encrypt them at rest.`
+          );
+        }
         if (this.state.aiAuditLogs.length === 0) this.state.aiAuditLogs = defaults.aiAuditLogs;
         if (this.state.glossary.length === 0) this.state.glossary = defaults.glossary;
         // Migrate untouched legacy dark branding to crisp Metabase light-first theme
@@ -818,6 +905,11 @@ class MetadataStore {
 
   save(): void {
     getDataDir();
+    // Defense-in-depth: whenever SECRETS_ENCRYPTION_KEY is configured, guarantee no
+    // plaintext credential can ever be written to disk by any code path.
+    if (validateEncryptionConfig().configured) {
+      encryptStateSecretsInPlace(this.state as unknown as Record<string, unknown>);
+    }
     const tmp = `${STORE_PATH}.tmp`;
     const json = JSON.stringify(this.state, null, 2);
     fs.writeFileSync(tmp, json, 'utf-8');

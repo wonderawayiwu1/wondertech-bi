@@ -2054,3 +2054,405 @@ export async function importWorkspaceProjectBundle(rawBundle: Record<string, unk
   store.save();
   return { workspaceId: newWsId };
 }
+
+// ============================================================================
+// Single-Query / Individual Visual Executive Exports (HTML, PDF-Print & Excel)
+// Includes full AI Insight, Methodology/Thinking Steps, Summary Stats,
+// Interactive Visual, Full Verified Data Table & Verified DuckDB SQL.
+// ============================================================================
+
+export interface SingleQueryExportInput {
+  workspaceId: string;
+  title: string;
+  subtitle?: string;
+  sql: string;
+  chartConfig: SavedQuestion['chartConfig'];
+  rows: Record<string, unknown>[];
+  columns: { name: string; type: string }[];
+  insight?: string;
+  thinkingSteps?: string[];
+  executionMs?: number;
+  clientName?: string;
+  password?: string;
+  printMode?: boolean;
+}
+
+function safeSlug(raw: string): string {
+  return (raw || 'query_report')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 60) || 'query_report';
+}
+
+function escapeHtmlText(str: string): string {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function computeNumericSummaryStats(
+  rows: Record<string, unknown>[],
+  columns: { name: string; type: string }[]
+): { column: string; count: number; sum: number; avg: number; min: number; max: number }[] {
+  const out: { column: string; count: number; sum: number; avg: number; min: number; max: number }[] = [];
+  for (const c of columns) {
+    const isNumType = /(INT|DOUBLE|FLOAT|DECIMAL|NUMERIC|REAL|BIGINT|HUGEINT)/i.test(c.type || '');
+    const nums: number[] = [];
+    for (const r of rows) {
+      const v = r[c.name];
+      if (v === null || v === undefined || v === '') continue;
+      const n = typeof v === 'number' ? v : isNumType ? Number(v) : NaN;
+      if (Number.isFinite(n)) nums.push(n);
+    }
+    if (nums.length === 0) continue;
+    let sum = 0;
+    let min = nums[0];
+    let max = nums[0];
+    for (const n of nums) {
+      sum += n;
+      if (n < min) min = n;
+      if (n > max) max = n;
+    }
+    out.push({
+      column: c.name,
+      count: nums.length,
+      sum: Math.round(sum * 100) / 100,
+      avg: Math.round((sum / nums.length) * 100) / 100,
+      min: Math.round(min * 100) / 100,
+      max: Math.round(max * 100) / 100
+    });
+  }
+  return out;
+}
+
+export async function generateSingleQueryExcelWorkbook(
+  input: SingleQueryExportInput
+): Promise<{ filename: string; buffer: Buffer }> {
+  const ws = store.data.workspaces.find((w) => w.id === input.workspaceId);
+  const branding = store.data.branding;
+  const stats = computeNumericSummaryStats(input.rows, input.columns);
+  const wb = XLSX.utils.book_new();
+
+  // Sheet 1: Executive Insight & Full Metadata
+  const summaryRows: unknown[][] = [
+    ['Report Title', input.title],
+    ['Workspace / Client', input.clientName || ws?.clientName || ws?.name || input.workspaceId],
+    ['Prepared By', branding.appName || 'WonderTech BI'],
+    ['Exported At', new Date().toISOString()],
+    ['Visual Type', input.chartConfig?.chartType || 'table'],
+    ['Total Rows', input.rows.length],
+    ['Columns', input.columns.map((c) => c.name).join(', ')],
+    ['Execution Time (ms)', input.executionMs ?? 0],
+    [],
+    ['EXECUTIVE INSIGHT & DETAILED SUMMARY'],
+    [(input.insight || 'No narrative insight recorded.').replace(/\*\*/g, '')],
+    []
+  ];
+
+  if (input.thinkingSteps && input.thinkingSteps.length > 0) {
+    summaryRows.push(['ANALYTICAL METHODOLOGY / VERIFICATION STEPS']);
+    input.thinkingSteps.forEach((step, idx) => summaryRows.push([`${idx + 1}.`, step]));
+    summaryRows.push([]);
+  }
+
+  if (stats.length > 0) {
+    summaryRows.push(['NUMERIC SUMMARY STATISTICS']);
+    summaryRows.push(['Column', 'Non-Null Count', 'Sum', 'Average', 'Min', 'Max']);
+    for (const st of stats) {
+      summaryRows.push([st.column, st.count, st.sum, st.avg, st.min, st.max]);
+    }
+    summaryRows.push([]);
+  }
+
+  summaryRows.push(['VERIFIED DUCKDB SQL']);
+  summaryRows.push([input.sql || '']);
+
+  const wsSummary = XLSX.utils.aoa_to_sheet(summaryRows);
+  wsSummary['!cols'] = [{ wch: 28 }, { wch: 90 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 16 }];
+  XLSX.utils.book_append_sheet(wb, wsSummary, 'Executive Insight');
+
+  // Sheet 2: Full Verified Query Data
+  const wsData = XLSX.utils.json_to_sheet(
+    input.rows.length > 0 ? input.rows : [{ status: 'No rows returned' }]
+  );
+  XLSX.utils.book_append_sheet(wb, wsData, 'Query Data');
+
+  const buf = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+  return {
+    filename: `${safeSlug(input.title)}_report.xlsx`,
+    buffer: buf
+  };
+}
+
+export async function generateSingleQueryHtml(
+  input: SingleQueryExportInput
+): Promise<{ filename: string; html: string }> {
+  const ws = store.data.workspaces.find((w) => w.id === input.workspaceId);
+  const branding = store.data.branding;
+  const echartsJs = getInlineEchartsJs();
+  const stats = computeNumericSummaryStats(input.rows, input.columns);
+  const palette = COLOR_PALETTES[input.chartConfig?.palette || 'powerbi'] || COLOR_PALETTES.powerbi;
+
+  const payloadObj = {
+    exportedAt: new Date().toISOString(),
+    branding,
+    workspaceName: input.clientName || ws?.clientName || ws?.name || input.workspaceId,
+    title: input.title,
+    subtitle: input.subtitle || '',
+    sql: input.sql || '',
+    chartConfig: input.chartConfig,
+    rows: input.rows.slice(0, 5000),
+    columns: input.columns,
+    insight: input.insight || '',
+    thinkingSteps: input.thinkingSteps || [],
+    executionMs: input.executionMs ?? 0,
+    stats,
+    palette,
+    printMode: Boolean(input.printMode)
+  };
+
+  const plainJson = JSON.stringify(payloadObj).replace(/<\/script/gi, '<\\/script');
+  const hasPassword = Boolean(input.password && input.password.trim());
+  const encrypted = hasPassword ? encryptPayloadAES256(plainJson, input.password!.trim()) : null;
+
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapeHtmlText(input.title)} — ${escapeHtmlText(branding.appName || 'WonderTech BI')}</title>
+  <style>
+    :root { --bg:#f8fafc; --card:#ffffff; --border:#e2e8f0; --text:#0f172a; --muted:#64748b; --accent:${branding.primaryColor || '#2563EB'}; }
+    body.dark { --bg:#020617; --card:#0f172a; --border:#1e293b; --text:#f8fafc; --muted:#94a3b8; }
+    * { box-sizing: border-box; }
+    body { margin:0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background:var(--bg); color:var(--text); line-height:1.5; }
+    .container { max-width: 1180px; margin: 0 auto; padding: 24px 20px 60px; }
+    .header { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:16px; background:var(--card); border:1px solid var(--border); border-radius:16px; padding:18px 22px; margin-bottom:20px; }
+    .brand { display:flex; align-items:center; gap:12px; }
+    .logo { width:40px; height:40px; border-radius:12px; background:linear-gradient(135deg, var(--accent), #0ea5e9); color:#fff; font-weight:900; display:flex; align-items:center; justify-content:center; font-size:15px; }
+    .title { font-size:20px; font-weight:800; margin:0; }
+    .meta { font-size:12px; color:var(--muted); margin-top:2px; }
+    .actions { display:flex; flex-wrap:wrap; gap:8px; }
+    .btn { padding:8px 14px; border-radius:10px; border:1px solid var(--border); background:var(--card); color:var(--text); font-size:12px; font-weight:700; cursor:pointer; }
+    .btn.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:16px; padding:20px 22px; margin-bottom:18px; }
+    .section-title { font-size:12px; font-weight:800; text-transform:uppercase; letter-spacing:0.06em; color:var(--muted); margin:0 0 10px; }
+    .insight-box { font-size:14px; line-height:1.7; white-space:pre-line; }
+    .steps { margin:12px 0 0; padding-left:18px; font-size:12px; color:var(--muted); }
+    .stats-grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap:12px; margin-top:14px; }
+    .stat-tile { background:var(--bg); border:1px solid var(--border); border-radius:12px; padding:12px 14px; }
+    .stat-label { font-size:11px; color:var(--muted); font-weight:700; text-transform:uppercase; }
+    .stat-val { font-size:20px; font-weight:900; margin-top:4px; color:var(--accent); }
+    .stat-sub { font-size:11px; color:var(--muted); margin-top:2px; }
+    .kpi-hero { text-align:center; padding:36px 16px; }
+    .kpi-hero .num { font-size:52px; font-weight:900; letter-spacing:-0.02em; }
+    .kpi-hero .lbl { font-size:13px; color:var(--muted); font-weight:700; text-transform:uppercase; letter-spacing:0.08em; margin-top:6px; }
+    #chart-box { width:100%; height:400px; }
+    .table-tools { display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:10px; flex-wrap:wrap; }
+    .search-input { padding:7px 12px; border-radius:10px; border:1px solid var(--border); background:var(--bg); color:var(--text); font-size:12px; min-width:220px; }
+    .tbl-wrap { overflow:auto; max-height:460px; border:1px solid var(--border); border-radius:12px; }
+    table { width:100%; border-collapse:collapse; font-size:12px; }
+    th { position:sticky; top:0; background:var(--bg); text-align:left; padding:9px 12px; border-bottom:1px solid var(--border); font-weight:700; white-space:nowrap; }
+    td { padding:8px 12px; border-bottom:1px solid var(--border); white-space:nowrap; max-width:280px; overflow:hidden; text-overflow:ellipsis; }
+    pre { margin:0; padding:14px; border-radius:12px; background:#0f172a; color:#7dd3fc; font-size:12px; overflow:auto; }
+    .lock-screen { min-height:100vh; display:flex; align-items:center; justify-content:center; padding:24px; }
+    .lock-card { width:100%; max-width:380px; background:var(--card); border:1px solid var(--border); border-radius:16px; padding:26px; text-align:center; }
+    @media print {
+      body { background:#fff !important; color:#0f172a !important; }
+      .no-print { display:none !important; }
+      .card, .header { box-shadow:none !important; break-inside:avoid; border-color:#cbd5e1 !important; }
+      .tbl-wrap { max-height:none !important; overflow:visible !important; }
+    }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+  <script>${echartsJs}</script>
+  <script>
+    const ENCRYPTED = ${encrypted ? JSON.stringify(encrypted) : 'null'};
+    const RAW_DATA = ${encrypted ? 'null' : plainJson};
+
+    function fmtNum(v, fmt, cur) {
+      if (v === null || v === undefined || v === '') return '—';
+      const n = Number(v);
+      if (!Number.isFinite(n)) return String(v);
+      if (fmt === 'currency') return (cur || '$') + n.toLocaleString(undefined, { maximumFractionDigits: 2 });
+      if (fmt === 'percent') return n.toFixed(1) + '%';
+      if (fmt === 'integer') return Math.round(n).toLocaleString();
+      return n.toLocaleString(undefined, { maximumFractionDigits: 2 });
+    }
+
+    function esc(s) {
+      return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    }
+
+    function mdToHtml(text) {
+      return esc(text).replace(/\\*\\*(.+?)\\*\\*/g, '<strong>$1</strong>');
+    }
+
+    async function decryptData(pw) {
+      const dec = new TextDecoder();
+      const b64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+      const keyMat = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveKey']);
+      const key = await crypto.subtle.deriveKey({ name:'PBKDF2', salt:b64(ENCRYPTED.salt), iterations:120000, hash:'SHA-256' }, keyMat, { name:'AES-GCM', length:256 }, false, ['decrypt']);
+      const plain = await crypto.subtle.decrypt({ name:'AES-GCM', iv:b64(ENCRYPTED.iv) }, key, b64(ENCRYPTED.ciphertext));
+      return JSON.parse(dec.decode(plain));
+    }
+
+    function downloadCsv(data) {
+      const cols = data.columns.map(c => c.name);
+      const lines = [cols.map(c => '"' + String(c).replace(/"/g,'""') + '"').join(',')];
+      for (const r of data.rows) {
+        lines.push(cols.map(c => '"' + String(r[c] ?? '').replace(/"/g,'""') + '"').join(','));
+      }
+      const blob = new Blob([lines.join('\\n')], { type:'text/csv;charset=utf-8;' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = (data.title || 'query').toLowerCase().replace(/[^a-z0-9]+/g,'_') + '.csv';
+      a.click();
+    }
+
+    function renderReport(data) {
+      const root = document.getElementById('root');
+      const cfg = data.chartConfig || { chartType:'table', yFields:[] };
+      const ct = cfg.chartType || 'table';
+      const isKpi = ct === 'kpi' || (data.rows.length === 1 && data.columns.length === 1);
+      const isMultiKpi = ct === 'multi_kpi' || (data.rows.length === 1 && data.columns.length > 1 && ct !== 'table');
+      const isTableOnly = ct === 'table' || ct === 'pivot';
+
+      let visualHtml = '';
+      if (isKpi && data.rows[0]) {
+        const col = cfg.yFields?.[0] || data.columns[0]?.name;
+        const val = data.rows[0][col];
+        visualHtml = '<div class="kpi-hero"><div class="num">' + esc(fmtNum(val, cfg.numberFormat, cfg.currencySymbol)) + '</div><div class="lbl">' + esc((col || '').replace(/_/g,' ')) + '</div></div>';
+      } else if (isMultiKpi && data.rows[0]) {
+        visualHtml = '<div class="stats-grid">' + data.columns.map(c =>
+          '<div class="stat-tile"><div class="stat-label">' + esc(c.name.replace(/_/g,' ')) + '</div><div class="stat-val">' + esc(fmtNum(data.rows[0][c.name], cfg.numberFormat, cfg.currencySymbol)) + '</div></div>'
+        ).join('') + '</div>';
+      } else if (!isTableOnly && data.rows.length > 0) {
+        visualHtml = '<div id="chart-box"></div>';
+      }
+
+      const statsHtml = data.stats && data.stats.length > 0
+        ? '<div class="stats-grid">' + data.stats.slice(0, 6).map(s =>
+            '<div class="stat-tile"><div class="stat-label">' + esc(s.column.replace(/_/g,' ')) + '</div>' +
+            '<div class="stat-val">' + esc(fmtNum(s.sum, cfg.numberFormat, cfg.currencySymbol)) + '</div>' +
+            '<div class="stat-sub">Avg: ' + esc(fmtNum(s.avg, cfg.numberFormat, cfg.currencySymbol)) + ' · Min: ' + esc(fmtNum(s.min, cfg.numberFormat, cfg.currencySymbol)) + ' · Max: ' + esc(fmtNum(s.max, cfg.numberFormat, cfg.currencySymbol)) + '</div></div>'
+          ).join('') + '</div>'
+        : '';
+
+      const stepsHtml = data.thinkingSteps && data.thinkingSteps.length > 0
+        ? '<ul class="steps">' + data.thinkingSteps.map(s => '<li>' + esc(s) + '</li>').join('') + '</ul>'
+        : '';
+
+      root.innerHTML =
+        '<div class="container">' +
+          '<div class="header">' +
+            '<div class="brand">' +
+              '<div class="logo">' + esc(data.branding?.logoText || 'WT') + '</div>' +
+              '<div>' +
+                '<h1 class="title">' + esc(data.title) + '</h1>' +
+                '<div class="meta">' + esc(data.workspaceName) + ' · ' + data.rows.length.toLocaleString() + ' row(s) · ' + esc(data.executionMs) + 'ms · Exported ' + new Date(data.exportedAt).toLocaleString() + '</div>' +
+              '</div>' +
+            '</div>' +
+            '<div class="actions no-print">' +
+              '<button class="btn primary" onclick="window.print()">Print / Save PDF</button>' +
+              '<button class="btn" id="btn-csv">Download CSV</button>' +
+              '<button class="btn" onclick="document.body.classList.toggle(\\'dark\\')">Toggle Theme</button>' +
+            '</div>' +
+          '</div>' +
+
+          '<div class="card">' +
+            '<div class="section-title">Executive Insight &amp; Detailed Analysis</div>' +
+            '<div class="insight-box">' + mdToHtml(data.insight || data.subtitle || 'Verified query results from DuckDB.') + '</div>' +
+            stepsHtml +
+            statsHtml +
+          '</div>' +
+
+          (visualHtml ? '<div class="card"><div class="section-title">Visual Breakdown (' + esc(ct.toUpperCase()) + ')</div>' + visualHtml + '</div>' : '') +
+
+          '<div class="card">' +
+            '<div class="table-tools">' +
+              '<div class="section-title" style="margin:0;">Verified Data Table (' + data.rows.length.toLocaleString() + ' rows)</div>' +
+              '<input class="search-input no-print" id="tbl-search" placeholder="Filter rows..." />' +
+            '</div>' +
+            '<div class="tbl-wrap"><table id="data-tbl"><thead><tr>' +
+              data.columns.map(c => '<th>' + esc(c.name) + '</th>').join('') +
+            '</tr></thead><tbody id="tbl-body"></tbody></table></div>' +
+          '</div>' +
+
+          '<div class="card">' +
+            '<div class="section-title">Verified DuckDB SQL Query</div>' +
+            '<pre>' + esc(data.sql) + '</pre>' +
+          '</div>' +
+        '</div>';
+
+      document.getElementById('btn-csv').onclick = () => downloadCsv(data);
+
+      function fillTable(filter) {
+        const q = (filter || '').toLowerCase();
+        const filtered = q ? data.rows.filter(r => Object.values(r).some(v => String(v ?? '').toLowerCase().includes(q))) : data.rows;
+        document.getElementById('tbl-body').innerHTML = filtered.slice(0, 500).map(r =>
+          '<tr>' + data.columns.map(c => '<td>' + esc(r[c.name] ?? '') + '</td>').join('') + '</tr>'
+        ).join('');
+      }
+      fillTable('');
+      document.getElementById('tbl-search').oninput = (e) => fillTable(e.target.value);
+
+      // Render ECharts if chart-box exists
+      const box = document.getElementById('chart-box');
+      if (box && window.echarts) {
+        const chart = window.echarts.init(box);
+        const xField = cfg.xField || data.columns[0]?.name;
+        const yFields = (cfg.yFields && cfg.yFields.length > 0) ? cfg.yFields : data.columns.slice(1).map(c => c.name);
+        const xVals = data.rows.map(r => String(r[xField] ?? ''));
+        let option = { color: data.palette, tooltip: { trigger: (ct === 'pie' || ct === 'donut' || ct === 'funnel') ? 'item' : 'axis' }, legend: { bottom: 0 } };
+        if (ct === 'pie' || ct === 'donut') {
+          const yf = yFields[0] || data.columns[1]?.name;
+          option.series = [{ type:'pie', radius: ct === 'donut' ? ['45%','72%'] : '70%', data: data.rows.map(r => ({ name: String(r[xField] ?? ''), value: Number(r[yf] ?? 0) })) }];
+        } else if (ct === 'bar_horizontal') {
+          option.grid = { left: 140, right: 30, top: 20, bottom: 40 };
+          option.xAxis = { type:'value' };
+          option.yAxis = { type:'category', data: xVals, inverse: true };
+          option.series = yFields.map(yf => ({ name: yf, type:'bar', data: data.rows.map(r => Number(r[yf] ?? 0)) }));
+        } else {
+          option.grid = { left: 60, right: 24, top: 24, bottom: 60 };
+          option.xAxis = { type:'category', data: xVals, axisLabel: { rotate: xVals.length > 8 ? 30 : 0 } };
+          option.yAxis = { type:'value' };
+          const sType = (ct === 'line' || ct === 'area' || ct === 'area_stacked') ? 'line' : 'bar';
+          option.series = yFields.map(yf => ({ name: yf, type: sType, areaStyle: ct.includes('area') ? {} : undefined, smooth: sType === 'line', data: data.rows.map(r => Number(r[yf] ?? 0)) }));
+        }
+        chart.setOption(option);
+        window.addEventListener('resize', () => chart.resize());
+      }
+
+      if (data.printMode) {
+        setTimeout(() => window.print(), 450);
+      }
+    }
+
+    if (ENCRYPTED) {
+      document.getElementById('root').innerHTML =
+        '<div class="lock-screen"><div class="lock-card"><h3>Password-Protected Report</h3><p style="font-size:12px;color:#64748b;">Enter the report password to decrypt and view.</p>' +
+        '<input id="pw" type="password" style="width:100%;padding:9px 12px;border-radius:10px;border:1px solid #cbd5e1;margin:10px 0;" placeholder="Password" />' +
+        '<div id="err" style="color:#e11d48;font-size:12px;margin-bottom:8px;"></div>' +
+        '<button class="btn primary" style="width:100%;" id="unlock">Unlock Report</button></div></div>';
+      document.getElementById('unlock').onclick = async () => {
+        try { renderReport(await decryptData(document.getElementById('pw').value)); }
+        catch { document.getElementById('err').textContent = 'Incorrect password'; }
+      };
+    } else {
+      renderReport(RAW_DATA);
+    }
+  </script>
+</body>
+</html>`;
+
+  return {
+    filename: `${safeSlug(input.title)}_report.html`,
+    html
+  };
+}

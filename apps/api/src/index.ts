@@ -45,6 +45,12 @@ import {
 } from './enterpriseEngine.js';
 import { store, newId, getUploadsDir } from './store.js';
 import {
+  encryptSecret,
+  redactSecrets,
+  SecretConfigError,
+  SecretDecryptionError
+} from './secrets.js';
+import {
   signUserToken,
   verifyPassword,
   hashPassword,
@@ -52,6 +58,7 @@ import {
   requireAuth,
   requireRole,
   canAccessWorkspace,
+  isInsecureDefaultAdmin,
   getActiveRlsRulesForUser,
   createRateLimiter,
   rateLimitPreHandler,
@@ -100,6 +107,11 @@ import {
   type WonderPrepOp
 } from './dataPrepEngine.js';
 import {
+  analyzeWorkspaceEnrichments,
+  previewEnrichmentSuggestion,
+  applyEnrichmentSuggestion
+} from './enrichmentEngine.js';
+import {
   startAgentSession,
   approveStage1Cleaning,
   approveStage2ModelAndPlan,
@@ -120,8 +132,11 @@ import {
 import {
   generateOfflineInteractiveHtml,
   generateDashboardExcelWorkbook,
+  generateSingleQueryHtml,
+  generateSingleQueryExcelWorkbook,
   exportWorkspaceProjectBundle,
-  importWorkspaceProjectBundle
+  importWorkspaceProjectBundle,
+  type SingleQueryExportInput
 } from './exporters.js';
 
 const PORT = Number(process.env.PORT || 4000);
@@ -171,19 +186,27 @@ app.addHook('onSend', async (request, reply, payload) => {
 // with DuckDB's message so analysts can fix their query. Anything else is a server fault: log it with an id and,
 // in production, never send internal details (stack traces, file paths) to the client.
 const CLIENT_ERROR_RE =
-  /^(Catalog|Binder|Parser|Conversion|Invalid Input|Invalid Error|Constraint|Out of Range|Not implemented|Dependency|Permission|Syntax) Error|^Only a single read-only|^Reading files|^Under row-level security|^SQL query is empty|^SQL has an unterminated|^Unsupported WonderPrep|^Custom SQL|^This transform compiles|^A source table is required|^At least one key column|^Select at least|^Nothing to (undo|redo)|^Requested history step|^Cannot restore|^Only local file paths|^Only data files|^Files inside|^This path is outside|^Zero-copy local file attach|^Glob patterns|^File not found|^Directory not found|^Workspace not found|^Invalid \.wtbi|^No preserved original|^Query timed out|^Unknown metric|^Metric "|^Period column|^Breakdown column|^metricColumn or metricId|^No suitable categorical|^Table \S+ not found/;
+  /^(Catalog|Binder|Parser|Conversion|Invalid Input|Invalid Error|Constraint|Out of Range|Not implemented|Dependency|Permission|Syntax) Error|^Only a single read-only|^Reading files|^Under row-level security|^SQL query is empty|^SQL has an unterminated|^Unsupported WonderPrep|^Custom SQL|^This transform compiles|^A source table is required|^At least one key column|^Select at least|^Nothing to (undo|redo)|^Requested history step|^Cannot restore|^Only local file paths|^Only data files|^Files inside|^This path is outside|^Zero-copy local file attach|^Glob patterns|^File not found|^Directory not found|^Workspace not found|^Invalid .wtbi|^No preserved original|^Query timed out|^Unknown metric|^Metric "|^Period column|^Breakdown column|^metricColumn or metricId|^No suitable categorical|^Table \S+ not found/;
 app.setErrorHandler((err: Error & { statusCode?: number; validation?: unknown }, request, reply) => {
   let code = err.statusCode && err.statusCode >= 400 && err.statusCode < 600 ? err.statusCode : 500;
-  if (code === 500 && CLIENT_ERROR_RE.test(err.message || '')) code = 400;
+  if (err instanceof SecretConfigError || err instanceof SecretDecryptionError) {
+    code = 503;
+  } else if (code === 500 && CLIENT_ERROR_RE.test(err.message || '')) {
+    code = 400;
+  }
+  const safeMsg = redactSecrets(err.message || 'Request failed');
   if (code >= 500) {
     const errorId = crypto.randomBytes(6).toString('hex');
-    console.error(`[${errorId}] ${request.method} ${request.url} failed:`, err);
+    console.error(`[${errorId}] ${request.method} ${request.url} failed:`, safeMsg);
+    if (err instanceof SecretConfigError || err instanceof SecretDecryptionError) {
+      return reply.code(code).send({ error: safeMsg, errorId });
+    }
     return reply.code(code).send({
-      error: IS_PRODUCTION ? `Internal server error (reference ${errorId})` : err.message || 'Internal server error',
+      error: IS_PRODUCTION ? `Internal server error (reference ${errorId})` : safeMsg || 'Internal server error',
       errorId
     });
   }
-  return reply.code(code).send({ error: err.message || 'Request failed' });
+  return reply.code(code).send({ error: safeMsg });
 });
 
 // POST/PUT without a JSON body arrive as undefined: normalise to {} so handlers never crash destructuring it.
@@ -274,12 +297,109 @@ app.post('/api/v1/auth/login', async (request, reply) => {
   if (!user || !verifyPassword(password, user.passwordHash)) {
     return reply.code(401).send({ error: 'Invalid email or password' });
   }
+  // Never allow login with the known default `admin123` credential in production.
+  if (IS_PRODUCTION && isInsecureDefaultAdmin(user)) {
+    return reply.code(403).send({
+      error:
+        'Default administrator password is disabled in production. Rotate it via POST /api/v1/auth/bootstrap using ADMIN_BOOTSTRAP_TOKEN.'
+    });
+  }
   loginLimiter.reset(limiterKey);
   const clean = sanitizeUser(user);
   return { token: signUserToken(clean), user: clean };
 });
 
+app.get('/api/v1/auth/bootstrap-status', async () => {
+  const hasAdmin = store.data.users.some((u) => u.role === 'admin');
+  const insecureDefault = store.data.users.some((u) => isInsecureDefaultAdmin(u));
+  return {
+    initialized: hasAdmin && !insecureDefault,
+    requiresBootstrap: !hasAdmin || (IS_PRODUCTION && insecureDefault),
+    insecureDefaultAdminDetected: insecureDefault
+  };
+});
+
+/**
+ * Single-use secure administrator bootstrap (and safe remediation of legacy `admin123` in production).
+ * Requires `ADMIN_BOOTSTRAP_TOKEN` (>= 24 random characters) verified via constant-time comparison.
+ */
+app.post('/api/v1/auth/bootstrap', async (request, reply) => {
+  const retryAfter = registerLimiter.hit(`bootstrap:${request.ip}`);
+  if (retryAfter > 0) return reply.code(429).send({ error: `Too many bootstrap attempts. Try again in ${retryAfter} seconds.` });
+
+  const configuredToken = (process.env.ADMIN_BOOTSTRAP_TOKEN || '').trim();
+  if (!configuredToken || configuredToken.length < 24) {
+    return reply.code(503).send({
+      error: 'Administrator bootstrap is not configured. Set ADMIN_BOOTSTRAP_TOKEN (>= 24 random chars) in the server environment.'
+    });
+  }
+
+  const { token, email, password, name } = (request.body || {}) as {
+    token?: unknown;
+    email?: unknown;
+    password?: unknown;
+    name?: unknown;
+  };
+  if (typeof token !== 'string' || !token) {
+    return reply.code(401).send({ error: 'Bootstrap token is required.' });
+  }
+  const a = Buffer.from(token, 'utf-8');
+  const b = Buffer.from(configuredToken, 'utf-8');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return reply.code(401).send({ error: 'Invalid bootstrap token.' });
+  }
+
+  const insecureDefault = store.data.users.find((u) => isInsecureDefaultAdmin(u));
+  const hasAnyAdmin = store.data.users.some((u) => u.role === 'admin');
+
+  if ((store.data.bootstrapCompleted || hasAnyAdmin) && !insecureDefault) {
+    return reply.code(403).send({ error: 'Administrator bootstrap has already been completed and cannot be reused.' });
+  }
+
+  if (typeof password !== 'string' || password.length < 12 || password === 'admin123') {
+    return reply.code(400).send({ error: 'Bootstrap administrator password must be at least 12 characters and must not be "admin123".' });
+  }
+
+  if (insecureDefault) {
+    // Safe in-place remediation: preserve existing admin ID & workspace ownership, rotate email/password.
+    if (isNonEmptyString(email) && EMAIL_RE.test(email.trim())) {
+      insecureDefault.email = email.trim();
+    }
+    if (isNonEmptyString(name)) {
+      insecureDefault.name = name.trim().slice(0, 120);
+    }
+    insecureDefault.passwordHash = hashPassword(password);
+    store.data.bootstrapCompleted = true;
+    store.save();
+    const clean = sanitizeUser(insecureDefault);
+    return { token: signUserToken(clean), user: clean, remediated: true };
+  }
+
+  if (!isNonEmptyString(email) || !EMAIL_RE.test(email.trim()) || !isNonEmptyString(name)) {
+    return reply.code(400).send({ error: 'Valid name, email, and strong password (>= 12 chars) are required.' });
+  }
+
+  const adminUser = {
+    id: newId('usr'),
+    email: email.trim(),
+    name: name.trim().slice(0, 120),
+    role: 'admin' as const,
+    passwordHash: hashPassword(password),
+    createdAt: new Date().toISOString()
+  };
+  store.data.users.push(adminUser);
+  store.data.bootstrapCompleted = true;
+  store.save();
+  const clean = sanitizeUser(adminUser);
+  return { token: signUserToken(clean), user: clean, remediated: false };
+});
+
 app.post('/api/v1/auth/register', async (request, reply) => {
+  if (IS_PRODUCTION && store.data.users.length === 0) {
+    return reply.code(403).send({
+      error: 'Initial administrator must be created via POST /api/v1/auth/bootstrap with ADMIN_BOOTSTRAP_TOKEN.'
+    });
+  }
   if (!SELF_REGISTRATION_ENABLED && store.data.users.length > 0) {
     return reply.code(403).send({ error: 'Self-registration is disabled. Ask an administrator for an account.' });
   }
@@ -385,7 +505,8 @@ app.get('/api/v1/settings/ai', { preHandler: requireAuth }, async () => {
 app.put('/api/v1/settings/ai', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
   const body = request.body as Partial<AISettings>;
   const prev = normalizeAISettings(store.data.aiSettings);
-  const keep = (v: string | undefined, old: string | undefined) => (v !== undefined && v !== '__KEEP__' && v.trim() !== '' ? v.trim() : old);
+  const keep = (v: string | undefined, old: string | undefined) =>
+    v !== undefined && v !== '__KEEP__' && v.trim() !== '' ? encryptSecret(v.trim()) : old;
 
   // Per-provider keys / models (e.g. Groq + NVIDIA both saved, so the fallback can use its own key)
   const profiles = { ...(prev.profiles || {}) };
@@ -437,7 +558,7 @@ app.put('/api/v1/settings/web-search', { preHandler: requireRole(['admin', 'edit
       if (incoming.trim() === '__CLEAR__') {
         nextKeys[id] = '';
       } else if (incoming.trim() !== '') {
-        nextKeys[id] = incoming.trim();
+        nextKeys[id] = encryptSecret(incoming.trim());
       }
     }
   }
@@ -870,6 +991,37 @@ app.get('/api/v1/workspaces/:workspaceId/prep/export-sql', { preHandler: require
   return exportPrepRecipeSql(workspaceId);
 });
 
+// Power BI Smart Enrichment & Modeling Engine (Date Tables, Calculated Columns, Measures, Star Schema & Reshaping)
+app.get('/api/v1/workspaces/:workspaceId/prep/enrichments', { preHandler: requireAuth }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  return analyzeWorkspaceEnrichments(workspaceId);
+});
+
+app.post('/api/v1/workspaces/:workspaceId/prep/enrichments/preview', { preHandler: requireAuth }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const suggestion = request.body as Parameters<typeof previewEnrichmentSuggestion>[1];
+  return previewEnrichmentSuggestion(workspaceId, suggestion);
+});
+
+app.post('/api/v1/workspaces/:workspaceId/prep/enrichments/apply', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const body = request.body as
+    | { suggestion?: Parameters<typeof applyEnrichmentSuggestion>[1]; suggestions?: Parameters<typeof applyEnrichmentSuggestion>[1][] }
+    | Parameters<typeof applyEnrichmentSuggestion>[1];
+  const list =
+    'suggestions' in body && Array.isArray(body.suggestions)
+      ? body.suggestions
+      : 'suggestion' in body && body.suggestion
+        ? [body.suggestion]
+        : [body as Parameters<typeof applyEnrichmentSuggestion>[1]];
+  const results = [];
+  for (const item of list) {
+    results.push(await applyEnrichmentSuggestion(workspaceId, item));
+  }
+  await revalidateWorkspaceRelationships(workspaceId).catch(() => undefined);
+  return list.length === 1 ? results[0] : { ok: true, appliedCount: results.length, results };
+});
+
 app.post('/api/v1/workspaces/:workspaceId/prep', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
   const { workspaceId } = request.params as { workspaceId: string };
   const body = request.body as Parameters<typeof applyDataPrepTransform>[1] & { _label?: string; _skipRecord?: boolean };
@@ -992,7 +1144,7 @@ app.get('/api/v1/workspaces/:workspaceId/connections', { preHandler: requireAuth
   const { workspaceId } = request.params as { workspaceId: string };
   return store.data.externalConnections
     .filter((c) => c.workspaceId === workspaceId)
-    .map((c) => ({ ...c, password: c.password ? '********' : '' }));
+    .map((c) => ({ ...c, password: '', hasPassword: Boolean(c.password) }));
 });
 
 app.post('/api/v1/workspaces/:workspaceId/connections/test', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
@@ -1006,6 +1158,7 @@ app.post('/api/v1/workspaces/:workspaceId/connections', { preHandler: requireRol
   const body = request.body as Omit<ExternalConnection, 'id' | 'workspaceId' | 'createdAt'> & { importTables?: string[] };
   if (!isNonEmptyString(body.name) || !isNonEmptyString(body.type)) throw badRequest('Connection name and type are required.');
   if (!['postgres', 'mysql', 'sqlite'].includes(String(body.type))) throw badRequest('Connection type must be postgres, mysql or sqlite.');
+  const encryptedPassword = body.password && body.password.trim() ? encryptSecret(body.password.trim()) : undefined;
   const conn: ExternalConnection = {
     id: newId('conn'),
     workspaceId,
@@ -1015,7 +1168,7 @@ app.post('/api/v1/workspaces/:workspaceId/connections', { preHandler: requireRol
     port: body.port,
     database: body.database,
     username: body.username,
-    password: body.password,
+    password: encryptedPassword,
     ssl: body.ssl,
     createdAt: new Date().toISOString()
   };
@@ -1026,7 +1179,7 @@ app.post('/api/v1/workspaces/:workspaceId/connections', { preHandler: requireRol
   if (body.importTables && body.importTables.length > 0) {
     importedTables = await importExternalTablesToDuckDB(workspaceId, conn, body.importTables);
   }
-  return { connection: { ...conn, password: '********' }, importedTables };
+  return { connection: { ...conn, password: '', hasPassword: Boolean(conn.password) }, importedTables };
 });
 
 // ============================================================================
@@ -1434,8 +1587,11 @@ app.post('/api/v1/workspaces/:workspaceId/agent/start', withAiLimit(['admin', 'e
 
 app.post('/api/v1/agent/:sessionId/stage1-approve', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
   const { sessionId } = request.params as { sessionId: string };
-  const { approvedIds } = request.body as { approvedIds: string[] };
-  return approveStage1Cleaning(sessionId, approvedIds || []);
+  const { approvedIds, approvedEnrichmentIds } = request.body as {
+    approvedIds: string[];
+    approvedEnrichmentIds?: string[];
+  };
+  return approveStage1Cleaning(sessionId, approvedIds || [], approvedEnrichmentIds);
 });
 
 app.post('/api/v1/agent/:sessionId/stage2-approve', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
@@ -1799,6 +1955,127 @@ app.post('/api/v1/workspaces/import/project', { preHandler: requireRole(['admin'
   return importWorkspaceProjectBundle(request.body as Record<string, unknown>, request.authUser?.id);
 });
 
+// Single-Query / Individual Visual Exports (Interactive HTML, PDF-Print & Multi-Sheet Excel)
+app.post('/api/v1/workspaces/:workspaceId/queries/export/html', { preHandler: requireAuth }, async (request, reply) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const body = (request.body || {}) as Partial<SingleQueryExportInput>;
+  if (!body.title && !body.sql) throw badRequest('title or sql is required');
+  let rows = Array.isArray(body.rows) ? body.rows : [];
+  let columns = Array.isArray(body.columns) ? body.columns : [];
+  let executionMs = body.executionMs ?? 0;
+  if (rows.length === 0 && body.sql) {
+    const res = await runRawSql(workspaceId, body.sql, { rls: getActiveRlsRulesForUser(workspaceId, request.authUser) });
+    rows = res.rows;
+    columns = res.columns;
+    executionMs = res.executionMs;
+  }
+  const { filename, html } = await generateSingleQueryHtml({
+    workspaceId,
+    title: body.title || 'Query Report',
+    subtitle: body.subtitle,
+    sql: body.sql || '',
+    chartConfig: body.chartConfig || { chartType: 'table', yFields: [], palette: 'powerbi', numberFormat: 'number' },
+    rows,
+    columns,
+    insight: body.insight,
+    thinkingSteps: body.thinkingSteps,
+    executionMs,
+    clientName: body.clientName,
+    password: body.password,
+    printMode: body.printMode
+  });
+  reply.header('Content-Type', 'text/html; charset=utf-8');
+  if (!body.printMode) {
+    reply.header('Content-Disposition', `attachment; filename="${filename}"`);
+  }
+  return html;
+});
+
+app.post('/api/v1/workspaces/:workspaceId/queries/export/xlsx', { preHandler: requireAuth }, async (request, reply) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const body = (request.body || {}) as Partial<SingleQueryExportInput>;
+  let rows = Array.isArray(body.rows) ? body.rows : [];
+  let columns = Array.isArray(body.columns) ? body.columns : [];
+  let executionMs = body.executionMs ?? 0;
+  if (rows.length === 0 && body.sql) {
+    const res = await runRawSql(workspaceId, body.sql, { rls: getActiveRlsRulesForUser(workspaceId, request.authUser) });
+    rows = res.rows;
+    columns = res.columns;
+    executionMs = res.executionMs;
+  }
+  const { filename, buffer } = await generateSingleQueryExcelWorkbook({
+    workspaceId,
+    title: body.title || 'Query Report',
+    subtitle: body.subtitle,
+    sql: body.sql || '',
+    chartConfig: body.chartConfig || { chartType: 'table', yFields: [], palette: 'powerbi', numberFormat: 'number' },
+    rows,
+    columns,
+    insight: body.insight,
+    thinkingSteps: body.thinkingSteps,
+    executionMs,
+    clientName: body.clientName
+  });
+  reply.header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  reply.header('Content-Disposition', `attachment; filename="${filename}"`);
+  return buffer;
+});
+
+// Individual Query Live Shareable URL (just like Dashboard Share Links!)
+app.post('/api/v1/workspaces/:workspaceId/queries/share', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const body = (request.body || {}) as {
+    title?: string;
+    sql: string;
+    chartConfig?: SavedQuestion['chartConfig'];
+    insight?: string;
+    thinkingSteps?: string[];
+    password?: string;
+    expiresInDays?: number;
+    allowExport?: boolean;
+  };
+  if (!body.sql || !body.sql.trim()) throw badRequest('sql is required to create a live share link');
+  const days = body.expiresInDays === undefined || body.expiresInDays === null ? undefined : Number(body.expiresInDays);
+  if (days !== undefined && (!Number.isFinite(days) || days <= 0 || days > 3650)) {
+    throw badRequest('expiresInDays must be between 1 and 3650');
+  }
+  const now = new Date().toISOString();
+  const reportTitle = (typeof body.title === 'string' && body.title.trim()) || 'Shared Analysis Report';
+  const q: SavedQuestion = {
+    id: newId('q'),
+    workspaceId,
+    collectionName: 'Shared Individual Reports',
+    name: reportTitle,
+    description: Array.isArray(body.thinkingSteps) && body.thinkingSteps.length > 0 ? body.thinkingSteps.join('\n') : '',
+    mode: 'sql',
+    sql: body.sql.trim(),
+    chartConfig: body.chartConfig || { chartType: 'table', title: reportTitle, yFields: [], palette: 'powerbi', numberFormat: 'number' },
+    aiInsight: body.insight || '',
+    createdAt: now,
+    updatedAt: now
+  };
+  store.data.questions.unshift(q);
+
+  const link = {
+    id: newId('sh'),
+    token: crypto.randomBytes(12).toString('hex'),
+    workspaceId,
+    dashboardId: '',
+    kind: 'query' as const,
+    questionId: q.id,
+    title: reportTitle,
+    hasPassword: Boolean(body.password && body.password.trim()),
+    passwordHash: body.password && body.password.trim() ? hashPassword(body.password.trim()) : undefined,
+    expiresAt: days ? new Date(Date.now() + days * 86400000).toISOString() : undefined,
+    allowExport: body.allowExport ?? true,
+    createdAt: now
+  };
+  store.data.shareLinks.unshift(link);
+  store.save();
+  const { passwordHash: _, ...clean } = link;
+  return clean;
+});
+
 // Delivery Mode 4: Live Hosted Client Share Links & Embeds
 app.get('/api/v1/workspaces/:workspaceId/shares', { preHandler: requireAuth }, async (request) => {
   const { workspaceId } = request.params as { workspaceId: string };
@@ -1870,6 +2147,22 @@ app.post('/api/v1/public/share/:token', async (request, reply) => {
       return reply.code(401).send({ requiresPassword: true, error: 'Incorrect password', title: share.title, branding: store.data.branding });
     }
     shareUnlockLimiter.reset(limiterKey);
+  }
+
+  // Individual Query Live Share Link (runs live DuckDB SQL & returns visual + full insight + data!)
+  if (share.kind === 'query' && share.questionId) {
+    const q = store.data.questions.find((x) => x.id === share.questionId && x.workspaceId === share.workspaceId);
+    if (!q) return reply.code(404).send({ error: 'Shared query no longer exists' });
+    const res = await runRawSql(share.workspaceId, q.sql);
+    return {
+      branding: store.data.branding,
+      share: { title: share.title, allowExport: share.allowExport, kind: 'query' },
+      kind: 'query',
+      queryReport: {
+        question: q,
+        result: res
+      }
+    };
   }
 
   // A share only ever exposes its own dashboard, from its own workspace.
@@ -2025,7 +2318,7 @@ app.get('/api/v1/workspaces/:workspaceId/cloud-sources', { preHandler: requireAu
   // Never send stored auth headers (API tokens) back to the browser
   return store.data.cloudSources
     .filter((c) => c.workspaceId === workspaceId)
-    .map((c) => ({ ...c, authHeader: c.authHeader ? '********' : undefined }));
+    .map((c) => ({ ...c, authHeader: undefined, hasAuthHeader: Boolean(c.authHeader) }));
 });
 
 app.post('/api/v1/workspaces/:workspaceId/cloud-sources', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
@@ -2035,8 +2328,10 @@ app.post('/api/v1/workspaces/:workspaceId/cloud-sources', { preHandler: requireR
   await assertPublicHttpUrl(body.url.trim()).catch((err: Error) => {
     throw badRequest(err.message);
   });
+  const encryptedAuthHeader = body.authHeader && body.authHeader.trim() ? encryptSecret(body.authHeader.trim()) : undefined;
   const src: CloudConnectorSource = {
     ...body,
+    authHeader: encryptedAuthHeader,
     id: newId('cloud'),
     workspaceId,
     createdAt: new Date().toISOString()
@@ -2044,7 +2339,7 @@ app.post('/api/v1/workspaces/:workspaceId/cloud-sources', { preHandler: requireR
   store.data.cloudSources.unshift(src);
   store.save();
   const synced = await syncCloudSource(src);
-  return { source: { ...src, authHeader: src.authHeader ? '********' : undefined }, synced };
+  return { source: { ...src, authHeader: undefined, hasAuthHeader: Boolean(src.authHeader) }, synced };
 });
 
 app.post('/api/v1/workspaces/:workspaceId/cloud-sources/:srcId/sync', { preHandler: requireRole(['admin', 'editor']) }, async (request, reply) => {
@@ -2052,7 +2347,22 @@ app.post('/api/v1/workspaces/:workspaceId/cloud-sources/:srcId/sync', { preHandl
   const src = store.data.cloudSources.find((c) => c.workspaceId === workspaceId && c.id === srcId);
   if (!src) return reply.code(404).send({ error: 'Cloud source not found' });
   const synced = await syncCloudSource(src);
-  return { source: { ...src, authHeader: src.authHeader ? '********' : undefined }, synced };
+  return { source: { ...src, authHeader: undefined, hasAuthHeader: Boolean(src.authHeader) }, synced };
+});
+
+// Admin-only explicit recovery for legacy unowned workspaces
+app.put('/api/v1/admin/workspaces/:workspaceId/owner', { preHandler: requireRole(['admin']) }, async (request, reply) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const { ownerId } = (request.body || {}) as { ownerId?: unknown };
+  if (!isNonEmptyString(ownerId)) throw badRequest('ownerId is required.');
+  const ws = store.data.workspaces.find((w) => w.id === workspaceId);
+  if (!ws) return reply.code(404).send({ error: 'Workspace not found' });
+  const targetUser = store.data.users.find((u) => u.id === ownerId.trim());
+  if (!targetUser) return reply.code(404).send({ error: 'Target owner user not found' });
+  ws.ownerId = targetUser.id;
+  ws.updatedAt = new Date().toISOString();
+  store.save();
+  return { ok: true, workspaceId: ws.id, ownerId: ws.ownerId, ownerEmail: targetUser.email };
 });
 
 app.delete('/api/v1/workspaces/:workspaceId/cloud-sources/:srcId', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {

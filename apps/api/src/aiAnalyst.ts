@@ -48,6 +48,10 @@ import {
   generateAdvancedCleaningSuggestions,
   type WonderPrepOp
 } from './dataPrepEngine.js';
+import {
+  analyzeWorkspaceEnrichments,
+  applyEnrichmentSuggestion
+} from './enrichmentEngine.js';
 import { normalizeAISettings, providerConfig } from './aiProviders.js';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -1014,6 +1018,8 @@ async function verifyAndExecutePlanItem(
 
 export async function startAgentSession(workspaceId: string, clientBrief: string): Promise<AgentSession> {
   const cleaningPlan = await generateAdvancedCleaningSuggestions(workspaceId);
+  const enrichmentReport = await analyzeWorkspaceEnrichments(workspaceId).catch(() => ({ suggestions: [] }));
+  const enrichmentPlan = enrichmentReport.suggestions.map((s) => ({ ...s, approved: s.autoRecommended }));
   const detectedRels = await autoDetectRelationships(workspaceId);
   const existingRels = store.data.relationships.filter((r) => r.workspaceId === workspaceId);
 
@@ -1057,6 +1063,7 @@ export async function startAgentSession(workspaceId: string, clientBrief: string
     clientBrief,
     stage: 1,
     cleaningPlan,
+    enrichmentPlan,
     proposedRelationships,
     proposedMeasures,
     analysisItems: [],
@@ -1074,7 +1081,8 @@ export async function startAgentSession(workspaceId: string, clientBrief: string
 
 export async function approveStage1Cleaning(
   sessionId: string,
-  approvedIds: string[]
+  approvedIds: string[],
+  approvedEnrichmentIds?: string[]
 ): Promise<AgentSession> {
   const session = store.data.agentSessions.find((s) => s.id === sessionId);
   if (!session) throw new Error('Agent session not found');
@@ -1094,6 +1102,42 @@ export async function approveStage1Cleaning(
       }
     }
   }
+
+  // Apply approved Smart Enrichments & Modeling transformations (dim_date, calculated columns, measures, reshaping)
+  let enrichmentsApplied = 0;
+  if (session.enrichmentPlan && Array.isArray(approvedEnrichmentIds)) {
+    for (const enr of session.enrichmentPlan) {
+      enr.approved = approvedEnrichmentIds.includes(enr.id);
+      if (enr.approved && !enr.applied) {
+        try {
+          await applyEnrichmentSuggestion(session.workspaceId, enr);
+          enr.applied = true;
+          enrichmentsApplied++;
+        } catch (err) {
+          notes.push(`Enrichment "${enr.title}" skipped: ${err instanceof Error ? err.message : String(err)}`);
+        }
+      }
+    }
+  }
+
+  // Refresh proposed relationships & measures if enrichments created new tables (e.g. dim_date, dim_products) or measures!
+  if (enrichmentsApplied > 0) {
+    const schemas = await getAllTableSchemas(session.workspaceId);
+    const existingRels = store.data.relationships.filter((r) => r.workspaceId === session.workspaceId);
+    const detected = await autoDetectRelationships(session.workspaceId).catch(() => []);
+    const mergedRels = [...existingRels];
+    for (const d of detected) {
+      if (!mergedRels.some((e) => e.fromTable === d.fromTable && e.fromColumn === d.fromColumn && e.toTable === d.toTable && e.toColumn === d.toColumn)) {
+        mergedRels.push(d);
+      }
+    }
+    session.proposedRelationships = (await validateRelationships(session.workspaceId, mergedRels)).map((r) =>
+      r.valid === false ? { ...r, active: false } : r
+    );
+    const liveM = liveMeasuresFor(session.workspaceId, schemas);
+    session.proposedMeasures = [...liveM, ...proposeBusinessMeasures(session.workspaceId, schemas, liveM)];
+  }
+
   session.notes = notes;
   session.stage = 2;
   store.save();
@@ -2262,6 +2306,90 @@ export async function askAnythingAI(req: AskAIRequest, userEmail?: string): Prom
     !wantsAutoFix &&
     /\b(audit|data quality|check (my |the )?data|data health|health score|detect anomal|find anomal|find inconsistencies|check inconsistencies|find outliers|check outliers|find duplicates|check (for )?(duplicates|missing|nulls?|errors|dirty|cleaning|anomalies|inconsistencies|typos))\b/i.test(qLower) &&
     qLower.length < 200;
+
+  // 0a. Chat-driven Smart Enrichment & Modeling Suggestions (Date tables, Calculated Columns, Measures, Derived Tables, Reshaping)
+  const wantsCreateDateTable =
+    /\b(create|build|generate|add)\s+(a\s+)?(master\s+)?(date|calendar)\s+(dim(ension)?\s+)?table\b/i.test(qLower) && qLower.length < 160;
+  const wantsEnrichmentSuggestions =
+    !wantsCreateDateTable &&
+    /\b(suggest|recommend|what|find)\s+(.*?\b)?(calculated columns?|measures?|metrics?|enrichments?|date table|calendar table|modeling|transformations?|derived tables?|star schema|unpivot)\b/i.test(qLower) &&
+    qLower.length < 220;
+
+  if (wantsCreateDateTable) {
+    const enrReport = await analyzeWorkspaceEnrichments(req.workspaceId);
+    const dateSug = enrReport.suggestions.find((s) => s.kind === 'create_dim_date');
+    if (dateSug) {
+      const applied = await applyEnrichmentSuggestion(req.workspaceId, dateSug);
+      const previewRes = await runRawSql(req.workspaceId, `SELECT * FROM ${quoteIdent(applied.targetName)} LIMIT 30`);
+      return {
+        answer: `**Master Calendar Table Created:** ${applied.actionSummary}`,
+        thinkingSteps: [
+          'Scanned workspace date columns and detected full min..max date range.',
+          `Generated continuous Calendar table "${applied.targetName}" in DuckDB and auto-linked Star-Schema relationship.`
+        ],
+        sql: applied.executedSql,
+        result: previewRes,
+        chartConfig: {
+          chartType: 'table',
+          title: `Master Calendar Table (${applied.targetName})`,
+          yFields: [],
+          palette: 'powerbi',
+          numberFormat: 'number'
+        },
+        followUpSuggestions: ['Suggest calculated columns and measures for this dataset', 'Audit my data quality'],
+        providerUsed: 'WonderPrep Modeling Engine'
+      };
+    }
+  }
+
+  if (wantsEnrichmentSuggestions) {
+    const report = await analyzeWorkspaceEnrichments(req.workspaceId);
+    const rows =
+      report.suggestions.length > 0
+        ? report.suggestions.map((s) => ({
+            category: s.category,
+            table: s.tableName,
+            target: s.targetName,
+            title: s.title,
+            impact: s.impactBadge,
+            rationale: s.rationale
+          }))
+        : [{ category: 'complete', table: 'All Tables', target: '—', title: 'Model is already richly enriched', impact: 'Ready', rationale: 'No additional calculated columns, date tables, or measures are needed.' }];
+    return {
+      answer:
+        report.suggestions.length === 0
+          ? `Scanned **${report.scannedTables} table(s)** — your data model is already richly enriched and ready for executive dashboards!`
+          : `**WonderPrep Smart Modeling & Enrichment** found **${report.totalSuggestions} high-value transformation(s)** across **${report.scannedTables} table(s)** (${report.byCategory.date_intelligence} Date/Calendar, ${report.byCategory.calculated_column} Calculated Columns, ${report.byCategory.measure_kpi} Measures/KPIs, ${report.byCategory.derived_table} Derived Tables, ${report.byCategory.reshaping} Reshaping).\n\nPreview any item before applying, apply individually, or run selected items step-by-step live in the workbench on the left.`,
+      thinkingSteps: [
+        `Scanned ${report.scannedTables} table(s) in ${report.durationMs}ms for Date Intelligence, Calculated Columns, Canonical Measures, Star-Schema/CLV/Bridge Tables, and Reshaping.`
+      ],
+      sql: `-- WonderPrep Smart Enrichments (${report.totalSuggestions} recommendations)`,
+      result: {
+        sql: 'WonderPrep Smart Enrichment Suggestions',
+        columns: [
+          { name: 'category', type: 'VARCHAR' },
+          { name: 'table', type: 'VARCHAR' },
+          { name: 'target', type: 'VARCHAR' },
+          { name: 'title', type: 'VARCHAR' },
+          { name: 'impact', type: 'VARCHAR' },
+          { name: 'rationale', type: 'VARCHAR' }
+        ],
+        rows,
+        rowCount: rows.length,
+        executionMs: Math.round(performance.now() - startedAt)
+      },
+      chartConfig: {
+        chartType: 'table',
+        title: `WonderPrep Smart Enrichments (${report.totalSuggestions} suggestions)`,
+        yFields: [],
+        palette: 'powerbi',
+        numberFormat: 'number'
+      },
+      followUpSuggestions: ['Create a master date table', 'Audit my data quality', 'Auto-detect relationships'],
+      providerUsed: 'WonderPrep Modeling Engine',
+      wonderPrepEnrichments: report
+    };
+  }
 
   // 0b. Chat-driven Power Query Transform, Undo/Redo, & Auto-Model Execution
   const wantsPowerQueryTransform =

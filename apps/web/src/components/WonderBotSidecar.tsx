@@ -23,7 +23,8 @@ import type {
   GlossaryTerm,
   WebSearchResponse,
   ChatSessionRecord,
-  WorkspaceHealthAudit
+  WorkspaceHealthAudit,
+  WorkspaceEnrichmentReport
 } from '@wondertech/shared';
 import { apiFetch } from '../api';
 import { stripMarkdown } from '../lib/text';
@@ -34,7 +35,9 @@ export interface CanvasDrivePayload {
   result: QueryResult;
   chartConfig: ChartConfig;
   insight?: string;
+  thinkingSteps?: string[];
   wonderPrepAudit?: WorkspaceHealthAudit;
+  wonderPrepEnrichments?: WorkspaceEnrichmentReport;
 }
 
 interface ChatTurn {
@@ -236,7 +239,9 @@ export const WonderBotSidecar: React.FC<WonderBotSidecarProps> = ({
         result: resp.result,
         chartConfig: resp.chartConfig,
         insight: resp.answer,
-        wonderPrepAudit: resp.wonderPrepAudit
+        thinkingSteps: resp.thinkingSteps,
+        wonderPrepAudit: resp.wonderPrepAudit,
+        wonderPrepEnrichments: resp.wonderPrepEnrichments
       });
     } catch (err) {
       setTurns((prev) => [

@@ -4,6 +4,7 @@ import type {
   WebSearchResponse,
   WebSearchSettings
 } from '@wondertech/shared';
+import { decryptSecret } from './secrets.js';
 
 const PROVIDER_ORDER: WebSearchProviderId[] = ['tavily', 'brave', 'exa', 'you'];
 
@@ -143,7 +144,7 @@ export async function runLiveWebSearch(
   const errors: string[] = [];
 
   for (const id of order) {
-    const key = cfg.keys[id]!.trim();
+    const key = (decryptSecret(cfg.keys[id]) || '').trim();
     try {
       const out =
         id === 'tavily'

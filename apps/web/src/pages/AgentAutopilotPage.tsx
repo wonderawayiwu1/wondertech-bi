@@ -164,9 +164,10 @@ export const AgentAutopilotPage: React.FC<AgentAutopilotPageProps> = ({
     setError('');
     try {
       const approvedIds = session.cleaningPlan.filter((c) => c.approved).map((c) => c.id);
+      const approvedEnrichmentIds = (session.enrichmentPlan || []).filter((e) => e.approved).map((e) => e.id);
       const next = await apiFetch<AgentSession>(`/api/v1/agent/${session.id}/stage1-approve`, {
         method: 'POST',
-        body: JSON.stringify({ approvedIds })
+        body: JSON.stringify({ approvedIds, approvedEnrichmentIds })
       });
       setSession(next);
     } catch (err) {
@@ -404,6 +405,51 @@ export const AgentAutopilotPage: React.FC<AgentAutopilotPageProps> = ({
                   </div>
                 </label>
               ))}
+            </div>
+          )}
+
+          {/* Smart Power BI Modeling & Enrichments (Date Tables, Calculated Columns, Measures, Reshaping) */}
+          {session.enrichmentPlan && session.enrichmentPlan.length > 0 && (
+            <div className="pt-4 border-t border-[#E8EDF3] dark:border-slate-800 space-y-2.5">
+              <div>
+                <h3 className="text-sm font-extrabold flex items-center gap-1.5 text-[#22242B] dark:text-white">
+                  <Sparkles className="w-4 h-4 text-indigo-500" /> Smart Power BI Enrichments &amp; Modeling ({session.enrichmentPlan.length} detected)
+                </h3>
+                <p className="text-[11px] text-[#696E7B] dark:text-slate-400">
+                  Autopilot detected Calendar tables, Calculated Columns, Canonical Measures, Derived Tables &amp; Reshaping that strengthen your dashboard. Approve or uncheck any item before continuing.
+                </p>
+              </div>
+              <div className="space-y-2 max-h-72 overflow-auto pr-1">
+                {session.enrichmentPlan.map((enr, idx) => (
+                  <label
+                    key={enr.id}
+                    className="p-3 rounded-xl bg-indigo-500/5 border border-indigo-500/20 flex items-start gap-3 cursor-pointer"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={Boolean(enr.approved)}
+                      onChange={(e) => {
+                        const next = [...(session.enrichmentPlan || [])];
+                        next[idx] = { ...enr, approved: e.target.checked };
+                        setSession({ ...session, enrichmentPlan: next });
+                      }}
+                      className="mt-1 accent-indigo-600"
+                    />
+                    <div className="flex-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-600 dark:text-indigo-400">
+                          {enr.impactBadge}
+                        </span>
+                        <span className="text-xs font-bold text-[#22242B] dark:text-white">{enr.title}</span>
+                      </div>
+                      <div className="text-[11px] text-[#696E7B] dark:text-slate-400 mt-0.5">{enr.rationale}</div>
+                      <code className="block mt-1 text-[10px] text-indigo-600 dark:text-sky-300 font-mono truncate">
+                        {enr.formulaPreview}
+                      </code>
+                    </div>
+                  </label>
+                ))}
+              </div>
             </div>
           )}
         </div>

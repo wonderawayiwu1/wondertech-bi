@@ -593,6 +593,8 @@ export interface ShareLink {
   token: string;
   workspaceId: string;
   dashboardId: string;
+  kind?: 'dashboard' | 'query';
+  questionId?: string;
   title: string;
   hasPassword: boolean;
   expiresAt?: string;
@@ -700,6 +702,45 @@ export interface FindingInspectResult {
   note?: string;
 }
 
+export type EnrichmentCategory =
+  | 'date_intelligence'
+  | 'calculated_column'
+  | 'measure_kpi'
+  | 'derived_table'
+  | 'reshaping';
+
+export interface EnrichmentSuggestion {
+  id: string;
+  category: EnrichmentCategory;
+  kind: string;
+  tableName: string;
+  targetName: string;
+  title: string;
+  rationale: string;
+  formulaPreview: string;
+  impactBadge: string;
+  autoRecommended: boolean;
+  op?: Record<string, unknown>;
+  measureDef?: {
+    name: string;
+    tableName: string;
+    expression: string;
+    format: NumberFormatType;
+    description: string;
+  };
+  applied?: boolean;
+  approved?: boolean;
+}
+
+export interface WorkspaceEnrichmentReport {
+  workspaceId: string;
+  totalSuggestions: number;
+  byCategory: Record<EnrichmentCategory, number>;
+  suggestions: EnrichmentSuggestion[];
+  scannedTables: number;
+  durationMs: number;
+}
+
 export interface DryRunPreviewResult {
   ok: boolean;
   tableName: string;
@@ -792,6 +833,7 @@ export interface AgentSession {
   clientBrief: string;
   stage: 1 | 2 | 3 | 4 | 5;
   cleaningPlan: CleaningSuggestion[];
+  enrichmentPlan?: EnrichmentSuggestion[];
   proposedRelationships: TableRelationship[];
   proposedMeasures: CalculatedMeasure[];
   analysisItems: AgentPlanItem[];
@@ -832,6 +874,7 @@ export interface AskAIResponse {
   followUpSuggestions: string[];
   providerUsed: string;
   wonderPrepAudit?: WorkspaceHealthAudit;
+  wonderPrepEnrichments?: WorkspaceEnrichmentReport;
 }
 
 export interface SqlDebugResponse {

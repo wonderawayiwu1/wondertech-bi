@@ -41,6 +41,7 @@ import type {
 } from '@wondertech/shared';
 import { apiFetch } from '../api';
 import { VisualRenderer } from '../visuals/VisualRenderer';
+import { QueryExportShareBar } from '../components/QueryExportShareBar';
 import type { CanvasDrivePayload } from '../components/WonderBotSidecar';
 
 interface ExploreStudioPageProps {
@@ -1105,6 +1106,19 @@ export const ExploreStudioPage: React.FC<ExploreStudioPageProps> = ({
         <div className="flex-1 p-5 overflow-auto space-y-3">
           {result ? (
             <>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs text-slate-400 font-semibold">
+                  {result.rowCount.toLocaleString()} row(s) · {result.executionMs}ms
+                </span>
+                <QueryExportShareBar
+                  workspaceId={workspaceId}
+                  title={activeConfigForRender.title || ast.baseTable || 'Explore Analysis'}
+                  sql={result.sql}
+                  result={result}
+                  chartConfig={activeConfigForRender}
+                  insight={aiSummary ? `${aiSummary.headline}\n\n${aiSummary.bullets.map((b: string) => `• ${b}`).join('\n')}` : undefined}
+                />
+              </div>
               <VisualRenderer
                 config={activeConfigForRender}
                 rows={result.rows}

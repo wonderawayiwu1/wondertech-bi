@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Lock, Printer, FilterX, Sun, Moon } from 'lucide-react';
+import { Lock, Printer, FilterX, Sun, Moon, Download, Code2, Sparkles, Table2 } from 'lucide-react';
 import type { BrandingSettings, Dashboard, SavedQuestion, QueryResult } from '@wondertech/shared';
 import { VisualRenderer } from '../visuals/VisualRenderer';
 
@@ -14,6 +14,9 @@ export const PublicSharePage: React.FC<PublicSharePageProps> = ({ token }) => {
   const [error, setError] = useState('');
   const [branding, setBranding] = useState<BrandingSettings | null>(null);
   const [dashboard, setDashboard] = useState<Dashboard | null>(null);
+  const [queryReport, setQueryReport] = useState<{ question: SavedQuestion; result: QueryResult } | null>(null);
+  const [shareMeta, setShareMeta] = useState<{ title: string; allowExport: boolean } | null>(null);
+  const [tableSearch, setTableSearch] = useState('');
   const [cardResults, setCardResults] = useState<Record<string, { question: SavedQuestion; result: QueryResult }>>({});
   const [slicerValues, setSlicerValues] = useState<Record<string, string[]>>({});
   const [activePageIdx, setActivePageIdx] = useState(0);
@@ -43,9 +46,16 @@ export const PublicSharePage: React.FC<PublicSharePageProps> = ({ token }) => {
     }
     setRequiresPassword(false);
     setBranding(data.branding);
-    setDashboard(data.dashboard);
-    setCardResults(data.cardResults);
-    setSlicerValues(data.slicerValues || {});
+    setShareMeta(data.share || null);
+    if (data.kind === 'query' && data.queryReport) {
+      setQueryReport(data.queryReport);
+      setDashboard(null);
+    } else {
+      setQueryReport(null);
+      setDashboard(data.dashboard);
+      setCardResults(data.cardResults);
+      setSlicerValues(data.slicerValues || {});
+    }
   };
 
   useEffect(() => {
@@ -89,6 +99,153 @@ export const PublicSharePage: React.FC<PublicSharePageProps> = ({ token }) => {
 
   if (error) {
     return <div className="min-h-screen bg-slate-950 text-rose-400 flex items-center justify-center p-6 text-sm">{error}</div>;
+  }
+
+  if (queryReport) {
+    const q = queryReport.question;
+    const res = queryReport.result;
+    const steps = (q.description || '').split('\n').map((s) => s.trim()).filter(Boolean);
+    const filteredRows = tableSearch.trim()
+      ? res.rows.filter((r) => Object.values(r).some((v) => String(v ?? '').toLowerCase().includes(tableSearch.trim().toLowerCase())))
+      : res.rows;
+
+    const downloadCsv = () => {
+      const cols = res.columns.map((c) => c.name);
+      const lines = [cols.map((c) => `"${c.replace(/"/g, '""')}"`).join(',')];
+      for (const r of res.rows) {
+        lines.push(cols.map((c) => `"${String(r[c] ?? '').replace(/"/g, '""')}"`).join(','));
+      }
+      const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = `${(q.name || 'report').toLowerCase().replace(/[^a-z0-9]+/g, '_')}.csv`;
+      a.click();
+    };
+
+    return (
+      <div className={darkMode ? 'dark' : ''}>
+        <div className="min-h-screen bg-slate-100 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
+          <header className="sticky top-0 z-20 bg-white/90 dark:bg-slate-900/90 backdrop-blur border-b border-slate-200 dark:border-slate-800 px-6 py-3 flex flex-wrap items-center justify-between gap-3 no-print">
+            <div className="flex items-center gap-3">
+              <div
+                className="w-9 h-9 rounded-xl flex items-center justify-center font-black text-white text-sm"
+                style={{ background: `linear-gradient(135deg, ${branding?.primaryColor || '#2563EB'}, ${branding?.accentColor || '#0EA5E9'})` }}
+              >
+                {branding?.logoText || 'WT'}
+              </div>
+              <div>
+                <h1 className="text-base font-extrabold">{shareMeta?.title || q.name}</h1>
+                <p className="text-xs text-slate-400">
+                  Live DuckDB Report · {res.rowCount.toLocaleString()} row(s) · {res.executionMs}ms · {branding?.appName || 'WonderTech BI'}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              {shareMeta?.allowExport !== false && (
+                <>
+                  <button
+                    onClick={downloadCsv}
+                    className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    <Download className="w-3.5 h-3.5" /> CSV
+                  </button>
+                  <button
+                    onClick={() => window.print()}
+                    className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Printer className="w-3.5 h-3.5" /> Print / PDF
+                  </button>
+                </>
+              )}
+              <button
+                onClick={() => setDarkMode(!darkMode)}
+                className="p-2 rounded-lg border border-slate-300 dark:border-slate-700 cursor-pointer"
+              >
+                {darkMode ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4" />}
+              </button>
+            </div>
+          </header>
+
+          <main className="max-w-6xl mx-auto p-6 space-y-5">
+            {/* Executive Insight & Methodology Card */}
+            {(q.aiInsight || steps.length > 0) && (
+              <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-2.5">
+                <div className="text-xs font-extrabold uppercase tracking-wider text-blue-500 flex items-center gap-1.5">
+                  <Sparkles className="w-4 h-4" /> Executive Insight &amp; Detailed Summary
+                </div>
+                {q.aiInsight && (
+                  <p className="text-sm leading-relaxed text-slate-700 dark:text-slate-200 whitespace-pre-line">
+                    {q.aiInsight.replace(/\*\*/g, '')}
+                  </p>
+                )}
+                {steps.length > 0 && (
+                  <ul className="list-disc pl-5 text-xs text-slate-500 dark:text-slate-400 space-y-1 pt-1">
+                    {steps.map((s, i) => (
+                      <li key={i}>{s}</li>
+                    ))}
+                  </ul>
+                )}
+              </section>
+            )}
+
+            {/* Live Visual Card */}
+            <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5">
+              <div className="text-xs font-extrabold uppercase tracking-wider text-slate-400 mb-3">
+                Live Visual ({q.chartConfig.chartType.toUpperCase()})
+              </div>
+              <VisualRenderer config={q.chartConfig} rows={res.rows} columns={res.columns} darkMode={darkMode} height={380} />
+            </section>
+
+            {/* Full Verified Data Table */}
+            <section className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-5 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-xs font-extrabold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+                  <Table2 className="w-4 h-4" /> Verified Data Table ({filteredRows.length.toLocaleString()} rows)
+                </div>
+                <input
+                  value={tableSearch}
+                  onChange={(e) => setTableSearch(e.target.value)}
+                  placeholder="Filter rows..."
+                  className="px-3 py-1.5 rounded-lg bg-slate-100 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-xs no-print"
+                />
+              </div>
+              <div className="overflow-auto max-h-96 rounded-xl border border-slate-200 dark:border-slate-800">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-slate-100 dark:bg-slate-950 sticky top-0">
+                    <tr>
+                      {res.columns.map((c) => (
+                        <th key={c.name} className="px-3 py-2 font-mono font-bold whitespace-nowrap">{c.name}</th>
+                      ))}
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                    {filteredRows.slice(0, 300).map((r, ri) => (
+                      <tr key={ri}>
+                        {res.columns.map((c) => (
+                          <td key={c.name} className="px-3 py-1.5 whitespace-nowrap max-w-[260px] truncate">
+                            {r[c.name] === null || r[c.name] === undefined ? '—' : String(r[c.name])}
+                          </td>
+                        ))}
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            {/* Verified SQL */}
+            <details className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 text-xs">
+              <summary className="cursor-pointer font-bold text-blue-500 inline-flex items-center gap-1.5">
+                <Code2 className="w-4 h-4" /> Verified DuckDB SQL Query
+              </summary>
+              <pre className="mt-2 p-3 rounded-xl bg-slate-950 text-sky-300 font-mono text-[11px] overflow-auto">
+                {q.sql}
+              </pre>
+            </details>
+          </main>
+        </div>
+      </div>
+    );
   }
 
   if (!dashboard) {

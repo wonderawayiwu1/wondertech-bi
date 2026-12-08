@@ -28,6 +28,7 @@ import type {
 import { apiFetch } from '../api';
 import { swalPrompt, swalToast } from '../lib/swal';
 import { VisualRenderer } from '../visuals/VisualRenderer';
+import { QueryExportShareBar } from '../components/QueryExportShareBar';
 
 interface SqlDaxWorkbenchPageProps {
   workspaceId: string;
@@ -736,20 +737,41 @@ export const SqlDaxWorkbenchPage: React.FC<SqlDaxWorkbenchPageProps> = ({
                 Write a {mode.toUpperCase()} query above (or pick a 1-click template) and press <strong>Run (Ctrl+Enter)</strong> to verify exact results.
               </div>
             ) : (
-              <VisualRenderer
-                config={{
-                  chartType: resultTab === 'grid' ? 'table' : chartType,
-                  title: mode === 'dax' ? 'DAX Verification Result' : 'SQL Verification Result',
-                  yFields: [],
-                  palette: 'powerbi',
-                  numberFormat: 'number',
-                  inCellDataBars: true
-                }}
-                rows={result.rows}
-                columns={result.columns}
-                darkMode={darkMode}
-                height="auto"
-              />
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs text-slate-400 font-semibold">
+                    {result.rowCount.toLocaleString()} row(s) · {result.executionMs}ms
+                  </span>
+                  <QueryExportShareBar
+                    workspaceId={workspaceId}
+                    title={mode === 'dax' ? 'DAX Query Report' : 'SQL Query Report'}
+                    sql={result.sql || sqlCode}
+                    result={result}
+                    chartConfig={{
+                      chartType: resultTab === 'grid' ? 'table' : chartType,
+                      title: mode === 'dax' ? 'DAX Verification Result' : 'SQL Verification Result',
+                      yFields: [],
+                      palette: 'powerbi',
+                      numberFormat: 'number',
+                      inCellDataBars: true
+                    }}
+                  />
+                </div>
+                <VisualRenderer
+                  config={{
+                    chartType: resultTab === 'grid' ? 'table' : chartType,
+                    title: mode === 'dax' ? 'DAX Verification Result' : 'SQL Verification Result',
+                    yFields: [],
+                    palette: 'powerbi',
+                    numberFormat: 'number',
+                    inCellDataBars: true
+                  }}
+                  rows={result.rows}
+                  columns={result.columns}
+                  darkMode={darkMode}
+                  height="auto"
+                />
+              </div>
             )}
           </div>
         </div>

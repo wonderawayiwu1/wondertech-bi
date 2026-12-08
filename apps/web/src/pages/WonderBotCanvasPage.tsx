@@ -9,11 +9,13 @@ import {
   RotateCcw,
   CheckCircle2
 } from 'lucide-react';
-import type { ChartConfig, ChartType, Dashboard, QueryResult, WorkspaceHealthAudit } from '@wondertech/shared';
+import type { ChartConfig, ChartType, Dashboard, QueryResult, WorkspaceHealthAudit, WorkspaceEnrichmentReport } from '@wondertech/shared';
 import { apiFetch } from '../api';
 import { swalConfirm, swalToast } from '../lib/swal';
 import { VisualRenderer } from '../visuals/VisualRenderer';
 import { LiveAuditWorkbench } from '../components/LiveAuditWorkbench';
+import { SmartEnrichmentWorkbench } from '../components/SmartEnrichmentWorkbench';
+import { QueryExportShareBar } from '../components/QueryExportShareBar';
 import { stripMarkdown } from '../lib/text';
 
 export interface SavedBotVisual {
@@ -23,7 +25,9 @@ export interface SavedBotVisual {
   result: QueryResult;
   chartConfig: ChartConfig;
   insight?: string;
+  thinkingSteps?: string[];
   wonderPrepAudit?: WorkspaceHealthAudit;
+  wonderPrepEnrichments?: WorkspaceEnrichmentReport;
   createdAt: string;
 }
 
@@ -241,7 +245,16 @@ export const WonderBotCanvasPage: React.FC<WonderBotCanvasPageProps> = ({
                   )}
                 </div>
 
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  <QueryExportShareBar
+                    workspaceId={workspaceId}
+                    title={v.title}
+                    sql={v.sql}
+                    result={v.result}
+                    chartConfig={v.chartConfig}
+                    insight={v.insight}
+                    thinkingSteps={v.thinkingSteps}
+                  />
                   <select
                     value={v.chartConfig.chartType}
                     onChange={(e) => onUpdateChartType(v.id, e.target.value as ChartType)}
@@ -275,7 +288,13 @@ export const WonderBotCanvasPage: React.FC<WonderBotCanvasPageProps> = ({
                 </div>
               </div>
 
-              {v.wonderPrepAudit || v.title.startsWith('WonderPrep Health Audit') ? (
+              {v.wonderPrepEnrichments || v.title.startsWith('WonderPrep Smart Enrichments') ? (
+                <SmartEnrichmentWorkbench
+                  workspaceId={workspaceId}
+                  initialReport={v.wonderPrepEnrichments}
+                  compact
+                />
+              ) : v.wonderPrepAudit || v.title.startsWith('WonderPrep Health Audit') ? (
                 <LiveAuditWorkbench
                   workspaceId={workspaceId}
                   initialAudit={v.wonderPrepAudit}

@@ -32,6 +32,7 @@ import type {
 import { apiFetch } from '../api';
 import { swalConfirm, swalToast } from '../lib/swal';
 import { LiveAuditWorkbench } from './LiveAuditWorkbench';
+import { SmartEnrichmentWorkbench } from './SmartEnrichmentWorkbench';
 
 interface HistoryState {
   cursor: number;
@@ -82,7 +83,7 @@ export const WonderPrepStudio: React.FC<WonderPrepStudioProps> = ({
   const [safeOnlyFilter, setSafeOnlyFilter] = useState(false);
   const [quarantineEnabled, setQuarantineEnabled] = useState(true);
   const [selectedFindingIds, setSelectedFindingIds] = useState<string[]>([]);
-  const [studioTab, setStudioTab] = useState<'audit' | 'clean' | 'reshape' | 'timeline'>('audit');
+  const [studioTab, setStudioTab] = useState<'audit' | 'enrich' | 'clean' | 'reshape' | 'timeline'>('audit');
 
   // Dry-Run Preview Modal state
   const [dryRun, setDryRun] = useState<{ preview: DryRunPreviewResult; op: Record<string, unknown>; label: string } | null>(null);
@@ -427,6 +428,7 @@ export const WonderPrepStudio: React.FC<WonderPrepStudioProps> = ({
           {(
             [
               ['audit', `Anomaly Inspector (${audit?.totalFindings ?? 0})`, AlertTriangle],
+              ['enrich', 'Smart Modeling & Enrichments', Sparkles],
               ['clean', 'Dedupe, Impute & Outliers', CopyMinus],
               ['reshape', 'Table Reshaping & Features', Table2],
               ['timeline', `Reversible Stages (${historyState.entries.length})`, History]
@@ -488,6 +490,17 @@ export const WonderPrepStudio: React.FC<WonderPrepStudioProps> = ({
             }}
           />
         </div>
+      )}
+
+      {/* TAB 1B: Smart Power BI Modeling & Enrichments */}
+      {studioTab === 'enrich' && (
+        <SmartEnrichmentWorkbench
+          workspaceId={workspaceId}
+          onDataChanged={async () => {
+            await onDataChanged();
+            await loadAudit();
+          }}
+        />
       )}
 
       {/* TAB 2: Deduplication, Imputation, Outliers & Standardization Workbench */}

@@ -771,7 +771,9 @@ export function App() {
                 result: payload.result,
                 chartConfig: payload.chartConfig,
                 insight: payload.insight,
+                thinkingSteps: payload.thinkingSteps,
                 wonderPrepAudit: payload.wonderPrepAudit,
+                wonderPrepEnrichments: payload.wonderPrepEnrichments,
                 createdAt: new Date().toISOString()
               };
               persistBotVisuals(activeWorkspaceId, [entry, ...botVisuals]);

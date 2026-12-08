@@ -1,0 +1,15 @@
+{
+	"folders": [
+		{
+			"path": "../../../../Ai_DataAnalysis"
+		},
+		{
+			"path": "../../.."
+		}
+	],
+	"settings": {
+		"typescript.tsc.autoDetect": "off",
+		"typescript.tsdk": "node_modules/typescript/lib",
+		"typescript.tsserver.maxTsServerMemory": 8192
+	}
+}

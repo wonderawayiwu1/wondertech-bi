@@ -1,4 +1,5 @@
 import { AI_PROVIDER_PRESETS, type AIProviderId, type AISettings } from '@wondertech/shared';
+import { decryptSecret } from './secrets.js';
 
 /** The provider that takes over when the primary fails: Groq <-> NVIDIA by default. */
 export function defaultFallbackFor(provider: AIProviderId): AIProviderId | 'none' {
@@ -38,7 +39,8 @@ export function providerConfig(cfg: AISettings, id: AIProviderId): AISettings | 
   if (id === 'deterministic') return null;
   const preset = AI_PROVIDER_PRESETS.find((p) => p.id === id);
   const prof = cfg.profiles?.[id] || {};
-  const apiKey = prof.apiKey || (cfg.provider === id ? cfg.apiKey : undefined);
+  const rawApiKey = prof.apiKey || (cfg.provider === id ? cfg.apiKey : undefined);
+  const apiKey = rawApiKey ? decryptSecret(rawApiKey) : undefined;
   const baseUrl = prof.baseUrl || (cfg.provider === id ? cfg.baseUrl : '') || preset?.baseUrl || '';
   const model = prof.model || (cfg.provider === id ? cfg.model : '') || preset?.defaultModel || '';
   if (!baseUrl || !model) return null;

@@ -15,6 +15,7 @@ import { store, newId, getUploadsDir } from './store.js';
 import { getAllTableSchemas, ingestUploadedFiles, quoteIdent, runRawSql, sanitizeTableName } from './duckdb.js';
 import { applyDataPrepTransform } from './queryEngine.js';
 import { safeFetch } from './netGuard.js';
+import { decryptSecret } from './secrets.js';
 
 // ============================================================================
 // #1. Replayable Power Query "Applied Steps" (1-Click Monthly Refresh Automation)
@@ -1441,7 +1442,8 @@ export async function syncCloudSource(source: CloudConnectorSource): Promise<{ t
 
   const headers: Record<string, string> = {};
   if (source.authHeader?.trim()) {
-    headers['Authorization'] = source.authHeader.trim();
+    const plainAuth = decryptSecret(source.authHeader)?.trim();
+    if (plainAuth) headers['Authorization'] = plainAuth;
   }
 
   const resp = await safeFetch(fetchUrl, { headers, signal: AbortSignal.timeout(45000) });

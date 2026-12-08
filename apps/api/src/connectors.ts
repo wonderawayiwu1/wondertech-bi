@@ -2,6 +2,7 @@ import pg from 'pg';
 import mysql from 'mysql2/promise';
 import type { ExternalConnection, TableSchema } from '@wondertech/shared';
 import { withConnection, invalidateSchema, quoteIdent, sanitizeTableName, profileTable, assertAttachPathAllowed } from './duckdb.js';
+import { decryptSecret } from './secrets.js';
 
 /**
  * TLS certificate verification for external databases. Verified by default in production; set
@@ -22,7 +23,7 @@ export async function testExternalConnection(conn: ExternalConnection): Promise<
       port: conn.port || 5432,
       database: conn.database,
       user: conn.username,
-      password: conn.password,
+      password: decryptSecret(conn.password),
       ssl: sslOption(conn.ssl),
       ...PG_TIMEOUTS
     });
@@ -47,7 +48,7 @@ export async function testExternalConnection(conn: ExternalConnection): Promise<
       port: conn.port || 3306,
       database: conn.database,
       user: conn.username,
-      password: conn.password,
+      password: decryptSecret(conn.password),
       ssl: sslOption(conn.ssl),
       connectTimeout: 8000
     });
@@ -133,7 +134,7 @@ export async function importExternalTablesToDuckDB(
       port: conn.port || 5432,
       database: conn.database,
       user: conn.username,
-      password: conn.password,
+      password: decryptSecret(conn.password),
       ssl: sslOption(conn.ssl),
       ...PG_TIMEOUTS
     });
@@ -153,7 +154,7 @@ export async function importExternalTablesToDuckDB(
       port: conn.port || 3306,
       database: conn.database,
       user: conn.username,
-      password: conn.password,
+      password: decryptSecret(conn.password),
       ssl: sslOption(conn.ssl),
       connectTimeout: 8000
     });

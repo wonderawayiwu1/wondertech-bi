@@ -77,23 +77,32 @@ export function sanitizeUser(u: { id: string; email: string; name: string; role:
 // ============================================================================
 
 /**
- * Admins see every workspace. Everyone else sees workspaces they own, plus legacy/shared workspaces that
- * have no owner (every workspace created before ownership was recorded), so existing data stays visible.
+ * Admins have explicit administrative visibility across workspaces (including recovery of legacy unowned workspaces).
+ * Ordinary authenticated users (editor / viewer) may ONLY access workspaces they explicitly own (`ws.ownerId === user.id`).
+ * Legacy workspaces with missing `ownerId` are strictly isolated from non-admin users until an admin assigns ownership.
  */
 export function canAccessWorkspace(user: User | undefined, workspaceId: string): boolean {
   if (!user) return false;
   const ws = store.data.workspaces.find((w) => w.id === workspaceId);
   if (!ws) return false;
   if (user.role === 'admin') return true;
-  return !ws.ownerId || ws.ownerId === user.id;
+  return Boolean(ws.ownerId) && ws.ownerId === user.id;
 }
 
-/** The workspace a request targets: `:workspaceId`, an agent session's workspace, or `workspaceId` in the body. */
+/** Detect legacy seeded default admin whose password is still the publicly known default `admin123`. */
+export function isInsecureDefaultAdmin(user: { email: string; role: UserRole; passwordHash: string }): boolean {
+  return user.role === 'admin' && user.email.toLowerCase() === 'admin@wondertech.bi' && verifyPassword('admin123', user.passwordHash);
+}
+
+/** The workspace a request targets: `:workspaceId`, an agent session's workspace, a share link's workspace, or `workspaceId` in the body. */
 function targetWorkspaceId(request: FastifyRequest): string | undefined {
   const params = (request.params || {}) as Record<string, unknown>;
   if (typeof params.workspaceId === 'string') return params.workspaceId;
   if (typeof params.sessionId === 'string' && request.url.includes('/api/v1/agent/')) {
     return store.data.agentSessions.find((s) => s.id === params.sessionId)?.workspaceId ?? `__missing_session__`;
+  }
+  if (typeof params.id === 'string' && request.url.includes('/api/v1/shares/')) {
+    return store.data.shareLinks.find((s) => s.id === params.id)?.workspaceId ?? `__missing_share__`;
   }
   const body = request.body as Record<string, unknown> | undefined;
   if (body && typeof body === 'object' && typeof body.workspaceId === 'string') return body.workspaceId;

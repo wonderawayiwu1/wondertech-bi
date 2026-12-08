@@ -11,7 +11,7 @@ import type {
   QueryResult,
   CleaningSuggestion
 } from '@wondertech/shared';
-import { getWorkspaceDbPath, getUploadsDir, newId } from './store.js';
+import { assertValidWorkspaceId, getWorkspaceDbPath, getUploadsDir, newId } from './store.js';
 
 // ============================================================================
 // Engine management — one DuckDB instance per client workspace, and a FRESH
@@ -58,6 +58,7 @@ function currentVersion(workspaceId: string): number {
 }
 
 async function getInstance(workspaceId: string): Promise<DuckDBInstance> {
+  assertValidWorkspaceId(workspaceId);
   let p = instances.get(workspaceId);
   if (!p) {
     p = (async () => {
