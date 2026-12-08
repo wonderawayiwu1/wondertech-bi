@@ -4,11 +4,32 @@
 
 :root {
   --wt-primary: #509ee3;
+  --wt-secondary: #2563eb;
   --wt-accent: #88bf4d;
+  --wt-bg: #f8fafc;
+  --wt-surface: #ffffff;
+  --wt-card-bg: #ffffff;
+  --wt-text-primary: #0f172a;
+  --wt-text-secondary: #475569;
+  --wt-border: #e2e8f0;
+  --wt-success: #059669;
+  --wt-warning: #d97706;
+  --wt-danger: #dc2626;
+  --wt-radius-card: 12px;
+  --wt-radius-btn: 8px;
   --mb-blue: #509ee3;
   --mb-blue-soft: #eef6fc;
   --mb-green: #88bf4d;
   --mb-border: #e8edf3;
+}
+
+.dark {
+  --wt-bg: #0b1120;
+  --wt-surface: #111827;
+  --wt-card-bg: #162033;
+  --wt-text-primary: #f8fafc;
+  --wt-text-secondary: #94a3b8;
+  --wt-border: #1e293b;
 }
 
 * {

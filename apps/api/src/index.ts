@@ -33,6 +33,89 @@ import { AI_PROVIDER_PRESETS, type AIProviderId } from '@wondertech/shared';
 import { normalizeAISettings, publicAISettings } from './aiProviders.js';
 import { sanitizeWebSearchSettings, runLiveWebSearch } from './webSearch.js';
 import { runDaxQuery } from './daxEngine.js';
+import { runTableDeepProfile } from './profilingEngine.js';
+import {
+  createValidationRule,
+  deleteValidationRule,
+  listValidationRules,
+  listValidationRuns,
+  runValidationSuite,
+  updateValidationRule,
+  type CreateValidationRuleInput
+} from './validationEngine.js';
+import {
+  analyzeCalculatedColumnDependencies,
+  buildSchemaColumnMap,
+  previewExpressionOnTable,
+  validateAndCompileExpression,
+  type CalculatedColumnDef
+} from './expressionEngine.js';
+import { analyzeJoin, executeIntelligentJoin } from './joinEngine.js';
+import {
+  archivePipeline,
+  cancelPipelineRun,
+  checkPipelineStaleness,
+  createPipeline,
+  executePipeline,
+  generateAutopilotPipeline,
+  getNodeRegistryMetadata,
+  getPipeline,
+  listDatasetLineage,
+  listPipelines,
+  listPipelineRuns,
+  listPipelineVersions,
+  previewPipelineNode,
+  revertPipelineToVersion,
+  updatePipeline,
+  validatePipelineGraph
+} from './pipelineEngine.js';
+import {
+  createPolicy,
+  listPolicies,
+  updatePolicy
+} from './autopilotPolicyEngine.js';
+import {
+  analyzeAndCreateAutopilotPlan,
+  approveAutopilotPlan,
+  cancelAutopilotExecution,
+  checkAutopilotPlanStaleness,
+  executeAutopilotPlan,
+  getAutopilotExecution,
+  getAutopilotPlan,
+  listAutopilotExecutions,
+  listAutopilotPlans,
+  listAutopilotPlanVersions,
+  rejectAutopilotPlan,
+  updateAutopilotPlan,
+  validateAutopilotPlanSteps
+} from './autopilotEngine.js';
+import {
+  deleteCustomWorkspaceAsset,
+  ensureVisualAssetLibrary,
+  readVisualAssetBuffer,
+  searchVisualAssets,
+  uploadCustomWorkspaceAsset
+} from './visualAssetService.js';
+import {
+  applyVisualDesignPrompt,
+  listThemes,
+  recommendVisualDesignForWorkspace,
+  saveCustomTheme
+} from './visualIntelligenceEngine.js';
+import { validateDesignConfig } from './visualValidation.js';
+import {
+  exportOfflineHtmlZipPackage,
+  exportThemedOfflineHtml,
+  exportVisualStyledExcel
+} from './visualExportEngine.js';
+import {
+  DASHBOARD_TEMPLATES,
+  SEMANTIC_ICON_REGISTRY,
+  type DashboardDesignConfig,
+  type VisualAssetType,
+  type VisualIndustryDomain,
+  type VisualRole
+} from '@wondertech/shared';
 import {
   recordPrepStep,
   replayPrepSteps,
@@ -952,6 +1035,561 @@ app.get('/api/v1/workspaces/:workspaceId/prep/audit', { preHandler: requireAuth 
   return runWorkspaceHealthAudit(workspaceId, table || undefined);
 });
 
+// Phase 2: Deep Table & Column Profiling (Explicit Exact vs Sampled, Histograms, Frequencies, PII, Date Gaps)
+app.get('/api/v1/workspaces/:workspaceId/prep/profile', { preHandler: requireAuth }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const q = (request.query as { table?: string; mode?: 'auto' | 'exact' | 'sampled'; bins?: string; topN?: string }) || {};
+  if (!isNonEmptyString(q.table)) throw badRequest('Query parameter "table" is required.');
+  const mode = q.mode === 'exact' || q.mode === 'sampled' ? q.mode : 'auto';
+  const histogramBins = q.bins ? Math.max(2, Math.min(30, Number(q.bins) || 12)) : 12;
+  const topN = q.topN ? Math.max(3, Math.min(50, Number(q.topN) || 10)) : 10;
+  return runTableDeepProfile(workspaceId, q.table.trim(), { mode, histogramBins, topN });
+});
+
+// Phase 2: User-Defined Data Validation Rules Framework
+app.get('/api/v1/workspaces/:workspaceId/prep/validation-rules', { preHandler: requireAuth }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const { table } = (request.query as { table?: string }) || {};
+  return { rules: listValidationRules(workspaceId, table || undefined) };
+});
+
+app.post('/api/v1/workspaces/:workspaceId/prep/validation-rules', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const body = (request.body || {}) as CreateValidationRuleInput;
+  try {
+    const rule = createValidationRule(workspaceId, body);
+    return { rule };
+  } catch (err) {
+    throw badRequest(err instanceof Error ? err.message : String(err));
+  }
+});
+
+app.put('/api/v1/workspaces/:workspaceId/prep/validation-rules/:ruleId', { preHandler: requireRole(['admin', 'editor']) }, async (request, reply) => {
+  const { workspaceId, ruleId } = request.params as { workspaceId: string; ruleId: string };
+  const body = (request.body || {}) as Partial<CreateValidationRuleInput>;
+  const rule = updateValidationRule(workspaceId, ruleId, body);
+  if (!rule) return reply.code(404).send({ error: 'Validation rule not found.' });
+  return { rule };
+});
+
+app.delete('/api/v1/workspaces/:workspaceId/prep/validation-rules/:ruleId', { preHandler: requireRole(['admin', 'editor']) }, async (request, reply) => {
+  const { workspaceId, ruleId } = request.params as { workspaceId: string; ruleId: string };
+  const deleted = deleteValidationRule(workspaceId, ruleId);
+  if (!deleted) return reply.code(404).send({ error: 'Validation rule not found.' });
+  return { ok: true };
+});
+
+app.post('/api/v1/workspaces/:workspaceId/prep/validation-rules/run', { preHandler: requireAuth }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const body = (request.body || {}) as { tableName?: string; ruleIds?: string[]; sampleLimit?: number };
+  return runValidationSuite(workspaceId, {
+    tableName: body.tableName || undefined,
+    ruleIds: Array.isArray(body.ruleIds) ? body.ruleIds : undefined,
+    sampleLimit: typeof body.sampleLimit === 'number' ? Math.min(100, Math.max(0, body.sampleLimit)) : 25
+  });
+});
+
+app.get('/api/v1/workspaces/:workspaceId/prep/validation-runs', { preHandler: requireAuth }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const { limit } = (request.query as { limit?: string }) || {};
+  return { runs: listValidationRuns(workspaceId, limit ? Math.min(50, Math.max(1, Number(limit) || 20)) : 20) };
+});
+
+// ============================================================================
+// Phase 3A: Safe AST Expression Engine Endpoints
+// ============================================================================
+
+app.post('/api/v1/workspaces/:workspaceId/prep/expressions/validate', { preHandler: requireAuth }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const body = (request.body || {}) as { tableName?: string; expression?: string; columns?: { name: string; type: string }[] };
+  if (!isNonEmptyString(body.expression)) throw badRequest('expression is required.');
+  let cols = body.columns;
+  if (!cols && isNonEmptyString(body.tableName)) {
+    const desc = await runRawSql(workspaceId, `DESCRIBE ${quoteIdent(body.tableName.trim())}`, { maxRows: 1000 });
+    cols = desc.rows.map((r) => ({ name: String(r.column_name), type: String(r.column_type) }));
+  }
+  return validateAndCompileExpression(body.expression, buildSchemaColumnMap(cols || []));
+});
+
+app.post('/api/v1/workspaces/:workspaceId/prep/expressions/preview', { preHandler: requireAuth }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const body = (request.body || {}) as { tableName?: string; outputColumnName?: string; expression?: string; sampleLimit?: number };
+  if (!isNonEmptyString(body.tableName) || !isNonEmptyString(body.expression)) {
+    throw badRequest('tableName and expression are required.');
+  }
+  return previewExpressionOnTable(
+    workspaceId,
+    body.tableName.trim(),
+    (body.outputColumnName || 'calculated_col').trim(),
+    body.expression,
+    { sampleLimit: body.sampleLimit }
+  );
+});
+
+app.post('/api/v1/workspaces/:workspaceId/prep/expressions/dependencies', { preHandler: requireAuth }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const body = (request.body || {}) as { tableName?: string; definitions?: CalculatedColumnDef[] };
+  if (!isNonEmptyString(body.tableName) || !Array.isArray(body.definitions)) {
+    throw badRequest('tableName and definitions array are required.');
+  }
+  const desc = await runRawSql(workspaceId, `DESCRIBE ${quoteIdent(body.tableName.trim())}`, { maxRows: 1000 });
+  const baseCols = desc.rows.map((r) => ({ name: String(r.column_name), type: String(r.column_type) }));
+  return analyzeCalculatedColumnDependencies(body.definitions, baseCols);
+});
+
+// ============================================================================
+// Phase 3B: Join Intelligence Endpoints
+// ============================================================================
+
+app.post('/api/v1/workspaces/:workspaceId/prep/joins/analyze', { preHandler: requireAuth }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const body = (request.body || {}) as Parameters<typeof analyzeJoin>[1];
+  try {
+    return await analyzeJoin(workspaceId, body);
+  } catch (err) {
+    throw badRequest(err instanceof Error ? err.message : String(err));
+  }
+});
+
+app.post('/api/v1/workspaces/:workspaceId/prep/joins/execute', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const body = (request.body || {}) as Parameters<typeof executeIntelligentJoin>[1];
+  try {
+    return await executeIntelligentJoin(workspaceId, body);
+  } catch (err) {
+    throw badRequest(err instanceof Error ? err.message : String(err));
+  }
+});
+
+// ============================================================================
+// Phase 3C/D/E: Executable Visual DAG Pipeline, Versioning & Lineage Endpoints
+// ============================================================================
+
+app.get('/api/v1/workspaces/:workspaceId/prep/pipelines/node-registry', { preHandler: requireAuth }, async () => {
+  return { nodes: getNodeRegistryMetadata() };
+});
+
+app.get('/api/v1/workspaces/:workspaceId/prep/pipelines', { preHandler: requireAuth }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const { includeArchived } = (request.query as { includeArchived?: string }) || {};
+  return { pipelines: listPipelines(workspaceId, includeArchived === 'true') };
+});
+
+app.post('/api/v1/workspaces/:workspaceId/prep/pipelines', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const body = (request.body || {}) as Parameters<typeof createPipeline>[1];
+  const user = (request as unknown as { user?: { email?: string } }).user?.email;
+  try {
+    const pipeline = await createPipeline(workspaceId, { ...body, user });
+    const validation = validatePipelineGraph(pipeline.nodes, pipeline.edges);
+    return { pipeline, validation };
+  } catch (err) {
+    throw badRequest(err instanceof Error ? err.message : String(err));
+  }
+});
+
+app.post('/api/v1/workspaces/:workspaceId/prep/pipelines/from-autopilot', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const body = (request.body || {}) as { tableName?: string; outputTable?: string };
+  if (!isNonEmptyString(body.tableName)) throw badRequest('tableName is required.');
+  const user = (request as unknown as { user?: { email?: string } }).user?.email;
+  return generateAutopilotPipeline(workspaceId, body.tableName.trim(), { outputTable: body.outputTable, user });
+});
+
+app.get('/api/v1/workspaces/:workspaceId/prep/pipelines/:pipelineId', { preHandler: requireAuth }, async (request, reply) => {
+  const { workspaceId, pipelineId } = request.params as { workspaceId: string; pipelineId: string };
+  const pipeline = getPipeline(workspaceId, pipelineId);
+  if (!pipeline) return reply.code(404).send({ error: 'Pipeline not found.' });
+  const validation = validatePipelineGraph(pipeline.nodes, pipeline.edges);
+  return { pipeline, validation };
+});
+
+app.put('/api/v1/workspaces/:workspaceId/prep/pipelines/:pipelineId', { preHandler: requireRole(['admin', 'editor']) }, async (request, reply) => {
+  const { workspaceId, pipelineId } = request.params as { workspaceId: string; pipelineId: string };
+  const body = (request.body || {}) as Parameters<typeof updatePipeline>[2];
+  const user = (request as unknown as { user?: { email?: string } }).user?.email;
+  const pipeline = await updatePipeline(workspaceId, pipelineId, { ...body, user });
+  if (!pipeline) return reply.code(404).send({ error: 'Pipeline not found.' });
+  const validation = validatePipelineGraph(pipeline.nodes, pipeline.edges);
+  return { pipeline, validation };
+});
+
+app.delete('/api/v1/workspaces/:workspaceId/prep/pipelines/:pipelineId', { preHandler: requireRole(['admin', 'editor']) }, async (request, reply) => {
+  const { workspaceId, pipelineId } = request.params as { workspaceId: string; pipelineId: string };
+  const ok = archivePipeline(workspaceId, pipelineId);
+  if (!ok) return reply.code(404).send({ error: 'Pipeline not found.' });
+  return { ok: true };
+});
+
+app.post('/api/v1/workspaces/:workspaceId/prep/pipelines/:pipelineId/validate', { preHandler: requireAuth }, async (request, reply) => {
+  const { workspaceId, pipelineId } = request.params as { workspaceId: string; pipelineId: string };
+  const pipeline = getPipeline(workspaceId, pipelineId);
+  if (!pipeline) return reply.code(404).send({ error: 'Pipeline not found.' });
+  return validatePipelineGraph(pipeline.nodes, pipeline.edges);
+});
+
+app.get('/api/v1/workspaces/:workspaceId/prep/pipelines/:pipelineId/staleness', { preHandler: requireAuth }, async (request, reply) => {
+  const { workspaceId, pipelineId } = request.params as { workspaceId: string; pipelineId: string };
+  if (!getPipeline(workspaceId, pipelineId)) return reply.code(404).send({ error: 'Pipeline not found.' });
+  return checkPipelineStaleness(workspaceId, pipelineId);
+});
+
+app.post('/api/v1/workspaces/:workspaceId/prep/pipelines/:pipelineId/preview-node', { preHandler: requireAuth }, async (request) => {
+  const { workspaceId, pipelineId } = request.params as { workspaceId: string; pipelineId: string };
+  const body = (request.body || {}) as { nodeId?: string; sampleLimit?: number };
+  if (!isNonEmptyString(body.nodeId)) throw badRequest('nodeId is required.');
+  try {
+    return await previewPipelineNode(workspaceId, pipelineId, body.nodeId.trim(), body.sampleLimit ?? 25);
+  } catch (err) {
+    throw badRequest(err instanceof Error ? err.message : String(err));
+  }
+});
+
+app.post('/api/v1/workspaces/:workspaceId/prep/pipelines/:pipelineId/run', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
+  const { workspaceId, pipelineId } = request.params as { workspaceId: string; pipelineId: string };
+  const body = (request.body || {}) as { allowStale?: boolean };
+  const user = (request as unknown as { user?: { email?: string } }).user?.email;
+  try {
+    return await executePipeline(workspaceId, pipelineId, { triggeredBy: user, allowStale: Boolean(body.allowStale) });
+  } catch (err) {
+    throw badRequest(err instanceof Error ? err.message : String(err));
+  }
+});
+
+app.post('/api/v1/workspaces/:workspaceId/prep/pipelines/runs/:runId/cancel', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
+  const { workspaceId, runId } = request.params as { workspaceId: string; runId: string };
+  return { ok: cancelPipelineRun(workspaceId, runId) };
+});
+
+app.get('/api/v1/workspaces/:workspaceId/prep/pipelines/:pipelineId/runs', { preHandler: requireAuth }, async (request) => {
+  const { workspaceId, pipelineId } = request.params as { workspaceId: string; pipelineId: string };
+  return { runs: listPipelineRuns(workspaceId, pipelineId, 25) };
+});
+
+app.get('/api/v1/workspaces/:workspaceId/prep/pipelines/:pipelineId/versions', { preHandler: requireAuth }, async (request) => {
+  const { workspaceId, pipelineId } = request.params as { workspaceId: string; pipelineId: string };
+  return { versions: listPipelineVersions(workspaceId, pipelineId) };
+});
+
+app.post('/api/v1/workspaces/:workspaceId/prep/pipelines/:pipelineId/revert', { preHandler: requireRole(['admin', 'editor']) }, async (request, reply) => {
+  const { workspaceId, pipelineId } = request.params as { workspaceId: string; pipelineId: string };
+  const body = (request.body || {}) as { version?: number };
+  if (typeof body.version !== 'number') throw badRequest('Numeric version is required.');
+  const user = (request as unknown as { user?: { email?: string } }).user?.email;
+  const pipeline = await revertPipelineToVersion(workspaceId, pipelineId, body.version, user);
+  if (!pipeline) return reply.code(404).send({ error: 'Pipeline or target version not found.' });
+  return { pipeline };
+});
+
+app.get('/api/v1/workspaces/:workspaceId/prep/lineage', { preHandler: requireAuth }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const { table } = (request.query as { table?: string }) || {};
+  return { lineage: listDatasetLineage(workspaceId, table || undefined) };
+});
+
+// ============================================================================
+// Phase 4: Governed Autopilot, Editable Plans, Policies, Approvals & Verification
+// ============================================================================
+
+app.post('/api/v1/workspaces/:workspaceId/autopilot/analyze', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const body = (request.body || {}) as Parameters<typeof analyzeAndCreateAutopilotPlan>[1];
+  const user = (request as unknown as { user?: { email?: string } }).user?.email;
+  const plan = await analyzeAndCreateAutopilotPlan(workspaceId, { ...body, user });
+  return { plan };
+});
+
+app.get('/api/v1/workspaces/:workspaceId/autopilot/plans', { preHandler: requireAuth }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  return { plans: listAutopilotPlans(workspaceId) };
+});
+
+app.get('/api/v1/workspaces/:workspaceId/autopilot/plans/:planId', { preHandler: requireAuth }, async (request, reply) => {
+  const { workspaceId, planId } = request.params as { workspaceId: string; planId: string };
+  const plan = getAutopilotPlan(workspaceId, planId);
+  if (!plan) return reply.code(404).send({ error: 'Autopilot plan not found.' });
+  return { plan, validation: validateAutopilotPlanSteps(plan.steps) };
+});
+
+app.put('/api/v1/workspaces/:workspaceId/autopilot/plans/:planId', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
+  const { workspaceId, planId } = request.params as { workspaceId: string; planId: string };
+  const body = (request.body || {}) as Parameters<typeof updateAutopilotPlan>[2];
+  const user = (request as unknown as { user?: { email?: string } }).user?.email;
+  try {
+    return await updateAutopilotPlan(workspaceId, planId, { ...body, user });
+  } catch (err) {
+    throw badRequest(err instanceof Error ? err.message : String(err));
+  }
+});
+
+app.get('/api/v1/workspaces/:workspaceId/autopilot/plans/:planId/versions', { preHandler: requireAuth }, async (request) => {
+  const { workspaceId, planId } = request.params as { workspaceId: string; planId: string };
+  return { versions: listAutopilotPlanVersions(workspaceId, planId) };
+});
+
+app.post('/api/v1/workspaces/:workspaceId/autopilot/plans/:planId/validate', { preHandler: requireAuth }, async (request, reply) => {
+  const { workspaceId, planId } = request.params as { workspaceId: string; planId: string };
+  const plan = getAutopilotPlan(workspaceId, planId);
+  if (!plan) return reply.code(404).send({ error: 'Autopilot plan not found.' });
+  return validateAutopilotPlanSteps(plan.steps);
+});
+
+app.get('/api/v1/workspaces/:workspaceId/autopilot/plans/:planId/staleness', { preHandler: requireAuth }, async (request, reply) => {
+  const { workspaceId, planId } = request.params as { workspaceId: string; planId: string };
+  if (!getAutopilotPlan(workspaceId, planId)) return reply.code(404).send({ error: 'Autopilot plan not found.' });
+  return checkAutopilotPlanStaleness(workspaceId, planId);
+});
+
+app.post('/api/v1/workspaces/:workspaceId/autopilot/plans/:planId/approve', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
+  const { workspaceId, planId } = request.params as { workspaceId: string; planId: string };
+  const body = (request.body || {}) as { comment?: string };
+  const user = (request as unknown as { user?: { email?: string } }).user?.email || 'editor';
+  try {
+    return approveAutopilotPlan(workspaceId, planId, user, body.comment);
+  } catch (err) {
+    throw badRequest(err instanceof Error ? err.message : String(err));
+  }
+});
+
+app.post('/api/v1/workspaces/:workspaceId/autopilot/plans/:planId/reject', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
+  const { workspaceId, planId } = request.params as { workspaceId: string; planId: string };
+  const body = (request.body || {}) as { reason?: string };
+  const user = (request as unknown as { user?: { email?: string } }).user?.email || 'editor';
+  try {
+    return rejectAutopilotPlan(workspaceId, planId, user, body.reason);
+  } catch (err) {
+    throw badRequest(err instanceof Error ? err.message : String(err));
+  }
+});
+
+app.post('/api/v1/workspaces/:workspaceId/autopilot/plans/:planId/execute', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
+  const { workspaceId, planId } = request.params as { workspaceId: string; planId: string };
+  const body = (request.body || {}) as { idempotencyKey?: string };
+  const user = (request as unknown as { user?: { email?: string } }).user?.email;
+  try {
+    return await executeAutopilotPlan(workspaceId, planId, { triggeredBy: user, idempotencyKey: body.idempotencyKey });
+  } catch (err) {
+    throw badRequest(err instanceof Error ? err.message : String(err));
+  }
+});
+
+app.get('/api/v1/workspaces/:workspaceId/autopilot/executions', { preHandler: requireAuth }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const { planId } = (request.query as { planId?: string }) || {};
+  return { executions: listAutopilotExecutions(workspaceId, planId || undefined) };
+});
+
+app.get('/api/v1/workspaces/:workspaceId/autopilot/executions/:executionId', { preHandler: requireAuth }, async (request, reply) => {
+  const { workspaceId, executionId } = request.params as { workspaceId: string; executionId: string };
+  const execution = getAutopilotExecution(workspaceId, executionId);
+  if (!execution) return reply.code(404).send({ error: 'Autopilot execution not found.' });
+  return { execution };
+});
+
+app.get('/api/v1/workspaces/:workspaceId/autopilot/executions/:executionId/verification', { preHandler: requireAuth }, async (request, reply) => {
+  const { workspaceId, executionId } = request.params as { workspaceId: string; executionId: string };
+  const execution = getAutopilotExecution(workspaceId, executionId);
+  if (!execution) return reply.code(404).send({ error: 'Autopilot execution not found.' });
+  return { verificationReport: execution.verificationReport || null };
+});
+
+app.post('/api/v1/workspaces/:workspaceId/autopilot/executions/:executionId/cancel', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
+  const { workspaceId, executionId } = request.params as { workspaceId: string; executionId: string };
+  return { ok: cancelAutopilotExecution(workspaceId, executionId) };
+});
+
+app.get('/api/v1/workspaces/:workspaceId/autopilot/policies', { preHandler: requireAuth }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  return { policies: listPolicies(workspaceId) };
+});
+
+app.post('/api/v1/workspaces/:workspaceId/autopilot/policies', { preHandler: requireRole(['admin']) }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const body = (request.body || {}) as Parameters<typeof createPolicy>[1];
+  const actor = (request as unknown as { user?: { email?: string } }).user?.email || 'admin';
+  try {
+    return { policy: createPolicy(workspaceId, body, actor) };
+  } catch (err) {
+    throw badRequest(err instanceof Error ? err.message : String(err));
+  }
+});
+
+app.put('/api/v1/workspaces/:workspaceId/autopilot/policies/:policyId', { preHandler: requireRole(['admin']) }, async (request, reply) => {
+  const { workspaceId, policyId } = request.params as { workspaceId: string; policyId: string };
+  const body = (request.body || {}) as Parameters<typeof updatePolicy>[2];
+  const actor = (request as unknown as { user?: { email?: string } }).user?.email || 'admin';
+  const policy = updatePolicy(workspaceId, policyId, body, actor);
+  if (!policy) return reply.code(404).send({ error: 'Autopilot policy not found.' });
+  return { policy };
+});
+
+// ============================================================================
+// Visual Intelligence, Centralized Asset Library, Themes & Unified Exports
+// ============================================================================
+
+ensureVisualAssetLibrary();
+
+app.get('/api/v1/workspaces/:workspaceId/visual/assets', { preHandler: requireAuth }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const q = (request.query as { category?: VisualIndustryDomain; type?: VisualAssetType; role?: VisualRole; query?: string }) || {};
+  return {
+    assets: searchVisualAssets({
+      workspaceId,
+      category: q.category || undefined,
+      type: q.type || undefined,
+      role: q.role || undefined,
+      query: q.query || undefined
+    })
+  };
+});
+
+app.get('/api/v1/workspaces/:workspaceId/visual/assets/:assetId/file', { preHandler: requireAuth }, async (request, reply) => {
+  const { workspaceId, assetId } = request.params as { workspaceId: string; assetId: string };
+  const loaded = readVisualAssetBuffer(assetId, workspaceId);
+  if (!loaded) return reply.code(404).send({ error: 'Visual asset not found.' });
+  reply.header('Content-Type', loaded.asset.mimeType);
+  reply.header('Cache-Control', 'private, max-age=3600');
+  return reply.send(loaded.buffer);
+});
+
+app.post('/api/v1/workspaces/:workspaceId/visual/assets/upload', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const body = (request.body || {}) as {
+    name?: string;
+    filename?: string;
+    dataBase64?: string;
+    category?: VisualIndustryDomain;
+    visualRoles?: VisualRole[];
+    altText?: string;
+    tags?: string[];
+  };
+  if (!isNonEmptyString(body.dataBase64)) throw badRequest('dataBase64 is required.');
+  const rawB64 = body.dataBase64.replace(/^data:[^;]+;base64,/, '');
+  const buffer = Buffer.from(rawB64, 'base64');
+  try {
+    const asset = uploadCustomWorkspaceAsset(workspaceId, {
+      name: body.name || body.filename || 'Custom Asset',
+      originalFilename: body.filename || 'upload.png',
+      buffer,
+      category: body.category,
+      visualRoles: body.visualRoles,
+      altText: body.altText,
+      tags: body.tags
+    });
+    return { asset };
+  } catch (err) {
+    throw badRequest(err instanceof Error ? err.message : String(err));
+  }
+});
+
+app.delete('/api/v1/workspaces/:workspaceId/visual/assets/:assetId', { preHandler: requireRole(['admin', 'editor']) }, async (request, reply) => {
+  const { workspaceId, assetId } = request.params as { workspaceId: string; assetId: string };
+  const ok = deleteCustomWorkspaceAsset(workspaceId, assetId);
+  if (!ok) return reply.code(404).send({ error: 'Custom workspace asset not found (built-in platform assets cannot be deleted).' });
+  return { ok: true };
+});
+
+app.get('/api/v1/workspaces/:workspaceId/visual/themes', { preHandler: requireAuth }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  return {
+    themes: listThemes(workspaceId),
+    templates: DASHBOARD_TEMPLATES,
+    icons: SEMANTIC_ICON_REGISTRY.map(({ id, label, lucideName, category }) => ({ id, label, lucideName, category }))
+  };
+});
+
+app.post('/api/v1/workspaces/:workspaceId/visual/themes', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const body = (request.body || {}) as Parameters<typeof saveCustomTheme>[1];
+  try {
+    return { theme: saveCustomTheme(workspaceId, body) };
+  } catch (err) {
+    throw badRequest(err instanceof Error ? err.message : String(err));
+  }
+});
+
+app.post('/api/v1/workspaces/:workspaceId/visual/recommend', { preHandler: requireAuth }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const body = (request.body || {}) as { objective?: string; tableNames?: string[]; preferredMode?: 'light' | 'dark' };
+  return recommendVisualDesignForWorkspace(workspaceId, body);
+});
+
+app.post('/api/v1/workspaces/:workspaceId/visual/apply-prompt', { preHandler: requireAuth }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const body = (request.body || {}) as { currentConfig?: DashboardDesignConfig; instruction?: string };
+  if (!body.currentConfig || !isNonEmptyString(body.instruction)) {
+    throw badRequest('currentConfig and instruction are required.');
+  }
+  return applyVisualDesignPrompt(workspaceId, body.currentConfig, body.instruction);
+});
+
+app.put('/api/v1/dashboards/:dashboardId/design', { preHandler: requireRole(['admin', 'editor']) }, async (request, reply) => {
+  const { dashboardId } = request.params as { dashboardId: string };
+  const dash = store.data.dashboards.find((d) => d.id === dashboardId);
+  if (!dash) return reply.code(404).send({ error: 'Dashboard not found.' });
+  const body = (request.body || {}) as { designConfig?: DashboardDesignConfig };
+  if (!body.designConfig) throw badRequest('designConfig is required.');
+
+  const nextVersion = (dash.designConfig?.version ?? 0) + 1;
+  const now = new Date().toISOString();
+  // Design configs feed exported HTML/CSS: reject anything that is not a plain color, id, number or known option.
+  const saved: DashboardDesignConfig = { ...validateDesignConfig(body.designConfig), version: nextVersion, updatedAt: now };
+  if (!Array.isArray(dash.designHistory)) dash.designHistory = [];
+  if (dash.designConfig) {
+    dash.designHistory.unshift({
+      version: dash.designConfig.version ?? 1,
+      savedAt: dash.designConfig.updatedAt || now,
+      config: structuredClone(dash.designConfig)
+    });
+    dash.designHistory = dash.designHistory.slice(0, 20);
+  }
+  dash.designConfig = saved;
+  dash.updatedAt = now;
+  store.save();
+  return { dashboard: dash };
+});
+
+app.post('/api/v1/dashboards/:dashboardId/design/restore', { preHandler: requireRole(['admin', 'editor']) }, async (request, reply) => {
+  const { dashboardId } = request.params as { dashboardId: string };
+  const dash = store.data.dashboards.find((d) => d.id === dashboardId);
+  if (!dash) return reply.code(404).send({ error: 'Dashboard not found.' });
+  const body = (request.body || {}) as { version?: number };
+  const found = (dash.designHistory || []).find((h) => h.version === body.version);
+  if (!found) return reply.code(404).send({ error: 'Design version not found.' });
+  dash.designConfig = { ...structuredClone(found.config), version: (dash.designConfig?.version ?? 1) + 1, updatedAt: new Date().toISOString() };
+  dash.updatedAt = new Date().toISOString();
+  store.save();
+  return { dashboard: dash };
+});
+
+app.get('/api/v1/dashboards/:dashboardId/export/themed-html', { preHandler: requireAuth }, async (request, reply) => {
+  const { dashboardId } = request.params as { dashboardId: string };
+  const q = (request.query as { printMode?: string; orientation?: 'portrait' | 'landscape' }) || {};
+  const res = await exportThemedOfflineHtml(dashboardId, {
+    printMode: q.printMode === 'true',
+    orientation: q.orientation === 'portrait' ? 'portrait' : 'landscape'
+  });
+  reply.header('Content-Type', 'text/html; charset=utf-8');
+  reply.header('Content-Disposition', `attachment; filename="${res.filename}"`);
+  return reply.send(res.html);
+});
+
+app.get('/api/v1/dashboards/:dashboardId/export/offline-zip', { preHandler: requireAuth }, async (request, reply) => {
+  const { dashboardId } = request.params as { dashboardId: string };
+  const res = await exportOfflineHtmlZipPackage(dashboardId);
+  reply.header('Content-Type', 'application/zip');
+  reply.header('Content-Disposition', `attachment; filename="${res.filename}"`);
+  return reply.send(res.buffer);
+});
+
+app.get('/api/v1/dashboards/:dashboardId/export/styled-excel', { preHandler: requireAuth }, async (request, reply) => {
+  const { dashboardId } = request.params as { dashboardId: string };
+  const res = await exportVisualStyledExcel(dashboardId);
+  reply.header('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  reply.header('Content-Disposition', `attachment; filename="${res.filename}"`);
+  return reply.send(res.buffer);
+});
+
 // Preview builds a staging copy (writes to the _wt_preview schema), so it needs edit rights.
 app.post('/api/v1/workspaces/:workspaceId/prep/preview', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
   const { workspaceId } = request.params as { workspaceId: string };
@@ -1526,6 +2164,12 @@ app.put('/api/v1/workspaces/:workspaceId/dashboards/:id', { preHandler: requireR
   const patch = request.body as Partial<Dashboard>;
   if (patch.pages !== undefined && !Array.isArray(patch.pages)) throw badRequest('pages must be an array');
   const existing = store.data.dashboards[idx];
+  // Design config and its history are managed by /api/v1/dashboards/:dashboardId/design (validated + versioned).
+  // A full-dashboard save may echo the current design back unchanged; any other design change must be valid.
+  delete (patch as Partial<Dashboard>).designHistory;
+  if (patch.designConfig !== undefined && JSON.stringify(patch.designConfig) !== JSON.stringify(existing.designConfig)) {
+    patch.designConfig = patch.designConfig === null ? undefined : validateDesignConfig(patch.designConfig);
+  }
   store.data.dashboards[idx] = {
     ...existing,
     ...patch,

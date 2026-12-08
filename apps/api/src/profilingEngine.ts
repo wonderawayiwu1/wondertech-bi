@@ -45,7 +45,7 @@ function classifySemantic(name: string, type: string, distinctCount: number, eva
   if (/BOOL/i.test(type)) return 'boolean';
   if (/(^id$|_id$|^uuid$|^guid$|_key$|^sku$|^order_no$|^invoice_no$)/i.test(lower)) return 'id';
   if (NUMERIC_TYPE_RE.test(type)) return 'numeric';
-  if (/(country|state|province|city|region|zip|postal|lat|lon|longitude|latitude)/i.test(lower)) return 'geo';
+  if (/(country|state|province|city|region|zip|postal)/i.test(lower)) return 'categorical';
   if (evaluatedRows > 0 && distinctCount <= Math.max(60, Math.min(120, evaluatedRows * 0.05))) return 'categorical';
   return 'text';
 }

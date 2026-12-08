@@ -49,6 +49,7 @@ import { apiFetch, apiDownloadBlob } from '../api';
 import { swalConfirm, swalPrompt, swalToast } from '../lib/swal';
 import { VisualRenderer } from '../visuals/VisualRenderer';
 import { SeniorAnalystReportModal } from '../components/SeniorAnalystReportModal';
+import { DashboardDesignStudio } from '../components/DashboardDesignStudio';
 
 interface DashboardPageProps {
   workspaceId: string;
@@ -179,6 +180,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     () => initialDashboardId || localStorage.getItem(`wtbi_dash_${workspaceId}`) || ''
   );
   const [dashboard, setDashboard] = useState<Dashboard | null>(null);
+  const [designStudioOpen, setDesignStudioOpen] = useState(false);
   const [questions, setQuestions] = useState<SavedQuestion[]>([]);
   const [slicerValues, setSlicerValues] = useState<Record<string, string[]>>({});
   const [activePageIdx, setActivePageIdx] = useState(0);
@@ -790,6 +792,14 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 )}
               </div>
             )}
+
+            <button
+              onClick={() => setDesignStudioOpen(true)}
+              disabled={!dashboard}
+              className="px-3 py-1.5 rounded-xl border border-purple-300/80 dark:border-purple-500/40 bg-purple-50 dark:bg-purple-500/15 hover:bg-purple-100 dark:hover:bg-purple-500/25 text-[12px] font-semibold text-purple-700 dark:text-purple-300 inline-flex items-center gap-1 cursor-pointer disabled:opacity-40 transition-all"
+            >
+              <Palette className="w-3.5 h-3.5" /> Design Studio
+            </button>
 
             <button
               onClick={() => setAddCardOpen(true)}
@@ -2112,6 +2122,17 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             )}
           </div>
         </div>
+      )}
+      {designStudioOpen && dashboard && (
+        <DashboardDesignStudio
+          workspaceId={workspaceId}
+          dashboard={dashboard}
+          onClose={() => setDesignStudioOpen(false)}
+          onSaved={(updated) => {
+            setDashboard(updated);
+            setDashboards((prev) => prev.map((d) => (d.id === updated.id ? updated : d)));
+          }}
+        />
       )}
     </div>
   );

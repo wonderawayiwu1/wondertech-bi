@@ -20,7 +20,12 @@ import {
   ArrowRight,
   Lock,
   CopyMinus,
-  Activity
+  Activity,
+  BarChart3,
+  ClipboardCheck,
+  Calculator,
+  GitMerge,
+  Workflow
 } from 'lucide-react';
 import type {
   AnomalyCategory,
@@ -33,6 +38,9 @@ import { apiFetch } from '../api';
 import { swalConfirm, swalToast } from '../lib/swal';
 import { LiveAuditWorkbench } from './LiveAuditWorkbench';
 import { SmartEnrichmentWorkbench } from './SmartEnrichmentWorkbench';
+import { DeepProfilePanel, ValidationRulesPanel } from './DeepProfileAndRulesPanel';
+import { SafeExpressionBuilderPanel, JoinIntelligencePanel } from './ExpressionAndJoinWorkbench';
+import { PipelineCanvasPanel } from './PipelineCanvasPanel';
 
 interface HistoryState {
   cursor: number;
@@ -83,7 +91,7 @@ export const WonderPrepStudio: React.FC<WonderPrepStudioProps> = ({
   const [safeOnlyFilter, setSafeOnlyFilter] = useState(false);
   const [quarantineEnabled, setQuarantineEnabled] = useState(true);
   const [selectedFindingIds, setSelectedFindingIds] = useState<string[]>([]);
-  const [studioTab, setStudioTab] = useState<'audit' | 'enrich' | 'clean' | 'reshape' | 'timeline'>('audit');
+  const [studioTab, setStudioTab] = useState<'audit' | 'profile' | 'rules' | 'expressions' | 'joins' | 'pipeline' | 'enrich' | 'clean' | 'reshape' | 'timeline'>('audit');
 
   // Dry-Run Preview Modal state
   const [dryRun, setDryRun] = useState<{ preview: DryRunPreviewResult; op: Record<string, unknown>; label: string } | null>(null);
@@ -428,6 +436,11 @@ export const WonderPrepStudio: React.FC<WonderPrepStudioProps> = ({
           {(
             [
               ['audit', `Anomaly Inspector (${audit?.totalFindings ?? 0})`, AlertTriangle],
+              ['profile', 'Column Profile & PII', BarChart3],
+              ['rules', 'Validation Rules', ClipboardCheck],
+              ['expressions', 'AST Expressions', Calculator],
+              ['joins', 'Join Intelligence', GitMerge],
+              ['pipeline', 'DAG Pipeline', Workflow],
               ['enrich', 'Smart Modeling & Enrichments', Sparkles],
               ['clean', 'Dedupe, Impute & Outliers', CopyMinus],
               ['reshape', 'Table Reshaping & Features', Table2],
@@ -492,7 +505,55 @@ export const WonderPrepStudio: React.FC<WonderPrepStudioProps> = ({
         </div>
       )}
 
-      {/* TAB 1B: Smart Power BI Modeling & Enrichments */}
+      {/* TAB 1B: Deep Column Profile & PII Inspector */}
+      {studioTab === 'profile' && activeSchema && (
+        <DeepProfilePanel workspaceId={workspaceId} tableName={activeSchema.name} />
+      )}
+
+      {/* TAB 1C: User-Defined Validation Rules Builder & Runner */}
+      {studioTab === 'rules' && activeSchema && (
+        <ValidationRulesPanel workspaceId={workspaceId} tables={tables} selectedTable={activeSchema.name} />
+      )}
+
+      {/* TAB 1C2: Phase 3A Safe AST Expression Builder */}
+      {studioTab === 'expressions' && activeSchema && (
+        <SafeExpressionBuilderPanel
+          workspaceId={workspaceId}
+          table={activeSchema}
+          onDataChanged={async () => {
+            await onDataChanged();
+            await loadAudit();
+          }}
+        />
+      )}
+
+      {/* TAB 1C3: Phase 3B Join Intelligence & Pre-Execution Diagnostics */}
+      {studioTab === 'joins' && (
+        <JoinIntelligencePanel
+          workspaceId={workspaceId}
+          tables={tables}
+          selectedTable={selectedTable}
+          onDataChanged={async () => {
+            await onDataChanged();
+            await loadAudit();
+          }}
+        />
+      )}
+
+      {/* TAB 1C4: Phase 3C/D/E Executable Visual DAG Pipeline Canvas */}
+      {studioTab === 'pipeline' && (
+        <PipelineCanvasPanel
+          workspaceId={workspaceId}
+          tables={tables}
+          selectedTable={selectedTable}
+          onDataChanged={async () => {
+            await onDataChanged();
+            await loadAudit();
+          }}
+        />
+      )}
+
+      {/* TAB 1D: Smart Power BI Modeling & Enrichments */}
       {studioTab === 'enrich' && (
         <SmartEnrichmentWorkbench
           workspaceId={workspaceId}

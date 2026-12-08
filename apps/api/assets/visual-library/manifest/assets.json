@@ -1,0 +1,646 @@
+[
+  {
+    "id": "cover-transportation-road-safety",
+    "name": "Transportation & Road Safety Telemetry",
+    "type": "illustration",
+    "scope": "platform",
+    "category": "transportation",
+    "subcategory": "road-safety",
+    "tags": [
+      "car",
+      "vehicle",
+      "road",
+      "highway",
+      "traffic",
+      "accident",
+      "safety",
+      "fleet",
+      "transport"
+    ],
+    "description": "High-contrast highway corridor, vehicle telemetry silhouettes, and road-safety arc overlay.",
+    "filename": "cover-transportation-road-safety.svg",
+    "relativePath": "images/transportation/cover-transportation-road-safety.svg",
+    "mimeType": "image/svg+xml",
+    "format": "svg",
+    "width": 1200,
+    "height": 320,
+    "bytes": 1698,
+    "license": "MIT (Original WonderTech BI Asset)",
+    "source": "WonderTech BI Studio Original",
+    "creator": "WonderTech BI Visual Team",
+    "attributionRequired": false,
+    "visualRoles": [
+      "dashboard-cover",
+      "section-header",
+      "report-cover"
+    ],
+    "supportedThemes": [
+      "dark",
+      "light"
+    ],
+    "altText": "Stylized highway lanes and vehicle safety telemetry graphics",
+    "createdAt": "2026-12-08T00:00:00.000Z"
+  },
+  {
+    "id": "cover-finance-banking",
+    "name": "Financial Markets & Banking Intelligence",
+    "type": "illustration",
+    "scope": "platform",
+    "category": "finance",
+    "subcategory": "banking",
+    "tags": [
+      "bank",
+      "finance",
+      "revenue",
+      "profit",
+      "investment",
+      "markets",
+      "credit",
+      "loans",
+      "currency"
+    ],
+    "description": "Institutional financial trend curves, candlestick bars, and emerald yield geometry.",
+    "filename": "cover-finance-banking.svg",
+    "relativePath": "images/finance/cover-finance-banking.svg",
+    "mimeType": "image/svg+xml",
+    "format": "svg",
+    "width": 1200,
+    "height": 320,
+    "bytes": 1519,
+    "license": "MIT (Original WonderTech BI Asset)",
+    "source": "WonderTech BI Studio Original",
+    "creator": "WonderTech BI Visual Team",
+    "attributionRequired": false,
+    "visualRoles": [
+      "dashboard-cover",
+      "section-header",
+      "report-cover"
+    ],
+    "supportedThemes": [
+      "dark",
+      "light"
+    ],
+    "altText": "Financial trend lines and institutional banking chart geometry",
+    "createdAt": "2026-12-08T00:00:00.000Z"
+  },
+  {
+    "id": "cover-healthcare-clinical",
+    "name": "Healthcare & Clinical Outcomes",
+    "type": "illustration",
+    "scope": "platform",
+    "category": "healthcare",
+    "subcategory": "clinical",
+    "tags": [
+      "hospital",
+      "health",
+      "healthcare",
+      "patient",
+      "doctor",
+      "medical",
+      "clinical",
+      "clinic"
+    ],
+    "description": "Calm clinical teal canvas with ECG pulse telemetry and medical cross geometry.",
+    "filename": "cover-healthcare-clinical.svg",
+    "relativePath": "images/healthcare/cover-healthcare-clinical.svg",
+    "mimeType": "image/svg+xml",
+    "format": "svg",
+    "width": 1200,
+    "height": 320,
+    "bytes": 1168,
+    "license": "MIT (Original WonderTech BI Asset)",
+    "source": "WonderTech BI Studio Original",
+    "creator": "WonderTech BI Visual Team",
+    "attributionRequired": false,
+    "visualRoles": [
+      "dashboard-cover",
+      "section-header",
+      "report-cover"
+    ],
+    "supportedThemes": [
+      "light",
+      "dark"
+    ],
+    "altText": "Clinical healthcare ECG pulse line and geometric medical cross",
+    "createdAt": "2026-12-08T00:00:00.000Z"
+  },
+  {
+    "id": "cover-agriculture-crops",
+    "name": "Agriculture, Crops & Agronomy",
+    "type": "illustration",
+    "scope": "platform",
+    "category": "agriculture",
+    "subcategory": "crops",
+    "tags": [
+      "agriculture",
+      "farm",
+      "crop",
+      "yield",
+      "harvest",
+      "irrigation",
+      "livestock",
+      "food"
+    ],
+    "description": "Terraced agricultural contour waves and golden harvest curves.",
+    "filename": "cover-agriculture-crops.svg",
+    "relativePath": "images/agriculture/cover-agriculture-crops.svg",
+    "mimeType": "image/svg+xml",
+    "format": "svg",
+    "width": 1200,
+    "height": 320,
+    "bytes": 1117,
+    "license": "MIT (Original WonderTech BI Asset)",
+    "source": "WonderTech BI Studio Original",
+    "creator": "WonderTech BI Visual Team",
+    "attributionRequired": false,
+    "visualRoles": [
+      "dashboard-cover",
+      "section-header",
+      "report-cover"
+    ],
+    "supportedThemes": [
+      "light",
+      "dark"
+    ],
+    "altText": "Stylized agricultural field contours and crop yield curves",
+    "createdAt": "2026-12-08T00:00:00.000Z"
+  },
+  {
+    "id": "cover-education-academic",
+    "name": "Education & Academic Performance",
+    "type": "illustration",
+    "scope": "platform",
+    "category": "education",
+    "subcategory": "academic",
+    "tags": [
+      "education",
+      "school",
+      "university",
+      "student",
+      "teacher",
+      "enrollment",
+      "academic",
+      "graduation"
+    ],
+    "description": "Structured cobalt academic banner with institutional progression arcs.",
+    "filename": "cover-education-academic.svg",
+    "relativePath": "images/education/cover-education-academic.svg",
+    "mimeType": "image/svg+xml",
+    "format": "svg",
+    "width": 1200,
+    "height": 320,
+    "bytes": 1065,
+    "license": "MIT (Original WonderTech BI Asset)",
+    "source": "WonderTech BI Studio Original",
+    "creator": "WonderTech BI Visual Team",
+    "attributionRequired": false,
+    "visualRoles": [
+      "dashboard-cover",
+      "section-header",
+      "report-cover"
+    ],
+    "supportedThemes": [
+      "light",
+      "dark"
+    ],
+    "altText": "Academic institutions and educational growth curves",
+    "createdAt": "2026-12-08T00:00:00.000Z"
+  },
+  {
+    "id": "cover-government-civic",
+    "name": "Government & National Statistics",
+    "type": "illustration",
+    "scope": "platform",
+    "category": "government",
+    "subcategory": "public-sector",
+    "tags": [
+      "government",
+      "public",
+      "census",
+      "population",
+      "demographics",
+      "ministry",
+      "national",
+      "civic",
+      "budget"
+    ],
+    "description": "Formal institutional navy banner with architectural colonnade geometry.",
+    "filename": "cover-government-civic.svg",
+    "relativePath": "images/government/cover-government-civic.svg",
+    "mimeType": "image/svg+xml",
+    "format": "svg",
+    "width": 1200,
+    "height": 320,
+    "bytes": 1259,
+    "license": "MIT (Original WonderTech BI Asset)",
+    "source": "WonderTech BI Studio Original",
+    "creator": "WonderTech BI Visual Team",
+    "attributionRequired": false,
+    "visualRoles": [
+      "dashboard-cover",
+      "section-header",
+      "report-cover"
+    ],
+    "supportedThemes": [
+      "light",
+      "dark"
+    ],
+    "altText": "Formal civic architecture and demographic statistics grid",
+    "createdAt": "2026-12-08T00:00:00.000Z"
+  },
+  {
+    "id": "cover-retail-commerce",
+    "name": "Retail & E-Commerce Growth",
+    "type": "illustration",
+    "scope": "platform",
+    "category": "retail",
+    "subcategory": "commerce",
+    "tags": [
+      "retail",
+      "ecommerce",
+      "sales",
+      "orders",
+      "products",
+      "customers",
+      "store",
+      "merchandising"
+    ],
+    "description": "Clean indigo-and-cyan commerce growth ribbon and basket distribution geometry.",
+    "filename": "cover-retail-commerce.svg",
+    "relativePath": "images/retail/cover-retail-commerce.svg",
+    "mimeType": "image/svg+xml",
+    "format": "svg",
+    "width": 1200,
+    "height": 320,
+    "bytes": 1081,
+    "license": "MIT (Original WonderTech BI Asset)",
+    "source": "WonderTech BI Studio Original",
+    "creator": "WonderTech BI Visual Team",
+    "attributionRequired": false,
+    "visualRoles": [
+      "dashboard-cover",
+      "section-header",
+      "report-cover"
+    ],
+    "supportedThemes": [
+      "light",
+      "dark"
+    ],
+    "altText": "Retail sales velocity and e-commerce performance waves",
+    "createdAt": "2026-12-08T00:00:00.000Z"
+  },
+  {
+    "id": "cover-manufacturing-industrial",
+    "name": "Manufacturing & Industrial Operations",
+    "type": "illustration",
+    "scope": "platform",
+    "category": "manufacturing",
+    "subcategory": "industrial",
+    "tags": [
+      "manufacturing",
+      "factory",
+      "production",
+      "plant",
+      "industrial",
+      "quality",
+      "machine"
+    ],
+    "description": "Precision steel-slate industrial banner with throughput geometry.",
+    "filename": "cover-manufacturing-industrial.svg",
+    "relativePath": "images/manufacturing/cover-manufacturing-industrial.svg",
+    "mimeType": "image/svg+xml",
+    "format": "svg",
+    "width": 1200,
+    "height": 320,
+    "bytes": 1068,
+    "license": "MIT (Original WonderTech BI Asset)",
+    "source": "WonderTech BI Studio Original",
+    "creator": "WonderTech BI Visual Team",
+    "attributionRequired": false,
+    "visualRoles": [
+      "dashboard-cover",
+      "section-header",
+      "report-cover"
+    ],
+    "supportedThemes": [
+      "dark",
+      "light"
+    ],
+    "altText": "Industrial manufacturing telemetry and precision grid",
+    "createdAt": "2026-12-08T00:00:00.000Z"
+  },
+  {
+    "id": "cover-energy-grid",
+    "name": "Energy, Utilities & Power Grid",
+    "type": "illustration",
+    "scope": "platform",
+    "category": "energy",
+    "subcategory": "utilities",
+    "tags": [
+      "energy",
+      "power",
+      "electricity",
+      "oil",
+      "gas",
+      "solar",
+      "grid",
+      "utilities",
+      "renewable"
+    ],
+    "description": "Dynamic dark-amber and cyan energy transmission wave geometry.",
+    "filename": "cover-energy-grid.svg",
+    "relativePath": "images/energy/cover-energy-grid.svg",
+    "mimeType": "image/svg+xml",
+    "format": "svg",
+    "width": 1200,
+    "height": 320,
+    "bytes": 1077,
+    "license": "MIT (Original WonderTech BI Asset)",
+    "source": "WonderTech BI Studio Original",
+    "creator": "WonderTech BI Visual Team",
+    "attributionRequired": false,
+    "visualRoles": [
+      "dashboard-cover",
+      "section-header",
+      "report-cover"
+    ],
+    "supportedThemes": [
+      "dark",
+      "light"
+    ],
+    "altText": "Energy transmission wave and renewable grid telemetry",
+    "createdAt": "2026-12-08T00:00:00.000Z"
+  },
+  {
+    "id": "cover-logistics-supply",
+    "name": "Logistics & Global Supply Chain",
+    "type": "illustration",
+    "scope": "platform",
+    "category": "logistics",
+    "subcategory": "supply-chain",
+    "tags": [
+      "logistics",
+      "freight",
+      "shipping",
+      "warehouse",
+      "supply",
+      "delivery",
+      "transit"
+    ],
+    "description": "Connected freight corridor arcs and supply-node network.",
+    "filename": "cover-logistics-supply.svg",
+    "relativePath": "images/logistics/cover-logistics-supply.svg",
+    "mimeType": "image/svg+xml",
+    "format": "svg",
+    "width": 1200,
+    "height": 320,
+    "bytes": 1107,
+    "license": "MIT (Original WonderTech BI Asset)",
+    "source": "WonderTech BI Studio Original",
+    "creator": "WonderTech BI Visual Team",
+    "attributionRequired": false,
+    "visualRoles": [
+      "dashboard-cover",
+      "section-header",
+      "report-cover"
+    ],
+    "supportedThemes": [
+      "dark",
+      "light"
+    ],
+    "altText": "Supply chain corridor routes and logistics network nodes",
+    "createdAt": "2026-12-08T00:00:00.000Z"
+  },
+  {
+    "id": "cover-telecom-network",
+    "name": "Telecommunications & Network Analytics",
+    "type": "illustration",
+    "scope": "platform",
+    "category": "telecommunications",
+    "subcategory": "network",
+    "tags": [
+      "telecom",
+      "network",
+      "signal",
+      "wireless",
+      "bandwidth",
+      "5g",
+      "subscriber"
+    ],
+    "description": "Concentric signal propagation waves and high-speed network nodes.",
+    "filename": "cover-telecom-network.svg",
+    "relativePath": "images/telecommunications/cover-telecom-network.svg",
+    "mimeType": "image/svg+xml",
+    "format": "svg",
+    "width": 1200,
+    "height": 320,
+    "bytes": 1074,
+    "license": "MIT (Original WonderTech BI Asset)",
+    "source": "WonderTech BI Studio Original",
+    "creator": "WonderTech BI Visual Team",
+    "attributionRequired": false,
+    "visualRoles": [
+      "dashboard-cover",
+      "section-header",
+      "report-cover"
+    ],
+    "supportedThemes": [
+      "dark",
+      "light"
+    ],
+    "altText": "Telecommunications signal propagation rings",
+    "createdAt": "2026-12-08T00:00:00.000Z"
+  },
+  {
+    "id": "cover-research-academic",
+    "name": "Statistical Research & Science",
+    "type": "illustration",
+    "scope": "platform",
+    "category": "research",
+    "subcategory": "statistics",
+    "tags": [
+      "research",
+      "science",
+      "statistics",
+      "survey",
+      "regression",
+      "distribution",
+      "academic",
+      "data"
+    ],
+    "description": "Clean probability density bell curve and statistical scatter grid.",
+    "filename": "cover-research-academic.svg",
+    "relativePath": "images/research/cover-research-academic.svg",
+    "mimeType": "image/svg+xml",
+    "format": "svg",
+    "width": 1200,
+    "height": 320,
+    "bytes": 1091,
+    "license": "MIT (Original WonderTech BI Asset)",
+    "source": "WonderTech BI Studio Original",
+    "creator": "WonderTech BI Visual Team",
+    "attributionRequired": false,
+    "visualRoles": [
+      "dashboard-cover",
+      "section-header",
+      "report-cover"
+    ],
+    "supportedThemes": [
+      "light",
+      "dark"
+    ],
+    "altText": "Normal distribution bell curve and scientific coordinate grid",
+    "createdAt": "2026-12-08T00:00:00.000Z"
+  },
+  {
+    "id": "cover-general-executive",
+    "name": "Executive Enterprise Geometry",
+    "type": "illustration",
+    "scope": "platform",
+    "category": "general",
+    "subcategory": "executive",
+    "tags": [
+      "executive",
+      "corporate",
+      "business",
+      "general",
+      "dashboard",
+      "analytics",
+      "report"
+    ],
+    "description": "Refined architectural slate-and-cobalt planes for universal enterprise dashboards.",
+    "filename": "cover-general-executive.svg",
+    "relativePath": "images/general/cover-general-executive.svg",
+    "mimeType": "image/svg+xml",
+    "format": "svg",
+    "width": 1200,
+    "height": 320,
+    "bytes": 1015,
+    "license": "MIT (Original WonderTech BI Asset)",
+    "source": "WonderTech BI Studio Original",
+    "creator": "WonderTech BI Visual Team",
+    "attributionRequired": false,
+    "visualRoles": [
+      "dashboard-cover",
+      "section-header",
+      "report-cover"
+    ],
+    "supportedThemes": [
+      "dark",
+      "light"
+    ],
+    "altText": "Minimal executive geometric backdrop",
+    "createdAt": "2026-12-08T00:00:00.000Z"
+  },
+  {
+    "id": "pattern-grid-subtle",
+    "name": "Subtle Architectural Grid",
+    "type": "pattern",
+    "scope": "platform",
+    "category": "general",
+    "subcategory": "patterns",
+    "tags": [
+      "pattern",
+      "grid",
+      "minimal",
+      "background",
+      "clean"
+    ],
+    "description": "Fine 24px technical grid background pattern.",
+    "filename": "pattern-grid-subtle.svg",
+    "relativePath": "patterns/pattern-grid-subtle.svg",
+    "mimeType": "image/svg+xml",
+    "format": "svg",
+    "width": 48,
+    "height": 48,
+    "bytes": 186,
+    "license": "MIT (Original WonderTech BI Asset)",
+    "source": "WonderTech BI Studio Original",
+    "creator": "WonderTech BI Visual Team",
+    "attributionRequired": false,
+    "visualRoles": [
+      "background",
+      "pattern"
+    ],
+    "supportedThemes": [
+      "light",
+      "dark"
+    ],
+    "altText": "Subtle architectural grid pattern",
+    "createdAt": "2026-12-08T00:00:00.000Z"
+  },
+  {
+    "id": "pattern-dots-subtle",
+    "name": "Subtle Precision Dot Matrix",
+    "type": "pattern",
+    "scope": "platform",
+    "category": "general",
+    "subcategory": "patterns",
+    "tags": [
+      "pattern",
+      "dots",
+      "minimal",
+      "background",
+      "clean"
+    ],
+    "description": "Minimal dot-matrix background texture.",
+    "filename": "pattern-dots-subtle.svg",
+    "relativePath": "patterns/pattern-dots-subtle.svg",
+    "mimeType": "image/svg+xml",
+    "format": "svg",
+    "width": 24,
+    "height": 24,
+    "bytes": 155,
+    "license": "MIT (Original WonderTech BI Asset)",
+    "source": "WonderTech BI Studio Original",
+    "creator": "WonderTech BI Visual Team",
+    "attributionRequired": false,
+    "visualRoles": [
+      "background",
+      "pattern"
+    ],
+    "supportedThemes": [
+      "light",
+      "dark"
+    ],
+    "altText": "Subtle dot matrix background pattern",
+    "createdAt": "2026-12-08T00:00:00.000Z"
+  },
+  {
+    "id": "pattern-diagonal-lines",
+    "name": "Subtle Diagonal Hatch",
+    "type": "pattern",
+    "scope": "platform",
+    "category": "general",
+    "subcategory": "patterns",
+    "tags": [
+      "pattern",
+      "diagonal",
+      "lines",
+      "texture",
+      "background"
+    ],
+    "description": "Subtle 45-degree diagonal lines for technical and financial reports.",
+    "filename": "pattern-diagonal-lines.svg",
+    "relativePath": "patterns/pattern-diagonal-lines.svg",
+    "mimeType": "image/svg+xml",
+    "format": "svg",
+    "width": 32,
+    "height": 32,
+    "bytes": 199,
+    "license": "MIT (Original WonderTech BI Asset)",
+    "source": "WonderTech BI Studio Original",
+    "creator": "WonderTech BI Visual Team",
+    "attributionRequired": false,
+    "visualRoles": [
+      "background",
+      "pattern"
+    ],
+    "supportedThemes": [
+      "dark",
+      "light"
+    ],
+    "altText": "Subtle diagonal line texture",
+    "createdAt": "2026-12-08T00:00:00.000Z"
+  }
+]

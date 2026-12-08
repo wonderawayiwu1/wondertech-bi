@@ -1,8 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import * as XLSXNamespace from 'xlsx';
-const XLSX = (XLSXNamespace as unknown as { default?: typeof XLSXNamespace }).default || XLSXNamespace;
+import { spreadsheetToCsvSheets } from './spreadsheetReader.js';
 import { DuckDBInstance, StatementType, type DuckDBConnection } from '@duckdb/node-api';
 import type {
   ColumnProfile,
@@ -642,14 +641,13 @@ export async function ingestUploadedFiles(
     const baseName = sanitizeTableName(path.basename(f.originalName, ext));
 
     if (ext === '.xlsx' || ext === '.xls' || ext === '.xlsb' || ext === '.ods' || ext === '.fods') {
-      const wb = XLSX.read(fs.readFileSync(f.tempPath), { type: 'buffer', cellDates: true, dense: true });
-      for (const sheetName of wb.SheetNames) {
-        const csvText = XLSX.utils.sheet_to_csv(wb.Sheets[sheetName], { dateNF: 'yyyy-mm-dd' });
-        if (!csvText.trim()) continue;
+      // Patched SheetJS; numbers in full and ISO dates from stored values (see spreadsheetReader.ts).
+      const { sheets, totalSheets } = spreadsheetToCsvSheets(fs.readFileSync(f.tempPath));
+      for (const { sheetName, csv: csvText } of sheets) {
         const outCsv = path.join(getUploadsDir(), `${newId('sheet')}.csv`);
         fs.writeFileSync(outCsv, csvText, 'utf-8');
         tempFiles.push(outCsv);
-        const label = wb.SheetNames.length > 1 ? `${path.basename(f.originalName, ext)}_${sheetName}` : path.basename(f.originalName, ext);
+        const label = totalSheets > 1 ? `${path.basename(f.originalName, ext)}_${sheetName}` : path.basename(f.originalName, ext);
         preparedPaths.push({ path: outCsv, ext: '.csv', name: sanitizeTableName(label) });
       }
     } else if (ext === '.xml') {

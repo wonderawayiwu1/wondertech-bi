@@ -572,6 +572,8 @@ export interface Dashboard {
   description?: string;
   clientSubtitle?: string;
   palette: ColorPaletteId;
+  designConfig?: import('./visualSystem.js').DashboardDesignConfig;
+  designHistory?: { version: number; savedAt: string; config: import('./visualSystem.js').DashboardDesignConfig }[];
   bookmarks?: DashboardBookmark[];
   pages: DashboardPage[];
   executiveSummary?: string;
@@ -1266,3 +1268,611 @@ export interface ValidationRunReport {
   overallStatus: 'passed' | 'warning' | 'failed';
   results: ValidationRuleResult[];
 }
+
+// ============================================================================
+// Phase 3A: Safe AST Expression Engine
+// ============================================================================
+
+export type ExpressionValueType =
+  | 'string'
+  | 'integer'
+  | 'decimal'
+  | 'float'
+  | 'boolean'
+  | 'date'
+  | 'timestamp'
+  | 'null'
+  | 'unknown';
+
+export interface ExpressionValidationError {
+  code: string;
+  message: string;
+  position?: number;
+  token?: string;
+}
+
+export interface ExpressionValidationResult {
+  valid: boolean;
+  normalizedExpression: string;
+  inferredType: ExpressionValueType;
+  nullable: boolean;
+  referencedColumns: string[];
+  compiledSql?: string;
+  warnings: string[];
+  errors: ExpressionValidationError[];
+}
+
+export interface ExpressionPreviewResult extends ExpressionValidationResult {
+  tableName: string;
+  outputColumnName: string;
+  mode: ProfileComputationMode;
+  totalRows: number;
+  evaluatedRows: number;
+  nullCount: number;
+  nullPercent: number;
+  sampleRows: { input: Record<string, unknown>; output: unknown }[];
+  executionMs: number;
+}
+
+// ============================================================================
+// Phase 3B: Join Intelligence & Pre-Execution Analysis
+// ============================================================================
+
+export type JoinTypeOption = 'INNER' | 'LEFT' | 'RIGHT' | 'FULL' | 'CROSS';
+export type JoinCardinality = 'one-to-one' | 'one-to-many' | 'many-to-one' | 'many-to-many' | 'cross' | 'empty';
+
+export interface JoinKeyPair {
+  leftColumn: string;
+  rightColumn: string;
+}
+
+export interface JoinAnalysisRequest {
+  leftTable: string;
+  rightTable: string;
+  joinType: JoinTypeOption;
+  keys: JoinKeyPair[];
+  castKeysToVarchar?: boolean;
+  /** Required to be true when joinType === 'CROSS' or when executing a high fan-out join. */
+  confirmFanOut?: boolean;
+  sampleLimit?: number;
+  outputTable?: string;
+}
+
+export interface JoinKeyProfile {
+  leftColumn: string;
+  rightColumn: string;
+  leftType: string;
+  rightType: string;
+  typeCompatible: boolean;
+  typeWarning?: string;
+  leftTotalCount: number;
+  leftNullCount: number;
+  leftDistinctCount: number;
+  leftDuplicateKeyCount: number;
+  leftIsUnique: boolean;
+  rightTotalCount: number;
+  rightNullCount: number;
+  rightDistinctCount: number;
+  rightDuplicateKeyCount: number;
+  rightIsUnique: boolean;
+  matchedDistinctKeys: number;
+  unmatchedLeftDistinctKeys: number;
+  unmatchedRightDistinctKeys: number;
+}
+
+export interface JoinAnalysisResult {
+  leftTable: string;
+  rightTable: string;
+  joinType: JoinTypeOption;
+  keys: JoinKeyPair[];
+  castKeysToVarchar: boolean;
+  mode: ProfileComputationMode;
+  estimationMethod?: string;
+  sampleSize?: number;
+  leftRowCount: number;
+  rightRowCount: number;
+  cardinality: JoinCardinality;
+  keyProfiles: JoinKeyProfile[];
+  compositeMatchedDistinctKeys: number;
+  compositeUnmatchedLeftKeys: number;
+  compositeUnmatchedRightKeys: number;
+  expectedOutputRows: number;
+  matchedOutputRows: number;
+  unmatchedLeftRows: number;
+  unmatchedRightRows: number;
+  duplicateExpansionRows: number;
+  fanOutMultiplier: number;
+  fanOutRisk: 'none' | 'low' | 'medium' | 'high' | 'critical';
+  requiresConfirmation: boolean;
+  warnings: string[];
+  explanation: string;
+  sampleUnmatchedLeft: Record<string, unknown>[];
+  sampleUnmatchedRight: Record<string, unknown>[];
+  sampleDuplicateLeftKeys: { key: string; count: number }[];
+  sampleDuplicateRightKeys: { key: string; count: number }[];
+  previewColumns: { name: string; type: string }[];
+  previewRows: Record<string, unknown>[];
+  durationMs: number;
+}
+
+// ============================================================================
+// Phase 3C: Executable Visual DAG Pipeline Engine & Versioning
+// ============================================================================
+
+export type PipelineNodeType =
+  | 'source_table'
+  | 'profile'
+  | 'validate'
+  | 'dedupe'
+  | 'fill_null'
+  | 'normalize_text'
+  | 'cast_type'
+  | 'filter_rows'
+  | 'rename_columns'
+  | 'calculated_column'
+  | 'conditional_column'
+  | 'split_column'
+  | 'merge_columns'
+  | 'date_transform'
+  | 'numeric_transform'
+  | 'pivot'
+  | 'unpivot'
+  | 'aggregate'
+  | 'join'
+  | 'union'
+  | 'output_table';
+
+export type PipelineNodeCategory =
+  | 'source'
+  | 'inspection'
+  | 'cleaning'
+  | 'transformation'
+  | 'combination'
+  | 'output';
+
+export interface PipelineNodePosition {
+  x: number;
+  y: number;
+}
+
+export interface PipelineNode {
+  id: string;
+  type: PipelineNodeType;
+  label: string;
+  description?: string;
+  config: Record<string, unknown>;
+  position: PipelineNodePosition;
+  destructive?: boolean;
+  outputSchema?: { name: string; type: string }[];
+}
+
+export interface PipelineEdge {
+  id: string;
+  source: string;
+  sourcePort?: string;
+  target: string;
+  targetPort?: string; // e.g. 'in', 'left', 'right'
+}
+
+export interface PipelineSourceSnapshot {
+  tableName: string;
+  checksum: string;
+  rowCount: number;
+  columns: { name: string; type: string }[];
+  capturedAt: string;
+}
+
+export interface PipelineDefinition {
+  id: string;
+  workspaceId: string;
+  name: string;
+  description?: string;
+  version: number;
+  nodes: PipelineNode[];
+  edges: PipelineEdge[];
+  executionSettings?: {
+    stopOnValidationError?: boolean;
+    preserveOriginals?: boolean;
+    maxNodes?: number;
+  };
+  sourceSnapshots?: PipelineSourceSnapshot[];
+  origin?: 'manual' | 'autopilot';
+  archived?: boolean;
+  createdBy?: string;
+  updatedBy?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PipelineVersionRecord {
+  id: string;
+  pipelineId: string;
+  workspaceId: string;
+  version: number;
+  name: string;
+  description?: string;
+  nodes: PipelineNode[];
+  edges: PipelineEdge[];
+  sourceSnapshots?: PipelineSourceSnapshot[];
+  savedBy?: string;
+  savedAt: string;
+  changeNote?: string;
+}
+
+export interface PipelineValidationIssue {
+  severity: 'error' | 'warning';
+  nodeId?: string;
+  edgeId?: string;
+  code: string;
+  message: string;
+}
+
+export interface PipelineValidationResult {
+  valid: boolean;
+  topologicalOrder: string[];
+  unreachableNodeIds: string[];
+  inferredSchemas: Record<string, { name: string; type: string }[]>;
+  issues: PipelineValidationIssue[];
+}
+
+export type PipelineNodeRunStatus = 'pending' | 'running' | 'succeeded' | 'failed' | 'skipped' | 'cancelled';
+
+export interface PipelineNodeExecutionRecord {
+  nodeId: string;
+  nodeType: PipelineNodeType;
+  label: string;
+  status: PipelineNodeRunStatus;
+  inputRowCount?: number;
+  outputRowCount?: number;
+  outputSchema?: { name: string; type: string }[];
+  warnings?: string[];
+  errorMessage?: string;
+  startedAt?: string;
+  finishedAt?: string;
+  durationMs?: number;
+  validationSummary?: {
+    overallStatus: 'passed' | 'warning' | 'failed';
+    failedErrorRules: number;
+    failedWarningRules: number;
+  };
+}
+
+export interface PipelineExecutionRun {
+  id: string;
+  pipelineId: string;
+  pipelineName: string;
+  pipelineVersion: number;
+  workspaceId: string;
+  status: 'running' | 'succeeded' | 'failed' | 'cancelled';
+  triggeredBy?: string;
+  startedAt: string;
+  finishedAt?: string;
+  durationMs?: number;
+  nodeResults: PipelineNodeExecutionRecord[];
+  publishedOutputs: { nodeId: string; tableName: string; rowCount: number }[];
+  partialOutputsQuarantined?: string[];
+  errorMessage?: string;
+}
+
+export interface PipelineNodePreviewResult {
+  pipelineId: string;
+  nodeId: string;
+  nodeType: PipelineNodeType;
+  inputRowCount: number;
+  outputRowCount: number;
+  rowDelta: number;
+  inputSchema: { name: string; type: string }[];
+  outputSchema: { name: string; type: string }[];
+  addedColumns: string[];
+  removedColumns: string[];
+  nullChanges: { column: string; before: number; after: number }[];
+  warnings: string[];
+  sampleRows: Record<string, unknown>[];
+  durationMs: number;
+}
+
+export interface PipelineStalenessReport {
+  pipelineId: string;
+  isStale: boolean;
+  reasons: string[];
+  checkedAt: string;
+  sourceDiffs: {
+    tableName: string;
+    status: 'unchanged' | 'missing' | 'schema_changed' | 'data_changed';
+    detail?: string;
+  }[];
+}
+
+// ============================================================================
+// Phase 3D: Data Lineage & Reproducibility
+// ============================================================================
+
+export interface DatasetLineageRecord {
+  id: string;
+  workspaceId: string;
+  outputTable: string;
+  pipelineId: string;
+  pipelineName: string;
+  pipelineVersion: number;
+  executionId: string;
+  engineVersion: string;
+  sources: {
+    tableName: string;
+    origin: string;
+    vaultKind?: 'parquet' | 'view';
+    checksum: string;
+    version: number;
+    rowCount: number;
+  }[];
+  nodeHistory: {
+    nodeId: string;
+    nodeType: PipelineNodeType;
+    label: string;
+    inputRowCount?: number;
+    outputRowCount?: number;
+    durationMs?: number;
+  }[];
+  schemaChanges: {
+    addedColumns: string[];
+    removedColumns: string[];
+    finalColumns: { name: string; type: string }[];
+  };
+  validationSummary?: {
+    overallStatus: 'passed' | 'warning' | 'failed';
+    failedErrorRules: number;
+    failedWarningRules: number;
+  };
+  reproducible: boolean;
+  reproducibilityNotes: string[];
+  executedAt: string;
+}
+
+// ============================================================================
+// Phase 4: Intelligent Autopilot, Automation Policies, Editable Plans,
+// Approvals, Execution Orchestration & Post-Execution Verification
+// ============================================================================
+
+export type AutopilotAutomationLevel = 1 | 2 | 3 | 4;
+
+export type AutopilotOperationDecision =
+  | 'automatic'
+  | 'approval_required'
+  | 'explicit_approval'
+  | 'prohibited';
+
+export interface AutopilotPolicy {
+  id: string;
+  workspaceId: string;
+  name: string;
+  description?: string;
+  enabled: boolean;
+  automationLevel: AutopilotAutomationLevel;
+  allowedOperations: PipelineNodeType[];
+  restrictedOperations: PipelineNodeType[];
+  approvalRequiredOperations: PipelineNodeType[];
+  maxAffectedRows?: number;
+  maxDatasetRows?: number;
+  maxExecutionSeconds?: number;
+  allowSchemaChanges: boolean;
+  allowDestructiveWithoutApproval: boolean;
+  requireRollbackVault: boolean;
+  requirePostVerification: boolean;
+  expiresAt?: string;
+  version: number;
+  createdBy?: string;
+  updatedBy?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AutopilotPolicyEvaluation {
+  operation: PipelineNodeType;
+  decision: AutopilotOperationDecision;
+  allowed: boolean;
+  requiresApproval: boolean;
+  matchedPolicyIds: string[];
+  reasons: string[];
+}
+
+export interface AutopilotPlanFingerprint {
+  capturedAt: string;
+  datasets: {
+    tableName: string;
+    checksum: string;
+    rowCount: number;
+    schemaSignature: string;
+    vaultVersion?: number;
+  }[];
+  validationRulesSignature: string;
+  semanticMetricsSignature: string;
+  pipelineVersion?: number;
+}
+
+export interface AutopilotRiskAssessment {
+  overallRisk: 'low' | 'medium' | 'high' | 'critical';
+  destructiveStepCount: number;
+  schemaChangingStepCount: number;
+  estimatedRowsAffected: number;
+  requiresApproval: boolean;
+  blockedByPolicy: boolean;
+  riskFactors: string[];
+}
+
+export interface AutopilotPlanStep {
+  id: string;
+  order: number;
+  nodeType: PipelineNodeType;
+  engine: 'profilingEngine' | 'validationEngine' | 'expressionEngine' | 'joinEngine' | 'pipelineEngine';
+  label: string;
+  description: string;
+  dependsOn: string[];
+  inputDatasets: string[];
+  outputDataset?: string;
+  config: Record<string, unknown>;
+  enabled: boolean;
+  riskLevel: 'low' | 'medium' | 'high';
+  destructive: boolean;
+  schemaChanging: boolean;
+  expectedRowImpact?: string;
+  policyEvaluation?: AutopilotPolicyEvaluation;
+}
+
+export type AutopilotPlanStatus =
+  | 'draft'
+  | 'awaiting_approval'
+  | 'approved'
+  | 'rejected'
+  | 'stale'
+  | 'completed';
+
+export interface AutopilotDatasetInspection {
+  tableName: string;
+  rowCount: number;
+  columnCount: number;
+  profileMode: ProfileComputationMode;
+  completenessPct: number;
+  duplicateRowCount: number;
+  piiColumnCount: number;
+  auditScore: number;
+  findingCount: number;
+  activeValidationRules: number;
+  columns: { name: string; type: string; nullPercent: number; distinctCount: number }[];
+}
+
+export interface AutopilotPlan {
+  id: string;
+  workspaceId: string;
+  version: number;
+  objective: string;
+  domain: string;
+  automationLevel: AutopilotAutomationLevel;
+  status: AutopilotPlanStatus;
+  clarificationNeeded?: boolean;
+  clarificationQuestions?: string[];
+  targetDatasets: string[];
+  inspections: AutopilotDatasetInspection[];
+  steps: AutopilotPlanStep[];
+  deliverables: string[];
+  fingerprint: AutopilotPlanFingerprint;
+  riskAssessment: AutopilotRiskAssessment;
+  pipelineId?: string;
+  providerUsed: string;
+  approvedBy?: string;
+  approvedAt?: string;
+  rejectedReason?: string;
+  createdBy?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AutopilotPlanVersion {
+  id: string;
+  planId: string;
+  workspaceId: string;
+  version: number;
+  objective: string;
+  automationLevel: AutopilotAutomationLevel;
+  steps: AutopilotPlanStep[];
+  fingerprint: AutopilotPlanFingerprint;
+  riskAssessment: AutopilotRiskAssessment;
+  savedBy?: string;
+  savedAt: string;
+  changeNote?: string;
+}
+
+export interface AutopilotApproval {
+  id: string;
+  workspaceId: string;
+  planId: string;
+  planVersion: number;
+  decision: 'approved' | 'rejected';
+  decidedBy: string;
+  comment?: string;
+  decidedAt: string;
+}
+
+export type AutopilotExecutionStatus =
+  | 'queued'
+  | 'running'
+  | 'completed'
+  | 'completed_with_warnings'
+  | 'failed'
+  | 'cancelled';
+
+export interface AutopilotExecutionStep {
+  stepId: string;
+  nodeType: PipelineNodeType;
+  label: string;
+  status: PipelineNodeRunStatus;
+  inputRowCount?: number;
+  outputRowCount?: number;
+  durationMs?: number;
+  warnings: string[];
+  errorMessage?: string;
+}
+
+export interface AutopilotVerificationCheck {
+  id: string;
+  stepId?: string;
+  checkName: string;
+  expected: string;
+  actual: string;
+  status: 'passed' | 'warning' | 'failed';
+  evidence: string;
+  checkedAt: string;
+}
+
+export interface AutopilotVerificationReport {
+  id: string;
+  executionId: string;
+  planId: string;
+  workspaceId: string;
+  overallStatus: 'verified' | 'verified_with_warnings' | 'failed';
+  passedChecks: number;
+  warningChecks: number;
+  failedChecks: number;
+  checks: AutopilotVerificationCheck[];
+  reconciliation: {
+    sourceTable: string;
+    sourceRowsBefore: number;
+    sourceRowsAfter: number;
+    sourceUnchanged: boolean;
+    outputTable?: string;
+    outputRows?: number;
+  }[];
+  lineageIds: string[];
+  generatedAt: string;
+}
+
+export interface AutopilotExecution {
+  id: string;
+  workspaceId: string;
+  planId: string;
+  planVersion: number;
+  pipelineId?: string;
+  pipelineRunId?: string;
+  idempotencyKey?: string;
+  automationLevel: AutopilotAutomationLevel;
+  status: AutopilotExecutionStatus;
+  triggeredBy?: string;
+  startedAt: string;
+  finishedAt?: string;
+  durationMs?: number;
+  steps: AutopilotExecutionStep[];
+  logs: { timestamp: string; level: 'info' | 'warn' | 'error'; message: string }[];
+  publishedOutputs: { tableName: string; rowCount: number }[];
+  verificationReport?: AutopilotVerificationReport;
+  groundedSummary?: string;
+  errorMessage?: string;
+}
+
+export interface AutopilotStalenessReport {
+  planId: string;
+  isStale: boolean;
+  reasons: string[];
+  affectedStepIds: string[];
+  requiresReapproval: boolean;
+  checkedAt: string;
+}
+
+export * from './visualSystem.js';

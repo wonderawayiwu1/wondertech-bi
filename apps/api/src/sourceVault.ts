@@ -9,6 +9,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { executeStatement, runRawSql, quoteIdent, escapeSqlLiteral, withConnection, invalidateSchema } from './duckdb.js';
 import { store, getWorkspaceDbPath } from './store.js';
 
@@ -18,9 +19,72 @@ export interface VaultEntry {
   viewSql?: string;
   rowCount: number;
   columns: string[];
+  columnTypes?: Record<string, string>;
   bytes?: number;
+  checksum?: string;
+  version?: number;
   preservedAt: string;
   origin: string;
+}
+
+function sha256File(filePath: string): string {
+  const hash = crypto.createHash('sha256');
+  hash.update(fs.readFileSync(filePath));
+  return hash.digest('hex');
+}
+
+/**
+ * Deterministic fingerprint for a live DuckDB table/view (schema + exact row count + deterministic data hash).
+ * Used for both DatasetLineageRecord and Autopilot stale-plan detection.
+ */
+export async function computeTableFingerprint(
+  workspaceId: string,
+  tableName: string
+): Promise<{
+  exists: boolean;
+  rowCount: number;
+  columns: { name: string; type: string }[];
+  checksum: string;
+}> {
+  const info = await runRawSql(
+    workspaceId,
+    `SELECT table_type FROM information_schema.tables WHERE table_schema = 'main' AND table_name = ${escapeSqlLiteral(tableName)}`,
+    { maxRows: 1 }
+  );
+  if (info.rows.length === 0) {
+    return { exists: false, rowCount: 0, columns: [], checksum: '' };
+  }
+  const qt = quoteIdent(tableName);
+  const [descRes, cntRes] = await Promise.all([
+    runRawSql(workspaceId, `DESCRIBE ${qt}`, { maxRows: 1000 }),
+    runRawSql(workspaceId, `SELECT COUNT(*) AS cnt FROM ${qt}`, { maxRows: 1 })
+  ]);
+  const columns = descRes.rows.map((r) => ({ name: String(r.column_name), type: String(r.column_type) }));
+  const rowCount = Number(cntRes.rows[0]?.cnt ?? 0);
+
+  // Compute deterministic content digest from schema + rowCount + XOR/SUM of row hashes (bounded for massive tables)
+  let dataDigest = 'empty';
+  if (rowCount > 0 && columns.length > 0) {
+    const colConcat = columns.map((c) => `COALESCE(CAST(${quoteIdent(c.name)} AS VARCHAR), '<NULL>')`).join(`, '|', `);
+    const sampleClause = rowCount > 250_000 ? 'LIMIT 250000' : '';
+    const hashRes = await runRawSql(
+      workspaceId,
+      `SELECT
+         CAST(BIT_XOR(hash(CONCAT(${colConcat}))) AS VARCHAR) AS h_xor,
+         CAST(SUM(CAST(hash(CONCAT(${colConcat})) AS HUGEINT)) AS VARCHAR) AS h_sum
+       FROM (SELECT * FROM ${qt} ${sampleClause})`,
+      { maxRows: 1 }
+    );
+    dataDigest = `${hashRes.rows[0]?.h_xor ?? ''}:${hashRes.rows[0]?.h_sum ?? ''}`;
+  }
+
+  const schemaSig = columns.map((c) => `${c.name}:${c.type}`).join(',');
+  const checksum = crypto
+    .createHash('sha256')
+    .update(`${tableName}|${rowCount}|${schemaSig}|${dataDigest}`)
+    .digest('hex');
+
+  return { exists: true, rowCount, columns, checksum };
 }
 
 function vaultDir(workspaceId: string): string {
@@ -68,20 +132,44 @@ export async function preserveOriginal(workspaceId: string, table: string, origi
   );
   const columns = cols.rows.map((r) => String(r.column_name));
   const isView = String(info.rows[0].table_type).toUpperCase() === 'VIEW';
+  const previous = wsVault(workspaceId)[table];
+  const nextVersion = (previous?.version ?? 0) + 1;
+  const fp = await computeTableFingerprint(workspaceId, table);
+  const columnTypes: Record<string, string> = {};
+  for (const c of fp.columns) columnTypes[c.name] = c.type;
+
   let entry: VaultEntry;
   if (isView) {
     const def = await runRawSql(workspaceId, `SELECT sql FROM duckdb_views() WHERE view_name = ${escapeSqlLiteral(table)} AND schema_name = 'main'`, { maxRows: 1 });
-    const cnt = await runRawSql(workspaceId, `SELECT COUNT(*) AS c FROM main.${quoteIdent(table)}`, { maxRows: 1 });
-    entry = { kind: 'view', viewSql: String(def.rows[0]?.sql || ''), rowCount: Number(cnt.rows[0]?.c ?? 0), columns, preservedAt: new Date().toISOString(), origin };
+    entry = {
+      kind: 'view',
+      viewSql: String(def.rows[0]?.sql || ''),
+      rowCount: fp.rowCount,
+      columns,
+      columnTypes,
+      checksum: fp.checksum,
+      version: nextVersion,
+      preservedAt: new Date().toISOString(),
+      origin
+    };
   } else {
     const file = path.join(vaultDir(workspaceId), `${safeFileName(table)}__${Date.now()}.parquet`);
     await executeStatement(
       workspaceId,
       `COPY (SELECT * FROM main.${quoteIdent(table)}) TO ${escapeSqlLiteral(file.replace(/\\/g, '/'))} (FORMAT PARQUET, COMPRESSION ZSTD)`
     );
-    const cnt = await runRawSql(workspaceId, `SELECT COUNT(*) AS c FROM main.${quoteIdent(table)}`, { maxRows: 1 });
-    const previous = wsVault(workspaceId)[table];
-    entry = { kind: 'parquet', file, rowCount: Number(cnt.rows[0]?.c ?? 0), columns, bytes: fs.statSync(file).size, preservedAt: new Date().toISOString(), origin };
+    entry = {
+      kind: 'parquet',
+      file,
+      rowCount: fp.rowCount,
+      columns,
+      columnTypes,
+      bytes: fs.statSync(file).size,
+      checksum: sha256File(file),
+      version: nextVersion,
+      preservedAt: new Date().toISOString(),
+      origin
+    };
     if (previous?.file && previous.file !== file && opts.force) {
       try {
         fs.unlinkSync(previous.file);

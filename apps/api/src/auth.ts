@@ -104,6 +104,11 @@ function targetWorkspaceId(request: FastifyRequest): string | undefined {
   if (typeof params.id === 'string' && request.url.includes('/api/v1/shares/')) {
     return store.data.shareLinks.find((s) => s.id === params.id)?.workspaceId ?? `__missing_share__`;
   }
+  // Dashboard-scoped routes (/api/v1/dashboards/:dashboardId/...) carry no workspace in the path: resolve the
+  // dashboard's owning workspace so the same access + row-level-security checks apply (design edits, exports).
+  if (typeof params.dashboardId === 'string') {
+    return store.data.dashboards.find((d) => d.id === params.dashboardId)?.workspaceId ?? `__missing_dashboard__`;
+  }
   const body = request.body as Record<string, unknown> | undefined;
   if (body && typeof body === 'object' && typeof body.workspaceId === 'string') return body.workspaceId;
   return undefined;

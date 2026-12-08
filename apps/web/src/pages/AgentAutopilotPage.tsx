@@ -18,6 +18,7 @@ import type { AgentSession, Dashboard, ChartType } from '@wondertech/shared';
 import { apiFetch } from '../api';
 import { swalConfirm, swalToast } from '../lib/swal';
 import { VisualRenderer } from '../visuals/VisualRenderer';
+import { GovernedAutopilotPanel } from '../components/GovernedAutopilotPanel';
 
 interface AgentAutopilotPageProps {
   workspaceId: string;
@@ -55,6 +56,7 @@ export const AgentAutopilotPage: React.FC<AgentAutopilotPageProps> = ({
   const [contextSummary, setContextSummary] = useState('');
   const [loadingSuggestions, setLoadingSuggestions] = useState(true);
   const [session, setSession] = useState<AgentSession | null>(null);
+  const [autopilotMode, setAutopilotMode] = useState<'dashboard' | 'governed'>('dashboard');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
@@ -246,6 +248,37 @@ export const AgentAutopilotPage: React.FC<AgentAutopilotPageProps> = ({
         )}
       </div>
 
+      {/* Mode Switcher: 5-Stage Dashboard Builder vs. Phase 4 Governed Automation Engine */}
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => setAutopilotMode('dashboard')}
+          className={`px-3.5 py-1.5 rounded-xl text-xs font-bold cursor-pointer transition ${
+            autopilotMode === 'dashboard'
+              ? 'bg-[#509EE3] text-white shadow-sm'
+              : 'bg-white dark:bg-slate-900 border border-[#E8EDF3] dark:border-slate-800 text-slate-600 dark:text-slate-300'
+          }`}
+        >
+          5-Stage Executive Dashboard Autopilot
+        </button>
+        <button
+          type="button"
+          onClick={() => setAutopilotMode('governed')}
+          className={`px-3.5 py-1.5 rounded-xl text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer transition ${
+            autopilotMode === 'governed'
+              ? 'bg-indigo-600 text-white shadow-sm'
+              : 'bg-white dark:bg-slate-900 border border-[#E8EDF3] dark:border-slate-800 text-slate-600 dark:text-slate-300'
+          }`}
+        >
+          <ShieldCheck className="w-3.5 h-3.5" />
+          Governed Automation, Policies & Verification (Phase 4)
+        </button>
+      </div>
+
+      {autopilotMode === 'governed' ? (
+        <GovernedAutopilotPanel workspaceId={workspaceId} />
+      ) : (
+        <>
       {/* Stepper */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-2">
         {stages.map((st) => {
@@ -707,6 +740,8 @@ export const AgentAutopilotPage: React.FC<AgentAutopilotPageProps> = ({
             </div>
           )}
         </div>
+      )}
+        </>
       )}
     </div>
   );

@@ -1,7 +1,7 @@
 # WonderTech BI — Implementation Progress Tracker
 
 **Last Updated:** 2026-12-08  
-**Current Active Phase:** Phase 1 Completion → Phase 2 (WonderPrep Profiling & Validation Rules)
+**Current Active Phase:** Phase 5 (Semantic Reliability, Explore Filter Propagation & DAX Registry)
 
 ---
 
@@ -9,11 +9,11 @@
 
 | Phase | Title | Status | Verification |
 |---|---|---|---|
-| **Phase 0** | Baseline Verification & Assessment Docs | **DONE** | `npm run typecheck` PASS, `npm run build` PASS, baseline suites recorded |
-| **Phase 1** | Security, Credential Protection & Workspace Isolation | **IN PROGRESS (90% done)** | `verify-phase1-security.mjs` 39/39 PASS; adding key rotation + save-boundary guard |
-| **Phase 2** | WonderPrep Profiling & Quality Intelligence | **IN PROGRESS** | Implementing `profilingEngine.ts`, `validationEngine.ts`, API routes, UI, and tests |
-| **Phase 3** | Transformation Engine, Join Intelligence & Visual DAG Canvas | **PENDING** | — |
-| **Phase 4** | Autopilot & Automation Policies / Triggers | **PENDING** | — |
+| **Phase 0** | Baseline Verification & Assessment Docs | **DONE** | `npm run typecheck` PASS, `npm run build` PASS, `verify-dataprep` 99/99, `verify-wonderprep` 28/28, `verify-enrichment` 19/19 |
+| **Phase 1** | Security, Credential Protection & Workspace Isolation | **DONE** | `verify-phase1-security.mjs` 39/39 PASS + key rotation verified (5/5 PASS) + `store.save()` encryption guard |
+| **Phase 2** | WonderPrep Profiling & Quality Intelligence | **DONE** | `verify-phase2-profiling.mjs` 33/33 PASS, API + UI wired, `npm run build` PASS |
+| **Phase 3** | Transformation Engine, AST Expressions, Join Intelligence & Visual DAG Canvas | **DONE** | Expressions 21/21, Joins 13/13, Pipelines 9/9, Lineage & Autopilot 11/11 (54/54 PASS) |
+| **Phase 4** | Intelligent Autopilot, Policies (Levels 1–4), Approvals & Post-Execution Verification | **DONE** | `verify-phase4-autopilot.mjs` 30/30 PASS + full Phase 1–3 regression PASS |
 | **Phase 5** | Semantic Reliability, Explore Filter Propagation & DAX Registry | **PENDING** | — |
 | **Phase 6** | Deterministic Statistical Engine | **PENDING** | — |
 | **Phase 7** | Forecasting & Financial/Economic Analytics | **PENDING** | — |
@@ -38,21 +38,24 @@
 - [x] Write-boundary encryption & outbound call decryption + log/error redaction.
 - [x] Production admin bootstrap (`GET /api/v1/auth/bootstrap-status`, `POST /api/v1/auth/bootstrap`, `admin123` prod block).
 - [x] Strict workspace ownership isolation + legacy unowned workspace protection + DuckDB path containment.
-- [ ] Add `rotateMetadataFileSecrets(metadataPath, oldKey, newKey)` helper in `secrets.ts` + CLI `--rotate` support.
-- [ ] Add `store.save()` defense-in-depth guard: auto-encrypt any unencrypted secret field before writing when `SECRETS_ENCRYPTION_KEY` is configured.
+- [x] Add `rotateMetadataFileSecrets(metadataPath, oldKey, newKey)` helper in `secrets.ts` + CLI `--rotate` support.
+- [x] Add `store.save()` defense-in-depth guard: auto-encrypt any unencrypted secret field before writing when `SECRETS_ENCRYPTION_KEY` is configured.
 
 ### Phase 2 — WonderPrep Profiling & Quality Intelligence
-- [ ] Define shared TypeScript contracts in `packages/shared/src/index.ts` for `TableDeepProfile`, `ColumnDeepProfile`, `HistogramBin`, `FrequencyItem`, `PiiDetection`, `DateCoverageProfile`, `ValidationRule`, `ValidationRuleResult`, `ValidationRunReport`.
-- [ ] Implement `apps/api/src/profilingEngine.ts`:
-  - Explicit `mode: 'exact' | 'sampled' | 'estimated'` with `sampleSize` and `totalRows`.
-  - Numeric stats: min, max, mean, median, p25, p75, iqr, stddev, variance, zeroCount, negativeCount, outlierCount, and equi-width histogram bins.
-  - Categorical/text stats: exact/sampled distinct count, top-N frequency table with percentages, min/max/avg string length, empty/whitespace counts.
-  - Date/time stats: min/max date, inferred periodicity (`daily`/`weekly`/`monthly`/`irregular`), missing date gap count & sample gaps, future date count.
-  - PII / sensitive column detection (email, phone, SSN/national ID, credit card/Luhn-like, IP address, passport/IBAN patterns) with confidence and masked examples.
-- [ ] Implement `apps/api/src/validationEngine.ts`:
-  - User-defined validation rules persisted in `store.ts` (`validationRules`, `validationRuns`).
-  - Supported rule types: `not_null`, `unique`, `range`, `allowed_values`, `regex`, `cross_column`, `row_expression`, `referential_integrity`.
-  - Severity (`error` | `warning`), exact pass/fail counts, pass rate %, sample failing rows, and execution history.
-- [ ] Expose REST endpoints in `apps/api/src/index.ts` under `/api/v1/workspaces/:workspaceId/prep/profile` and `/api/v1/workspaces/:workspaceId/prep/validation-rules*`.
-- [ ] Integrate **Column Profile Inspector** (visual histograms, exact/sampled badge, PII warnings, date gap summary) and **Validation Rules Builder & Runner** tabs into `apps/web/src/components/WonderPrepStudio.tsx`.
-- [ ] Create and execute `scripts/verify-phase2-profiling.mjs` covering exact vs sampled profiling, numeric/categorical/date/PII profiling, and all validation rule types.
+- [x] Define shared TypeScript contracts in `packages/shared/src/index.ts` for `TableDeepProfile`, `ColumnDeepProfile`, `HistogramBin`, `FrequencyItem`, `PiiDetection`, `DateCoverageProfile`, `ValidationRule`, `ValidationRuleResult`, `ValidationRunReport`.
+- [x] Implement `apps/api/src/profilingEngine.ts` (exact vs sampled mode, numeric distributions + histograms, categorical top-N frequencies, text lengths, date periodicity & gap analysis, PII detection with masked samples).
+- [x] Implement `apps/api/src/validationEngine.ts` (all 8 rule types, severity error/warning, failed-row inspection, SQLi guard on `row_expression`, persisted run history).
+- [x] Expose REST endpoints in `apps/api/src/index.ts` under `/api/v1/workspaces/:workspaceId/prep/profile` and `/api/v1/workspaces/:workspaceId/prep/validation-rules*`.
+- [x] Integrate **Column Profile & PII** and **Validation Rules** tabs into `apps/web/src/components/WonderPrepStudio.tsx` via `apps/web/src/components/DeepProfileAndRulesPanel.tsx`.
+- [x] Create and execute `scripts/verify-phase2-profiling.mjs` (33/33 PASS).
+
+### Phase 3 — Safe AST Expressions, Join Intelligence & Executable Visual DAG Pipelines
+- [x] Define shared Phase 3 contracts in `packages/shared/src/index.ts`.
+- [x] Implement dedicated zero-dependency AST expression engine (`apps/api/src/expressionEngine.ts`) with lexer, parser, static type system, column dependency/cycle analyzer, DuckDB compiler with div-by-zero protection, and real-data preview.
+- [x] Implement Join Intelligence & pre-execution diagnostics (`apps/api/src/joinEngine.ts`) supporting `INNER`/`LEFT`/`RIGHT`/`FULL`/`CROSS`, single & composite keys, cardinality detection, frequency-product output prediction, fan-out risk & confirmation gate.
+- [x] Implement Executable Visual DAG Pipeline Engine (`apps/api/src/pipelineEngine.ts`) with 21-node registry, DAG validation & cycle detection, isolated staging execution, atomic output promotion, cooperative cancellation, node-level previews, immutable versioning & revert.
+- [x] Enhance `sourceVault.ts` with SHA-256 checksums, versions, and `computeTableFingerprint`; persist `DatasetLineageRecord` on pipeline runs.
+- [x] Connect Autopilot DAG generation (`generateAutopilotPipeline`) and stale-plan detection (`checkPipelineStaleness`).
+- [x] Wire 19 Phase 3 REST endpoints in `apps/api/src/index.ts` and integrate `ExpressionAndJoinWorkbench.tsx` + `PipelineCanvasPanel.tsx` into `WonderPrepStudio.tsx`.
+- [x] Create and pass all 4 Phase 3 verification suites (`verify-phase3-expressions.mjs` 21/21, `verify-phase3-joins.mjs` 13/13, `verify-phase3-pipelines.mjs` 9/9, `verify-phase3-lineage.mjs` 11/11).
+- [x] Update `ARCHITECTURE_DECISIONS.md`, `DATA_PREPARATION_GUIDE.md`, `AUTOMATION_AND_AUTOPILOT.md`, `TESTING_AND_VALIDATION.md`, and `PHASE3_TECHNICAL_REPORT.md`.

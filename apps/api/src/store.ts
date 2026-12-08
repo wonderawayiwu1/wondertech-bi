@@ -36,7 +36,18 @@ import type {
   ChatSessionRecord,
   SeniorAnalystReport,
   ValidationRule,
-  ValidationRunReport
+  ValidationRunReport,
+  PipelineDefinition,
+  PipelineVersionRecord,
+  PipelineExecutionRun,
+  DatasetLineageRecord,
+  AutopilotPolicy,
+  AutopilotPlan,
+  AutopilotPlanVersion,
+  AutopilotApproval,
+  AutopilotExecution,
+  VisualThemeDefinition,
+  VisualAssetRecord
 } from '@wondertech/shared';
 
 export interface StoredUser extends User {
@@ -109,7 +120,10 @@ export interface MetadataState {
         viewSql?: string;
         rowCount: number;
         columns: string[];
+        columnTypes?: Record<string, string>;
         bytes?: number;
+        checksum?: string;
+        version?: number;
         preservedAt: string;
         origin: string;
       }
@@ -123,6 +137,17 @@ export interface MetadataState {
   seniorReports: SeniorAnalystReport[];
   validationRules: ValidationRule[];
   validationRuns: ValidationRunReport[];
+  pipelines: PipelineDefinition[];
+  pipelineVersions: PipelineVersionRecord[];
+  pipelineRuns: PipelineExecutionRun[];
+  datasetLineage: DatasetLineageRecord[];
+  autopilotPolicies: AutopilotPolicy[];
+  autopilotPlans: AutopilotPlan[];
+  autopilotPlanVersions: AutopilotPlanVersion[];
+  autopilotApprovals: AutopilotApproval[];
+  autopilotExecutions: AutopilotExecution[];
+  customThemes: VisualThemeDefinition[];
+  customVisualAssets: VisualAssetRecord[];
 }
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -786,7 +811,18 @@ function createInitialState(): MetadataState {
     chatSessions: [],
     seniorReports: [],
     validationRules: [],
-    validationRuns: []
+    validationRuns: [],
+    pipelines: [],
+    pipelineVersions: [],
+    pipelineRuns: [],
+    datasetLineage: [],
+    autopilotPolicies: [],
+    autopilotPlans: [],
+    autopilotPlanVersions: [],
+    autopilotApprovals: [],
+    autopilotExecutions: [],
+    customThemes: [],
+    customVisualAssets: []
   };
 }
 
@@ -846,7 +882,18 @@ class MetadataStore {
           'chatSessions',
           'seniorReports',
           'validationRules',
-          'validationRuns'
+          'validationRuns',
+          'pipelines',
+          'pipelineVersions',
+          'pipelineRuns',
+          'datasetLineage',
+          'autopilotPolicies',
+          'autopilotPlans',
+          'autopilotPlanVersions',
+          'autopilotApprovals',
+          'autopilotExecutions',
+          'customThemes',
+          'customVisualAssets'
         ] as const) {
           if (!Array.isArray(this.state[key])) (this.state as unknown as Record<string, unknown[]>)[key] = [];
         }

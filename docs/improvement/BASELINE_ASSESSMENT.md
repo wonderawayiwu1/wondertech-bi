@@ -74,7 +74,7 @@
 | Phase 1 Security Suite | `node scripts/verify-phase1-security.mjs` | **39/39 PASS** | Encryption, migration, prod bootstrap, isolation, DuckDB containment |
 | WonderPrep Audit Suite | `node scripts/verify-wonderprep.mjs` | **28/28 PASS** | 18+ detectors, dry-run, quarantine, undo/redo, SQL recipe |
 | Smart Enrichment Suite | `node scripts/verify-enrichment.mjs` | **19/19 PASS** | `dim_date`, calculated cols, measures, CLV, UNPIVOT, Autopilot/Chat |
-| DataPrep Transform Suite | `node scripts/verify-dataprep.mjs` | **Running / Recorded in Progress Log** | Full parser + transform + preview == apply + exact undo suite |
+| DataPrep Transform Suite | `node scripts/verify-dataprep.mjs` | **99/99 PASS** | Full parser + transform + preview == apply + exact undo + 6M-row sampled audit (20.2s) |
 | Semantic Suite (prior) | `node scripts/verify-semantic.mjs` | **81/96 PASS (15 sandbox loopback blocked)** | 16/16 exact retail benchmark metrics pass; Section D blocked by sandbox child-port restriction |
 | Legacy Security Suite (prior) | `node scripts/verify-security.mjs` | **48/48 Part 1 PASS (Part 2 sandbox loopback blocked)** | All engine SQLi/RLS/SSRF/rate-limit checks pass |
 

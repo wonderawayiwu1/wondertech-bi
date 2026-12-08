@@ -297,7 +297,18 @@ try {
   check("Another editor cannot list someone else's workspace", Array.isArray(listB) && !listB.some((w) => w.id === wsA.id));
   check("Another editor cannot read someone else's workspace tables (404)", (await req('GET', `/api/v1/workspaces/${wsA.id}/tables`, undefined, eB.token)).status === 404);
   check('Workspace access is checked for body workspaceId too (AI ask)', (await req('POST', '/api/v1/ai/ask', { workspaceId: wsA.id, question: 'hi' }, eB.token)).status === 404);
-  check('Legacy (unowned) demo workspace stays visible to everyone', (await req('GET', '/api/v1/workspaces/ws_demo_retail/tables', undefined, viewer.token)).status === 200);
+  // Policy (Phase 1 security): a legacy workspace without an owner is admin-only until an admin assigns an owner.
+  check('Legacy (unowned) workspace is not visible to non-admins', (await req('GET', '/api/v1/workspaces/ws_demo_retail/tables', undefined, viewer.token)).status === 404);
+  const assign = await req('PUT', '/api/v1/admin/workspaces/ws_demo_retail/owner', { ownerId: viewer.id }, admin);
+  check('Admin can assign an owner to a legacy workspace, which then becomes visible to that owner', assign.status === 200 && (await req('GET', '/api/v1/workspaces/ws_demo_retail/tables', undefined, viewer.token)).status === 200);
+  const hijack = await req('PUT', '/api/v1/admin/workspaces/ws_demo_retail/owner', { ownerId: eB.id }, eB.token);
+  check(
+    'Only admins can assign workspace owners (non-admin is refused and ownership is unchanged)',
+    [403, 404].includes(hijack.status) &&
+      (await req('GET', '/api/v1/workspaces/ws_demo_retail/tables', undefined, eB.token)).status === 404 &&
+      (await req('GET', '/api/v1/workspaces/ws_demo_retail/tables', undefined, viewer.token)).status === 200,
+    `status ${hijack.status}`
+  );
   check('Admin sees every workspace', (await req('GET', `/api/v1/workspaces/${wsA.id}/tables`, undefined, admin)).status === 200);
 
   const sqlBad = await req('POST', '/api/v1/workspaces/ws_demo_retail/query/sql', { sql: 'SELECT * FROM no_such_table' }, admin);
@@ -305,19 +316,55 @@ try {
   const sqlInject = await req('POST', '/api/v1/workspaces/ws_demo_retail/query/sql', { sql: `SELECT '--', 1; DROP TABLE customers` }, admin);
   check('SQL endpoint rejects statement smuggling (400)', sqlInject.status === 400);
   check('Empty SQL gives 400', (await req('POST', '/api/v1/workspaces/ws_demo_retail/query/sql', {}, admin)).status === 400);
-  check('Viewers cannot run dry-run previews (they write staging tables)', (await req('POST', '/api/v1/workspaces/ws_demo_retail/prep/preview', { type: 'trim', table: 'sales', column: 'region' }, viewer.token)).status === 403);
-  check('Viewers cannot move model diagram nodes', (await req('PUT', '/api/v1/workspaces/ws_demo_retail/model/positions', [], viewer.token)).status === 403);
+  // The viewer now OWNS ws_demo_retail, so these checks prove the role is enforced, not just workspace access.
+  check('Viewers cannot run dry-run previews even in a workspace they own (they write staging tables)', (await req('POST', '/api/v1/workspaces/ws_demo_retail/prep/preview', { type: 'trim', table: 'sales', column: 'region' }, viewer.token)).status === 403);
+  check('Viewers cannot move model diagram nodes even in a workspace they own', (await req('PUT', '/api/v1/workspaces/ws_demo_retail/model/positions', [], viewer.token)).status === 403);
 
   // Cross-workspace ID tampering
   const dashA = (await req('POST', `/api/v1/workspaces/${wsA.id}/dashboards`, { name: 'A dash' }, eA.token)).json;
+  const wsB = (await req('POST', '/api/v1/workspaces', { name: 'B private', clientName: 'B' }, eB.token)).json;
   const moved = await req('PUT', `/api/v1/workspaces/${wsA.id}/dashboards/${dashA.id}`, { workspaceId: 'ws_demo_retail', id: 'hijack' }, eA.token);
   check('PUT cannot change a dashboard id or move it to another workspace', moved.status === 200 && moved.json.id === dashA.id && moved.json.workspaceId === wsA.id);
   check(
     "Deleting another workspace's dashboard through your own workspace URL does nothing",
-    (await req('DELETE', `/api/v1/workspaces/ws_demo_retail/dashboards/${dashA.id}`, undefined, eB.token)).status === 200 &&
+    (await req('DELETE', `/api/v1/workspaces/${wsB.id}/dashboards/${dashA.id}`, undefined, eB.token)).status === 200 &&
       (await req('GET', `/api/v1/workspaces/${wsA.id}/dashboards/${dashA.id}`, undefined, eA.token)).status === 200
   );
   check('Sharing a dashboard from the wrong workspace gives 404', (await req('POST', `/api/v1/workspaces/ws_demo_retail/dashboards/${dashA.id}/share`, {}, admin)).status === 404);
+  // Dashboard-scoped routes (no workspace in the path) must still enforce workspace isolation
+  const designPut = await req('PUT', `/api/v1/dashboards/${dashA.id}/design`, { designConfig: { themeId: 'executive-dark' } }, eB.token);
+  check("Another editor cannot overwrite a dashboard's design through /api/v1/dashboards/:id/design", designPut.status === 404, `status ${designPut.status}`);
+  let exportLeaks = [];
+  for (const kind of ['themed-html', 'offline-zip', 'styled-excel']) {
+    const r = await req('GET', `/api/v1/dashboards/${dashA.id}/export/${kind}`, undefined, eB.token);
+    if (r.status !== 404) exportLeaks.push(`${kind}:${r.status}`);
+  }
+  check("Another editor cannot export another workspace's dashboard (HTML, ZIP, Excel)", exportLeaks.length === 0, exportLeaks.join(', '));
+  check('The owner can still export their own dashboard', (await req('GET', `/api/v1/dashboards/${dashA.id}/export/themed-html`, undefined, eA.token)).status === 200);
+  // Design configs are interpolated into exported HTML/CSS: injection payloads must be rejected on save.
+  const goodDesign = { themeId: 'executive-dark', reportStyle: 'executive', backgroundMode: 'solid', showCoverHeader: true, showDecorativeImagery: false };
+  const goodPut = await req('PUT', `/api/v1/dashboards/${dashA.id}/design`, { designConfig: goodDesign }, eA.token);
+  check('The owner can save a valid dashboard design', goodPut.status === 200, `status ${goodPut.status}`);
+  const savedVersion = goodPut.json?.dashboard?.designConfig?.version;
+  const evilDesigns = [
+    { ...goodDesign, customColors: { primary: 'red}</style><script>alert(1)</script>' } },
+    { ...goodDesign, customColors: { primary: 'url(https://evil.example/x)' } },
+    { ...goodDesign, coverHeightPx: '100px;}</style><script>alert(1)</script>' },
+    { ...goodDesign, reportStyle: '</style><script>' },
+    { ...goodDesign, coverAssetId: '../../etc/passwd' }
+  ];
+  const evilAccepted = [];
+  for (const d of evilDesigns) {
+    const r = await req('PUT', `/api/v1/dashboards/${dashA.id}/design`, { designConfig: d }, eA.token);
+    if (r.status !== 400) evilAccepted.push(r.status);
+  }
+  // The generic dashboard update route must not be a way around design validation.
+  const viaPatch = await req('PUT', `/api/v1/workspaces/${dashA.workspaceId}/dashboards/${dashA.id}`, { designConfig: evilDesigns[0] }, eA.token);
+  if (viaPatch.status !== 400) evilAccepted.push(`generic-put:${viaPatch.status}`);
+  const afterEvil = await req('GET', `/api/v1/workspaces/${dashA.workspaceId}/dashboards/${dashA.id}`, undefined, eA.token);
+  check('Dashboard design saves (design route and generic dashboard update) reject CSS/HTML injection payloads with 400 and leave the saved design unchanged',
+    savedVersion !== undefined && evilAccepted.length === 0 && afterEvil.json?.dashboard?.designConfig?.version === savedVersion && !JSON.stringify(afterEvil.json?.dashboard?.designConfig).includes('<script>'),
+    `accepted=${evilAccepted.join(',')} version=${afterEvil.json?.dashboard?.designConfig?.version}/${savedVersion}`);
 
   // Public share password brute force
   const demoDash = (await req('GET', '/api/v1/workspaces/ws_demo_retail/dashboards', undefined, admin)).json[0];
