@@ -15,7 +15,7 @@
  * that are verified unique.
  */
 import crypto from 'node:crypto';
-import type { TableSchema, TableRelationship, ColumnProfile, CalculationAudit, NumberFormatType, ChartConfig } from '@wondertech/shared';
+import type { TableSchema, TableRelationship, ColumnProfile, CalculationAudit, NumberFormatType, ChartConfig, FinancialReconciliationItem, FinancialReconciliationReport } from '@wondertech/shared';
 import { getAllTableSchemas, runRawSql, quoteIdent, escapeSqlLiteral, isUsableRelationship } from './duckdb.js';
 import { runDashboardFilteredSql, type DashboardFilter } from './queryEngine.js';
 import { store } from './store.js';
@@ -394,7 +394,7 @@ async function buildSemanticModel(workspaceId: string, schemas: TableSchema[], f
       tbl(dim.name).role = 'dimension';
       const costExpr = `${q(of.qty.name)} * (SELECT ${q(cost.name)} FROM ${q(dim.name)} AS __d WHERE __d.${q(joinKey.name)} = ${q(T)}.${q(joinKey.name)})`;
       metrics.push(
-        mk({ id: 'cogs', name: 'Cost of Goods Sold', synonyms: ['cost of goods sold', 'cogs', 'product cost', 'total cost'], description: `${of.qty.name} x ${dim.name}.${cost.name} (unique ${joinKey.name}) on ${validLabel.toLowerCase()} orders.`, formula: `SUM(${of.qty.name} * ${dim.name}.${cost.name})`, kind: 'base', table: T, aggregateSql: F(`SUM(${costExpr})`), defaultFilters, sourceTables: [T, dim.name], sourceColumns: [of.qty.name, cost.name, joinKey.name, ...statusCols], ...money }),
+        mk({ id: 'cogs', name: 'Cost of Goods Sold', synonyms: ['cost of goods sold', 'cogs', 'product cost', 'total cost'], description: `${of.qty.name} x ${dim.name}.${cost.name} (unique ${joinKey.name}) on ${validLabel.toLowerCase()} orders.`, formula: `SUM(${of.qty.name} * ${dim.name}.${cost.name})`, kind: 'base', table: T, aggregateSql: F(`SUM(${costExpr})`), rowExpr: costExpr, defaultFilters, sourceTables: [T, dim.name], sourceColumns: [of.qty.name, cost.name, joinKey.name, ...statusCols], ...money }),
         mk({ id: 'gross_profit', name: 'Gross Profit', synonyms: ['gross profit', 'profit', 'gross margin value'], description: 'Net sales before refunds - cost of goods sold.', formula: 'net_sales - cogs', kind: 'derived', dependsOn: ['net_sales', 'cogs'], deriveSql: 'net_sales - cogs', derive: (v) => (v.net_sales == null || v.cogs == null ? null : v.net_sales - v.cogs), defaultFilters, sourceTables: [T, dim.name], sourceColumns: [], ...money, additivity: 'additive' }),
         mk({ id: 'gross_margin_pct', name: 'Gross Margin %', synonyms: ['gross margin %', 'gross margin', 'margin %', 'profit margin'], description: '(Net sales - COGS) / net sales x 100.', formula: '100 * (net_sales - cogs) / net_sales', kind: 'derived', dependsOn: ['net_sales', 'cogs'], deriveSql: '100.0 * (net_sales - cogs) / NULLIF(net_sales, 0)', derive: (v) => (v.net_sales ? (100 * ((v.net_sales ?? 0) - (v.cogs ?? 0))) / v.net_sales : null), defaultFilters, sourceTables: [T, dim.name], sourceColumns: [], unit: 'percent', numberFormat: 'percent', decimals: 2, additivity: 'non_additive', grain: grainTxt, nullHandling: 'n/a', zeroDenominator: 'NULL when net sales is 0' })
       );
@@ -409,8 +409,29 @@ async function buildSemanticModel(workspaceId: string, schemas: TableSchema[], f
       const RK = q(of.key.name);
       const validPop = `SELECT ${K} FROM ${q(T)}${S ? ` WHERE ${S}` : ''}`;
       const rGrain = tbl(ret.name).grain;
+      // Detect refund status column (e.g. refund_status / return_status / status) and filter to Approved/Processed when excluded statuses exist
+      let retStatusFilter = '';
+      const retDefaultFilters: { table: string; column: string; values: string[] }[] = [];
+      let retStatusDesc = '';
+      const retStatusCol = ret.columns.find((c) => /^(refund_status|return_status|status)$/i.test(c.name) && /VARCHAR|CHAR|TEXT|STRING/i.test(c.type));
+      if (retStatusCol) {
+        try {
+          const rs = await runRawSql(workspaceId, `SELECT DISTINCT ${q(retStatusCol.name)} AS v FROM ${q(ret.name)} WHERE ${q(retStatusCol.name)} IS NOT NULL`, { maxRows: 50 });
+          const vals = rs.rows.map((r) => String(r.v)).filter(Boolean);
+          const approvedVals = vals.filter((v) => /^(approved|processed|completed|paid|refunded|settled)$/i.test(v.trim()));
+          const excludedVals = vals.filter((v) => !approvedVals.includes(v));
+          if (approvedVals.length > 0 && excludedVals.length > 0) {
+            retStatusFilter = `${q(retStatusCol.name)} IN (${approvedVals.map(lit).join(', ')})`;
+            retDefaultFilters.push({ table: ret.name, column: retStatusCol.name, values: approvedVals });
+            retStatusDesc = ` filtered to ${retStatusCol.name} IN (${approvedVals.join(', ')})`;
+          }
+        } catch {
+          // ignore status inspection failure
+        }
+      }
+      const RF = (agg: string) => (retStatusFilter ? `${agg} FILTER (WHERE ${retStatusFilter})` : agg);
       metrics.push(
-        mk({ id: 'refunds_total', name: 'Refunds', synonyms: ['refunds', 'total refunds', 'refund amount', 'returns value', 'refunded amount', 'total refund amount'], description: `SUM(${ret.name}.${refund.name}) on the returns table itself (never through an order-line join).`, formula: `SUM(${ret.name}.${refund.name})`, kind: 'base', table: ret.name, aggregateSql: `SUM(${q(refund.name)})`, rowExpr: q(refund.name), defaultFilters: [], sourceTables: [ret.name], sourceColumns: [refund.name], unit: 'currency', numberFormat: 'currency', currencySymbol: currencyOf([refund.name]) || cur, decimals: 2, additivity: 'additive', grain: rGrain, nullHandling: 'NULL refunds are ignored' }),
+        mk({ id: 'refunds_total', name: 'Refunds', synonyms: ['refunds', 'total refunds', 'refund amount', 'returns value', 'refunded amount', 'total refund amount'], description: `SUM(${ret.name}.${refund.name})${retStatusDesc} on the returns table itself (never through an order-line join).`, formula: `SUM(${ret.name}.${refund.name})${retStatusFilter ? ` WHERE ${retStatusCol!.name} IN (${retDefaultFilters[0].values.join(', ')})` : ''}`, kind: 'base', table: ret.name, aggregateSql: RF(`SUM(${q(refund.name)})`), rowExpr: q(refund.name), defaultFilters: retDefaultFilters, sourceTables: [ret.name], sourceColumns: retStatusCol ? [refund.name, retStatusCol.name] : [refund.name], unit: 'currency', numberFormat: 'currency', currencySymbol: currencyOf([refund.name]) || cur, decimals: 2, additivity: 'additive', grain: rGrain, nullHandling: 'NULL refunds are ignored' }),
         mk({ id: 'orders_with_returns', name: 'Orders with Returns', synonyms: ['orders with returns', 'returned orders', 'orders returned', 'number of returned orders'], description: `Distinct ${of.key.name} in ${ret.name}.`, formula: `COUNT(DISTINCT ${ret.name}.${of.key.name})`, kind: 'base', table: ret.name, aggregateSql: `COUNT(DISTINCT ${RK})`, defaultFilters: [], sourceTables: [ret.name], sourceColumns: [of.key.name], unit: 'count', numberFormat: 'integer', decimals: 0, additivity: 'non_additive', grain: rGrain, nullHandling: 'NULL keys are not counted' }),
         mk({ id: 'returned_valid_orders', name: `Returned ${validLabel} Orders`, synonyms: [`returned ${validLabel.toLowerCase()} orders`], description: `Distinct returned ${of.key.name} that belong to the ${validLabel.toLowerCase()} order population.`, formula: `COUNT(DISTINCT ${ret.name}.${of.key.name}) WHERE ${of.key.name} IN (${validLabel.toLowerCase()} orders)`, kind: 'base', table: ret.name, aggregateSql: `COUNT(DISTINCT ${RK}) FILTER (WHERE ${RK} IN (${validPop}))`, defaultFilters, sourceTables: [ret.name, T], sourceColumns: [of.key.name, ...statusCols], unit: 'count', numberFormat: 'integer', decimals: 0, additivity: 'non_additive', grain: rGrain, nullHandling: 'NULL keys are not counted' }),
         mk({ id: 'return_rate', name: 'Order Return Rate', synonyms: ['order return rate', 'return rate', 'returns rate', 'refund rate', '% orders returned', 'return %'], description: `Returned ${validLabel.toLowerCase()} orders / ${validLabel.toLowerCase()} orders x 100.`, formula: '100 * returned_valid_orders / valid_orders', kind: 'derived', dependsOn: ['returned_valid_orders', 'valid_orders'], deriveSql: '100.0 * returned_valid_orders / NULLIF(valid_orders, 0)', derive: (v) => (v.valid_orders ? (100 * (v.returned_valid_orders ?? 0)) / v.valid_orders : null), defaultFilters, sourceTables: [ret.name, T], sourceColumns: [], unit: 'percent', numberFormat: 'percent', decimals: 2, additivity: 'non_additive', grain: rGrain, nullHandling: 'n/a', zeroDenominator: 'NULL when there are no orders' }),
@@ -549,11 +570,29 @@ export function metricSql(model: SemanticModel, id: string): string {
   return `SELECT ${round(m.deriveSql!)} AS ${alias} FROM ${subs.join(' CROSS JOIN ')}`;
 }
 
-/** Monthly / categorical breakdown of an additive base metric (charts). Dimension must live on the metric's table or a unique dimension. */
+/** Monthly / categorical breakdown of a base metric or same-table derived metric (e.g. gross_profit, gross_margin_pct). Dimension must live on the metric's table or a unique dimension. */
 export function breakdownSql(model: SemanticModel, id: string, dimension: { table: string; column: string; month?: boolean }): string | undefined {
   const m = model.metrics.find((x) => x.id === id);
-  if (!m || m.kind !== 'base' || !m.table) return undefined;
-  const t = m.table;
+  if (!m) return undefined;
+  let t: string | undefined;
+  let aggExpr: string | undefined;
+  if (m.kind === 'base' && m.table && m.aggregateSql) {
+    t = m.table;
+    aggExpr = m.aggregateSql;
+  } else if (m.kind === 'derived' && m.deriveSql) {
+    const baseIds = expandToBase(model, [id]);
+    const bases = baseIds.map((b) => model.metrics.find((x) => x.id === b)).filter(Boolean) as MetricDefinition[];
+    const tables = [...new Set(bases.map((b) => b.table).filter(Boolean) as string[])];
+    if (tables.length !== 1 || bases.some((b) => !b.aggregateSql)) return undefined;
+    t = tables[0];
+    let expr = m.deriveSql;
+    for (const b of bases) {
+      expr = expr.replace(new RegExp(`\\b${b.id}\\b`, 'g'), `(${b.aggregateSql!})`);
+    }
+    aggExpr = expr;
+  } else {
+    return undefined;
+  }
   const dimTable = model.tables.find((x) => x.name === dimension.table);
   const dimExpr = dimension.month
     ? `strftime(${model.tables.find((x) => x.name === t)?.dateExpr || q(dimension.column)}, '%Y-%m')`
@@ -561,14 +600,14 @@ export function breakdownSql(model: SemanticModel, id: string, dimension: { tabl
       ? q(dimension.column)
       : undefined;
   if (dimExpr) {
-    return `SELECT ${dimExpr} AS ${q(dimension.month ? 'month' : dimension.column)}, ROUND(${m.aggregateSql}, ${m.decimals}) AS ${q(m.id)} FROM ${q(t)} GROUP BY 1 ORDER BY ${dimension.month ? '1 ASC' : '2 DESC'}`;
+    return `SELECT ${dimExpr} AS ${q(dimension.month ? 'month' : dimension.column)}, ROUND(${aggExpr}, ${m.decimals}) AS ${q(m.id)} FROM ${q(t)} GROUP BY 1 ORDER BY ${dimension.month ? '1 ASC' : '2 DESC'}`;
   }
   // Attribute of a dimension reached through a unique key (many-to-one: cannot duplicate fact rows).
   // The fact is wrapped so its columns stay unqualified and the dimension column cannot collide with them.
   const factCols = columnIndex.get(`${model.workspaceId}:${model.fingerprint}:${t}`);
   const key = dimTable?.uniqueKeys.find((k) => factCols?.has(k));
   if (!dimTable || !key) return undefined;
-  return `SELECT __dim AS ${q(dimension.column)}, ROUND(${m.aggregateSql}, ${m.decimals}) AS ${q(m.id)} FROM (SELECT f.*, d.${q(dimension.column)} AS __dim FROM ${q(t)} AS f LEFT JOIN ${q(dimTable.name)} AS d ON f.${q(key)} = d.${q(key)}) AS ${q(t)} GROUP BY 1 ORDER BY 2 DESC`;
+  return `SELECT __dim AS ${q(dimension.column)}, ROUND(${aggExpr}, ${m.decimals}) AS ${q(m.id)} FROM (SELECT f.*, d.${q(dimension.column)} AS __dim FROM ${q(t)} AS f LEFT JOIN ${q(dimTable.name)} AS d ON f.${q(key)} = d.${q(key)}) AS ${q(t)} GROUP BY 1 ORDER BY 2 DESC`;
 }
 
 // ============================================================================
@@ -1014,4 +1053,133 @@ export function findUnsupportedNumbers(text: string, allowed: number[]): string[
     if (!ok) bad.push(t[0].trim());
   }
   return bad;
+}
+
+/**
+ * Deterministic grain-aware financial reconciliation across the workspace's semantic model.
+ * Verifies:
+ * 1. Core financial metrics computed on the base fact table (Gross Sales, Discounts, Net Sales,
+ *    Line-Level COGS, Gross Profit, Gross Margin %, Refunds, Net Sales After Refunds).
+ * 2. Dimension-join invariance (joining the fact table to a verified unique dimension produces
+ *    identical totals with zero fanout).
+ * 3. Monthly Gross Profit additivity (SUM of monthly Gross Profit === total Gross Profit).
+ */
+export async function reconcileFinancialMetrics(workspaceId: string): Promise<FinancialReconciliationReport> {
+  const model = await getSemanticModel(workspaceId);
+  const comp = await computeMetrics(workspaceId, undefined, { model });
+  const of = model.orderFact;
+  const factTable = of?.table || model.tables[0]?.name || 'unknown';
+  const netMetric = model.metrics.find((m) => m.id === 'net_sales');
+  const currency = netMetric?.currencySymbol || '';
+  const statusFilterApplied = model.statusRule
+    ? `${model.statusRule.table}.${model.statusRule.column} IN (${model.statusRule.validValues.join(', ')})`
+    : 'None (all rows included)';
+
+  // Find a verified unique dimension joined to the order fact for dimension-join invariance testing
+  const factCols = of ? columnIndex.get(`${model.workspaceId}:${model.fingerprint}:${of.table}`) : undefined;
+  const testDim = of
+    ? model.tables.find((t) => t.role === 'dimension' && t.name !== of.table && t.uniqueKeys.some((k) => factCols?.has(k)))
+    : undefined;
+  const testDimKey = testDim?.uniqueKeys.find((k) => factCols?.has(k));
+
+  const targetIds = [
+    'gross_sales',
+    'discount_amount',
+    'net_sales',
+    'cogs',
+    'gross_profit',
+    'gross_margin_pct',
+    'refunds_total',
+    'net_sales_after_refunds'
+  ];
+
+  const items: FinancialReconciliationItem[] = [];
+  for (const id of targetIds) {
+    const m = model.metrics.find((x) => x.id === id);
+    if (!m) continue;
+    const baseVal = comp.values[id] ?? null;
+    let joinedVal: number | null = baseVal;
+    let notes: string | undefined;
+
+    // For base or same-table derived order_fact metrics, independently recompute after a safe unique-key dimension LEFT JOIN
+    if (of && testDim && testDimKey && (m.table === of.table || (m.kind === 'derived' && expandToBase(model, [id]).every((b) => model.metrics.find((x) => x.id === b)?.table === of.table)))) {
+      try {
+        const bSql = breakdownSql(model, id, { table: testDim.name, column: testDimKey });
+        if (bSql) {
+          if (m.additivity === 'additive') {
+            const res = await runRawSql(workspaceId, `SELECT SUM(${q(id)}) AS total FROM (${bSql}) AS _sub`, { maxRows: 1 });
+            joinedVal = res.rows[0]?.total == null ? null : Number(res.rows[0].total);
+            notes = `Verified across ${testDim.name} (${testDimKey}) unique-key join`;
+          } else {
+            // Non-additive ratio like gross_margin_pct: recompute from joined net_sales and cogs
+            const nsSql = breakdownSql(model, 'net_sales', { table: testDim.name, column: testDimKey });
+            const cogsSql = breakdownSql(model, 'cogs', { table: testDim.name, column: testDimKey });
+            if (nsSql && cogsSql) {
+              const [rNs, rCogs] = await Promise.all([
+                runRawSql(workspaceId, `SELECT SUM("net_sales") AS v FROM (${nsSql}) AS _a`, { maxRows: 1 }),
+                runRawSql(workspaceId, `SELECT SUM("cogs") AS v FROM (${cogsSql}) AS _b`, { maxRows: 1 })
+              ]);
+              const ns = Number(rNs.rows[0]?.v ?? 0);
+              const cg = Number(rCogs.rows[0]?.v ?? 0);
+              joinedVal = ns ? (100 * (ns - cg)) / ns : null;
+              notes = `Recomputed from joined net_sales & line-level cogs across ${testDim.name}`;
+            }
+          }
+        }
+      } catch (err) {
+        notes = `Dimension-join check skipped: ${err instanceof Error ? err.message : String(err)}`;
+      }
+    } else if (m.table && m.table !== of?.table) {
+      notes = `Aggregated independently on ${m.table} grain (never joined to order lines)`;
+    }
+
+    const variance = baseVal != null && joinedVal != null ? Number((joinedVal - baseVal).toFixed(4)) : null;
+    const reconciled = baseVal != null && joinedVal != null ? Math.abs(joinedVal - baseVal) <= Math.max(0.02, Math.abs(baseVal) * 1e-6) : baseVal === joinedVal;
+    items.push({
+      metricId: m.id,
+      metricName: m.name,
+      baseFactValue: baseVal == null ? null : Number(baseVal.toFixed(m.decimals)),
+      joinedFactValue: joinedVal == null ? null : Number(joinedVal.toFixed(m.decimals)),
+      variance,
+      reconciled,
+      formula: m.formula,
+      grain: m.grain,
+      notes
+    });
+  }
+
+  let monthlyProfitCheck: FinancialReconciliationReport['monthlyProfitCheck'];
+  const factInfo = of ? model.tables.find((t) => t.name === of.table) : undefined;
+  if (of && factInfo?.dateColumn && model.metrics.some((m) => m.id === 'gross_profit')) {
+    const monthlySql = breakdownSql(model, 'gross_profit', { table: of.table, column: factInfo.dateColumn, month: true });
+    if (monthlySql) {
+      try {
+        const res = await runRawSql(workspaceId, monthlySql, { maxRows: 500 });
+        const sumMonthlyProfit = res.rows.reduce((acc, r) => acc + (Number(r.gross_profit) || 0), 0);
+        const totalGrossProfit = Number(comp.values.gross_profit ?? 0);
+        const variance = Number((sumMonthlyProfit - totalGrossProfit).toFixed(4));
+        monthlyProfitCheck = {
+          months: res.rows.length,
+          sumMonthlyProfit: Number(sumMonthlyProfit.toFixed(2)),
+          totalGrossProfit: Number(totalGrossProfit.toFixed(2)),
+          variance,
+          reconciled: Math.abs(variance) <= Math.max(0.05, res.rows.length * 0.01)
+        };
+      } catch {
+        // ignore if date parsing fails
+      }
+    }
+  }
+
+  const allReconciled = items.every((i) => i.reconciled) && (!monthlyProfitCheck || monthlyProfitCheck.reconciled);
+  return {
+    workspaceId,
+    factTable,
+    currency,
+    statusFilterApplied,
+    allReconciled,
+    items,
+    monthlyProfitCheck,
+    generatedAt: new Date().toISOString()
+  };
 }

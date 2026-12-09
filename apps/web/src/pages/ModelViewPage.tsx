@@ -85,6 +85,25 @@ export const ModelViewPage: React.FC<ModelViewPageProps> = ({ workspaceId }) => 
     definition: '',
     formulaHint: ''
   });
+  const [cardinalityFilter, setCardinalityFilter] = useState<string>('all');
+  const [candidates, setCandidates] = useState<TableRelationship[]>([]);
+  const [ignoredIds, setIgnoredIds] = useState<Set<string>>(new Set());
+  const [candidateTierFilter, setCandidateTierFilter] = useState<string>('all');
+  const [candidateJoinTypes, setCandidateJoinTypes] = useState<Record<string, 'INNER' | 'LEFT' | 'RIGHT' | 'FULL'>>({});
+  const [previewState, setPreviewState] = useState<{
+    relId: string;
+    loading: boolean;
+    error?: string;
+    data?: {
+      expectedOutputRows: number;
+      matchedRows: number;
+      unmatchedLeftRows?: number;
+      unmatchedRightRows?: number;
+      fanOutRatio?: number;
+      warnings?: string[];
+      previewRows?: Record<string, unknown>[];
+    };
+  } | null>(null);
 
   const loadModel = async () => {
     const [res, gl] = await Promise.all([
@@ -143,20 +162,86 @@ export const ModelViewPage: React.FC<ModelViewPageProps> = ({ workspaceId }) => 
   };
 
   const autoDetect = async () => {
-    setMsg('Verifying primary/foreign key uniqueness & overlap in DuckDB...');
-    const res = await apiFetch<{ added: number; relationships: TableRelationship[] }>(
-      `/api/v1/workspaces/${workspaceId}/model/auto-detect`,
-      { method: 'POST' }
-    );
+    setMsg('Scanning ALL columns (IDs, categorical names, semantic concepts & normalized values) across all tables...');
+    const res = await apiFetch<{
+      added: number;
+      updated?: number;
+      candidates?: TableRelationship[];
+      summary?: {
+        oneToOne: number;
+        oneToMany: number;
+        manyToOne: number;
+        manyToMany: number;
+        composite: number;
+        categorical?: number;
+        strong?: number;
+        probable?: number;
+        possible?: number;
+        ambiguous?: number;
+        bridgeTables: string[];
+      };
+      relationships: TableRelationship[];
+    }>(`/api/v1/workspaces/${workspaceId}/model/auto-detect`, { method: 'POST', body: JSON.stringify({ autoAcceptStrong: true }) });
     setRelationships(res.relationships);
+    setCandidates(res.candidates || []);
     const next = computeStarLayout(tables, res.relationships);
     setPositions(next);
     savePositions(next);
+    const s = res.summary;
+    const breakdown = s
+      ? ` (${s.oneToOne} 1:1, ${s.oneToMany} 1:N, ${s.manyToOne} N:1, ${s.manyToMany} N:M${s.categorical ? `, ${s.categorical} categorical/name` : ''}${s.composite ? `, ${s.composite} composite` : ''})`
+      : '';
+    const reviewCount = (res.candidates || []).length;
     setMsg(
       res.added > 0
-        ? `Auto-detected ${res.added} uniqueness-verified Star Schema relationship(s)!`
-        : 'All valid many-to-one relationships are already mapped.'
+        ? `Auto-accepted ${res.added} strong relationship(s)${reviewCount > 0 ? ` and found ${reviewCount} additional candidate(s) for review` : ''}${breakdown}.`
+        : reviewCount > 0
+          ? `All strong relationships are mapped; ${reviewCount} additional candidate(s) discovered below for your review${breakdown}.`
+          : res.relationships.length > 0
+            ? `All ${res.relationships.length} discovered relationships are up to date${breakdown}.`
+            : 'No column value overlaps met the relationship discovery threshold across workspace tables.'
     );
+  };
+
+  const acceptCandidate = async (cand: TableRelationship) => {
+    const joinType = candidateJoinTypes[cand.id] || cand.joinType || 'LEFT';
+    const isNM = cand.cardinality === 'many-to-many';
+    if (isNM && !window.confirm(`Warning: "${cand.fromTable}.${cand.fromColumn} ↔ ${cand.toTable}.${cand.toColumn}" is Many-to-Many (N:M) and can multiply rows / inflate totals. Accept anyway?`)) {
+      return;
+    }
+    await apiFetch(`/api/v1/workspaces/${workspaceId}/relationships/accept`, {
+      method: 'POST',
+      body: JSON.stringify({ ...cand, joinType, confirmManyToMany: isNM })
+    });
+    setCandidates((prev) => prev.filter((c) => c.id !== cand.id));
+    await loadModel();
+    setMsg(`Accepted ${cand.cardinality} relationship: ${cand.fromTable}.${cand.fromColumn} → ${cand.toTable}.${cand.toColumn} (${joinType} JOIN).`);
+  };
+
+  const previewCandidateJoin = async (cand: TableRelationship) => {
+    const joinType = candidateJoinTypes[cand.id] || cand.joinType || 'LEFT';
+    const keys =
+      cand.compositeKeys && cand.compositeKeys.length > 0
+        ? cand.compositeKeys.map((k) => ({ leftColumn: k.fromColumn, rightColumn: k.toColumn }))
+        : [{ leftColumn: cand.fromColumn, rightColumn: cand.toColumn }];
+    setPreviewState({ relId: cand.id, loading: true });
+    try {
+      const data = await apiFetch<{
+        expectedOutputRows: number;
+        matchedRows: number;
+        unmatchedLeftRows?: number;
+        unmatchedRightRows?: number;
+        fanOutRatio?: number;
+        warnings?: string[];
+        previewRows?: Record<string, unknown>[];
+      }>(`/api/v1/workspaces/${workspaceId}/relationships/preview`, {
+        method: 'POST',
+        body: JSON.stringify({ leftTable: cand.fromTable, rightTable: cand.toTable, keys, joinType })
+      });
+      setPreviewState({ relId: cand.id, loading: false, data });
+    } catch (err) {
+      setPreviewState({ relId: cand.id, loading: false, error: err instanceof Error ? err.message : 'Preview failed' });
+    }
   };
 
   const addRelationship = async (e: React.FormEvent) => {
@@ -348,39 +433,271 @@ export const ModelViewPage: React.FC<ModelViewPageProps> = ({ workspaceId }) => 
         })}
       </div>
 
+      {/* Automatically Discovered Relationship Candidates (Unreviewed Suggestions) */}
+      {candidates.filter((c) => !ignoredIds.has(c.id)).length > 0 && (
+        <div className="rounded-2xl border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/40 dark:bg-slate-900/90 p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-[#22242B] dark:text-white flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-indigo-500" />
+                Automatically Discovered Relationships ({candidates.filter((c) => !ignoredIds.has(c.id)).length} awaiting review)
+              </h3>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Discovered across all columns using exact names, semantic matching, and non-destructive normalized value overlap.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {[
+                { id: 'all', label: 'All' },
+                { id: 'strong', label: 'Strong' },
+                { id: 'probable', label: 'Probable' },
+                { id: 'possible', label: 'Possible' },
+                { id: 'ambiguous', label: 'Ambiguous / N:M' }
+              ].map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setCandidateTierFilter(t.id)}
+                  className={`px-2.5 py-0.5 rounded-full text-[10.5px] font-semibold cursor-pointer ${
+                    candidateTierFilter === t.id
+                      ? 'bg-indigo-600 text-white'
+                      : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid md:grid-cols-2 gap-3">
+            {candidates
+              .filter((c) => !ignoredIds.has(c.id) && (candidateTierFilter === 'all' || c.tier === candidateTierFilter))
+              .map((c) => {
+                const joinType = candidateJoinTypes[c.id] || c.joinType || 'LEFT';
+                const ev = c.evidence;
+                const isPreview = previewState?.relId === c.id;
+                return (
+                  <div
+                    key={c.id}
+                    className="p-3.5 rounded-xl bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-2 text-xs"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="font-mono text-[11.5px] break-all">
+                        <strong className="text-[#509EE3]">{c.fromTable}.{c.fromColumn}</strong>
+                        <span className="mx-1.5 text-slate-400">↔</span>
+                        <strong className="text-[#88BF4D]">{c.toTable}.{c.toColumn}</strong>
+                      </div>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase shrink-0 ${
+                          c.tier === 'strong'
+                            ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                            : c.tier === 'probable'
+                              ? 'bg-indigo-500/15 text-indigo-600 dark:text-indigo-300'
+                              : c.tier === 'ambiguous'
+                                ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                                : 'bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                        }`}
+                      >
+                        {c.tier || 'possible'} · {c.confidence ?? 0}%
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                      <span className="px-1.5 py-0.5 rounded bg-indigo-500/10 text-indigo-600 dark:text-indigo-300 font-semibold">
+                        {c.cardinality}
+                      </span>
+                      {ev && (
+                        <>
+                          <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                            Exact: {ev.exactOverlapPercent ?? ev.overlapPercent}%
+                          </span>
+                          {ev.normalizedOverlapPercent !== undefined && ev.normalizedOverlapPercent > (ev.exactOverlapPercent ?? 0) && (
+                            <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-semibold">
+                              Normalized: {ev.normalizedOverlapPercent}%
+                            </span>
+                          )}
+                          <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500">
+                            Unmatched: L={ev.unmatchedFromKeys}, R={ev.unmatchedToKeys}
+                          </span>
+                        </>
+                      )}
+                      {(c.strategies || []).map((st) => (
+                        <span key={st} className="px-1.5 py-0.5 rounded bg-purple-500/10 text-purple-600 dark:text-purple-300">
+                          {st.replace('_', ' ')}
+                        </span>
+                      ))}
+                    </div>
+
+                    {ev?.matchedSamples && ev.matchedSamples.length > 0 && (
+                      <div className="text-[10.5px] text-slate-500 dark:text-slate-400">
+                        Matched examples: <span className="font-mono">{ev.matchedSamples.slice(0, 4).join(', ')}</span>
+                      </div>
+                    )}
+
+                    {c.warning && (
+                      <div className="text-[10.5px] text-amber-600 dark:text-amber-400 flex items-start gap-1">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" /> <span>{c.warning}</span>
+                      </div>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                      <select
+                        value={joinType}
+                        onChange={(e) =>
+                          setCandidateJoinTypes((prev) => ({
+                            ...prev,
+                            [c.id]: e.target.value as 'INNER' | 'LEFT' | 'RIGHT' | 'FULL'
+                          }))
+                        }
+                        className="px-2 py-1 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 text-[10.5px]"
+                        title="SQL Join Type (independent of relationship cardinality)"
+                      >
+                        <option value="LEFT">LEFT JOIN</option>
+                        <option value="INNER">INNER JOIN</option>
+                        <option value="RIGHT">RIGHT JOIN</option>
+                        <option value="FULL">FULL OUTER</option>
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => void acceptCandidate(c)}
+                        className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10.5px] font-semibold cursor-pointer"
+                      >
+                        Accept
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void previewCandidateJoin(c)}
+                        className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-[10.5px] font-semibold cursor-pointer"
+                      >
+                        Preview Join
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setIgnoredIds((prev) => new Set(prev).add(c.id))}
+                        className="px-2 py-1 rounded-lg text-slate-400 hover:text-rose-500 text-[10.5px] cursor-pointer"
+                      >
+                        Ignore
+                      </button>
+                    </div>
+
+                    {isPreview && (
+                      <div className="mt-2 p-2.5 rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-[10.5px] space-y-1">
+                        {previewState.loading && <div>Running DuckDB join preview...</div>}
+                        {previewState.error && <div className="text-rose-500">{previewState.error}</div>}
+                        {previewState.data && (
+                          <>
+                            <div className="font-semibold text-slate-700 dark:text-slate-200">
+                              Expected Output: {previewState.data.expectedOutputRows.toLocaleString()} rows · Matched: {previewState.data.matchedRows.toLocaleString()}
+                              {previewState.data.fanOutRatio ? ` · Fan-out: ${previewState.data.fanOutRatio.toFixed(2)}x` : ''}
+                            </div>
+                            {(previewState.data.warnings || []).map((w, i) => (
+                              <div key={i} className="text-amber-600 dark:text-amber-400">⚠ {w}</div>
+                            ))}
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+          </div>
+        </div>
+      )}
+
       {/* 3 Semantic Studio Pillars: Relationships + Canonical Metrics + Business Glossary */}
       <div className="grid lg:grid-cols-3 gap-5">
         {/* 1. Verified Relationships */}
         <div className="rounded-2xl border border-[#E8EDF3] dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
-          <h3 className="text-sm font-bold text-[#22242B] dark:text-white">
-            Table Relationships ({relationships.length})
-          </h3>
-          <div className="space-y-2 max-h-60 overflow-y-auto">
-            {relationships.map((r) => (
-              <div key={r.id} className="p-2.5 rounded-xl bg-[#F9FBFC] dark:bg-slate-950 border border-[#E8EDF3] dark:border-slate-800 text-xs space-y-1">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="truncate font-mono text-[11px]">
-                    <strong className="text-[#509EE3]">{r.fromTable}.{r.fromColumn}</strong>
-                    <span className="mx-1 text-slate-400">→</span>
-                    <strong className="text-[#88BF4D]">{r.toTable}.{r.toColumn}</strong>
-                  </div>
-                  <button
-                    onClick={async () => {
-                      await apiFetch(`/api/v1/workspaces/${workspaceId}/relationships/${r.id}`, { method: 'DELETE' });
-                      loadModel();
-                    }}
-                    className="text-slate-400 hover:text-rose-500 cursor-pointer shrink-0"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-                {r.warning && (
-                  <div className="text-[10.5px] text-amber-600 dark:text-amber-400 flex items-center gap-1">
-                    <AlertTriangle className="w-3 h-3 shrink-0" /> {r.warning}
-                  </div>
-                )}
-              </div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-bold text-[#22242B] dark:text-white">
+                Table Relationships ({relationships.length})
+              </h3>
+              <p className="text-[10.5px] text-slate-400">
+                Relationship cardinality (data grain) is tracked separately from SQL join type (INNER/LEFT/RIGHT/FULL).
+              </p>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-1">
+            {[
+              { id: 'all', label: 'All' },
+              { id: 'one-to-one', label: '1:1' },
+              { id: 'one-to-many', label: '1:N' },
+              { id: 'many-to-one', label: 'N:1' },
+              { id: 'many-to-many', label: 'N:M' }
+            ].map((pill) => (
+              <button
+                key={pill.id}
+                type="button"
+                onClick={() => setCardinalityFilter(pill.id)}
+                className={`px-2 py-0.5 rounded-full text-[10.5px] font-semibold cursor-pointer transition ${
+                  cardinalityFilter === pill.id
+                    ? 'bg-[#509EE3] text-white'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                }`}
+              >
+                {pill.label}
+              </button>
             ))}
+          </div>
+          <div className="space-y-2 max-h-64 overflow-y-auto">
+            {relationships
+              .filter((r) => cardinalityFilter === 'all' || r.cardinality === cardinalityFilter)
+              .map((r) => (
+                <div key={r.id} className="p-2.5 rounded-xl bg-[#F9FBFC] dark:bg-slate-950 border border-[#E8EDF3] dark:border-slate-800 text-xs space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="truncate font-mono text-[11px]">
+                      <strong className="text-[#509EE3]">{r.fromTable}.{r.fromColumn}</strong>
+                      <span className="mx-1 text-slate-400">→</span>
+                      <strong className="text-[#88BF4D]">{r.toTable}.{r.toColumn}</strong>
+                    </div>
+                    <button
+                      onClick={async () => {
+                        await apiFetch(`/api/v1/workspaces/${workspaceId}/relationships/${r.id}`, { method: 'DELETE' });
+                        loadModel();
+                      }}
+                      className="text-slate-400 hover:text-rose-500 cursor-pointer shrink-0"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                    <span
+                      className={`px-1.5 py-0.5 rounded font-bold ${
+                        r.cardinality === 'many-to-many'
+                          ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                          : 'bg-indigo-500/10 text-indigo-600 dark:text-indigo-300'
+                      }`}
+                    >
+                      {r.cardinality}
+                    </span>
+                    {typeof r.confidence === 'number' && (
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 font-semibold">
+                        {r.confidence}% conf
+                      </span>
+                    )}
+                    {r.compositeKeys && r.compositeKeys.length > 1 && (
+                      <span className="px-1.5 py-0.5 rounded bg-purple-500/10 text-purple-600 dark:text-purple-300 font-semibold">
+                        Composite ({r.compositeKeys.length} keys)
+                      </span>
+                    )}
+                    {r.bridgeTable && (
+                      <span className="px-1.5 py-0.5 rounded bg-cyan-500/10 text-cyan-600 dark:text-cyan-300 font-semibold">
+                        Bridge: {r.bridgeTable}
+                      </span>
+                    )}
+                    {r.active === false && (
+                      <span className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-500">Inactive (fan-out guard)</span>
+                    )}
+                  </div>
+                  {r.warning && (
+                    <div className="text-[10.5px] text-amber-600 dark:text-amber-400 flex items-center gap-1">
+                      <AlertTriangle className="w-3 h-3 shrink-0" /> {r.warning}
+                    </div>
+                  )}
+                </div>
+              ))}
           </div>
 
           <form onSubmit={addRelationship} className="pt-3 border-t border-[#F0F3F6] dark:border-slate-800 space-y-2 text-xs">

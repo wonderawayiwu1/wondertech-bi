@@ -47,7 +47,9 @@ import type {
   AutopilotApproval,
   AutopilotExecution,
   VisualThemeDefinition,
-  VisualAssetRecord
+  VisualAssetRecord,
+  StandardizationDictionary,
+  SavedChatInsight
 } from '@wondertech/shared';
 
 export interface StoredUser extends User {
@@ -148,6 +150,8 @@ export interface MetadataState {
   autopilotExecutions: AutopilotExecution[];
   customThemes: VisualThemeDefinition[];
   customVisualAssets: VisualAssetRecord[];
+  standardizationDictionaries: StandardizationDictionary[];
+  savedChatInsights: SavedChatInsight[];
 }
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -822,7 +826,9 @@ function createInitialState(): MetadataState {
     autopilotApprovals: [],
     autopilotExecutions: [],
     customThemes: [],
-    customVisualAssets: []
+    customVisualAssets: [],
+    standardizationDictionaries: [],
+    savedChatInsights: []
   };
 }
 
@@ -893,7 +899,9 @@ class MetadataStore {
           'autopilotApprovals',
           'autopilotExecutions',
           'customThemes',
-          'customVisualAssets'
+          'customVisualAssets',
+          'standardizationDictionaries',
+          'savedChatInsights'
         ] as const) {
           if (!Array.isArray(this.state[key])) (this.state as unknown as Record<string, unknown[]>)[key] = [];
         }

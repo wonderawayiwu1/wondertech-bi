@@ -396,18 +396,38 @@ export const AgentAutopilotPage: React.FC<AgentAutopilotPageProps> = ({
 
       {session && session.stage === 1 && (
         <div className="rounded-2xl border border-[#E8EDF3] dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-4 shadow-2xs">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-base font-extrabold text-[#22242B] dark:text-white">Checkpoint 1 — Data Audit &amp; Cleaning Plan</h2>
               <p className="text-xs text-[#696E7B] dark:text-slate-400">Engine: {session.providerUsed}</p>
             </div>
-            <button
-              onClick={approveStage1}
-              disabled={busy}
-              className="px-4 py-2 rounded-xl bg-[#509EE3] hover:bg-[#3d8bd0] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              {busy ? 'Applying...' : 'Approve & Continue'} <ArrowRight className="w-4 h-4" />
-            </button>
+            <div className="flex items-center gap-2">
+              {session.cleaningPlan.length > 0 && (() => {
+                const selectedCount = session.cleaningPlan.filter((r) => r.approved).length;
+                const allSelected = selectedCount === session.cleaningPlan.length;
+                return (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSession({
+                        ...session,
+                        cleaningPlan: session.cleaningPlan.map((r) => ({ ...r, approved: !allSelected }))
+                      })
+                    }
+                    className="px-3 py-2 rounded-xl border border-[#D8E0EA] dark:border-slate-700 bg-[#F9FBFC] dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-[#22242B] dark:text-slate-200 cursor-pointer"
+                  >
+                    {allSelected ? 'Deselect All' : 'Select All'} ({selectedCount}/{session.cleaningPlan.length})
+                  </button>
+                );
+              })()}
+              <button
+                onClick={approveStage1}
+                disabled={busy}
+                className="px-4 py-2 rounded-xl bg-[#509EE3] hover:bg-[#3d8bd0] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                {busy ? 'Applying...' : 'Approve & Continue'} <ArrowRight className="w-4 h-4" />
+              </button>
+            </div>
           </div>
 
           {session.cleaningPlan.length === 0 ? (
@@ -444,13 +464,33 @@ export const AgentAutopilotPage: React.FC<AgentAutopilotPageProps> = ({
           {/* Smart Power BI Modeling & Enrichments (Date Tables, Calculated Columns, Measures, Reshaping) */}
           {session.enrichmentPlan && session.enrichmentPlan.length > 0 && (
             <div className="pt-4 border-t border-[#E8EDF3] dark:border-slate-800 space-y-2.5">
-              <div>
-                <h3 className="text-sm font-extrabold flex items-center gap-1.5 text-[#22242B] dark:text-white">
-                  <Sparkles className="w-4 h-4 text-indigo-500" /> Smart Power BI Enrichments &amp; Modeling ({session.enrichmentPlan.length} detected)
-                </h3>
-                <p className="text-[11px] text-[#696E7B] dark:text-slate-400">
-                  Autopilot detected Calendar tables, Calculated Columns, Canonical Measures, Derived Tables &amp; Reshaping that strengthen your dashboard. Approve or uncheck any item before continuing.
-                </p>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-extrabold flex items-center gap-1.5 text-[#22242B] dark:text-white">
+                    <Sparkles className="w-4 h-4 text-indigo-500" /> Smart Power BI Enrichments &amp; Modeling ({session.enrichmentPlan.length} detected)
+                  </h3>
+                  <p className="text-[11px] text-[#696E7B] dark:text-slate-400">
+                    Autopilot detected Calendar tables, Calculated Columns, Canonical Measures, Derived Tables &amp; Reshaping that strengthen your dashboard. Approve or uncheck any item before continuing.
+                  </p>
+                </div>
+                {(() => {
+                  const selectedCount = session.enrichmentPlan.filter((e) => Boolean(e.approved)).length;
+                  const allSelected = selectedCount === session.enrichmentPlan.length;
+                  return (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSession({
+                          ...session,
+                          enrichmentPlan: session.enrichmentPlan!.map((e) => ({ ...e, approved: !allSelected }))
+                        })
+                      }
+                      className="px-3 py-1.5 rounded-xl border border-indigo-200 dark:border-indigo-500/30 bg-indigo-500/5 hover:bg-indigo-500/15 text-xs font-semibold text-indigo-700 dark:text-indigo-300 cursor-pointer shrink-0"
+                    >
+                      {allSelected ? 'Deselect All' : 'Select All'} ({selectedCount}/{session.enrichmentPlan.length})
+                    </button>
+                  );
+                })()}
               </div>
               <div className="space-y-2 max-h-72 overflow-auto pr-1">
                 {session.enrichmentPlan.map((enr, idx) => (
@@ -510,8 +550,31 @@ export const AgentAutopilotPage: React.FC<AgentAutopilotPageProps> = ({
 
           <div className="grid md:grid-cols-2 gap-4">
             <div className="space-y-2">
-              <div className="text-xs font-bold uppercase text-[#696E7B]">
-                Table Relationships ({session.proposedRelationships.length})
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-bold uppercase text-[#696E7B]">
+                  Table Relationships ({session.proposedRelationships.length})
+                </div>
+                {session.proposedRelationships.some((r) => r.valid !== false) && (() => {
+                  const validRels = session.proposedRelationships.filter((r) => r.valid !== false);
+                  const selectedCount = validRels.filter((r) => r.active).length;
+                  const allSelected = selectedCount === validRels.length;
+                  return (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSession({
+                          ...session,
+                          proposedRelationships: session.proposedRelationships.map((r) =>
+                            r.valid === false ? r : { ...r, active: !allSelected }
+                          )
+                        })
+                      }
+                      className="px-2.5 py-1 rounded-lg border border-[#D8E0EA] dark:border-slate-700 bg-[#F9FBFC] dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-[11px] font-semibold text-[#22242B] dark:text-slate-200 cursor-pointer"
+                    >
+                      {allSelected ? 'Deselect All' : 'Select All'} ({selectedCount}/{validRels.length})
+                    </button>
+                  );
+                })()}
               </div>
               {session.proposedRelationships.map((r, idx) => (
                 <label
@@ -569,7 +632,25 @@ export const AgentAutopilotPage: React.FC<AgentAutopilotPageProps> = ({
                 Every query has been executed &amp; validated in DuckDB. Inspect or edit any SQL before assembling the dashboard.
               </p>
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {session.analysisItems.length > 0 && (() => {
+                const selectedCount = session.analysisItems.filter((i) => i.approved).length;
+                const allSelected = selectedCount === session.analysisItems.length;
+                return (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSession({
+                        ...session,
+                        analysisItems: session.analysisItems.map((i) => ({ ...i, approved: !allSelected }))
+                      })
+                    }
+                    className="px-3 py-2 rounded-xl border border-[#D8E0EA] dark:border-slate-700 bg-[#F9FBFC] dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 text-xs font-semibold text-[#22242B] dark:text-slate-200 cursor-pointer"
+                  >
+                    {allSelected ? 'Deselect All' : 'Select All'} ({selectedCount}/{session.analysisItems.length})
+                  </button>
+                );
+              })()}
               <input
                 value={dashboardName}
                 onChange={(e) => setDashboardName(e.target.value)}

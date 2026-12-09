@@ -41,6 +41,7 @@ import { SmartEnrichmentWorkbench } from './SmartEnrichmentWorkbench';
 import { DeepProfilePanel, ValidationRulesPanel } from './DeepProfileAndRulesPanel';
 import { SafeExpressionBuilderPanel, JoinIntelligencePanel } from './ExpressionAndJoinWorkbench';
 import { PipelineCanvasPanel } from './PipelineCanvasPanel';
+import { StandardizationPanel } from './StandardizationPanel';
 
 interface HistoryState {
   cursor: number;
@@ -91,7 +92,7 @@ export const WonderPrepStudio: React.FC<WonderPrepStudioProps> = ({
   const [safeOnlyFilter, setSafeOnlyFilter] = useState(false);
   const [quarantineEnabled, setQuarantineEnabled] = useState(true);
   const [selectedFindingIds, setSelectedFindingIds] = useState<string[]>([]);
-  const [studioTab, setStudioTab] = useState<'audit' | 'profile' | 'rules' | 'expressions' | 'joins' | 'pipeline' | 'enrich' | 'clean' | 'reshape' | 'timeline'>('audit');
+  const [studioTab, setStudioTab] = useState<'audit' | 'profile' | 'standardize' | 'rules' | 'expressions' | 'joins' | 'pipeline' | 'enrich' | 'clean' | 'reshape' | 'timeline'>('audit');
 
   // Dry-Run Preview Modal state
   const [dryRun, setDryRun] = useState<{ preview: DryRunPreviewResult; op: Record<string, unknown>; label: string } | null>(null);
@@ -437,6 +438,7 @@ export const WonderPrepStudio: React.FC<WonderPrepStudioProps> = ({
             [
               ['audit', `Anomaly Inspector (${audit?.totalFindings ?? 0})`, AlertTriangle],
               ['profile', 'Column Profile & PII', BarChart3],
+              ['standardize', 'Standardization', Wand2],
               ['rules', 'Validation Rules', ClipboardCheck],
               ['expressions', 'AST Expressions', Calculator],
               ['joins', 'Join Intelligence', GitMerge],
@@ -478,6 +480,19 @@ export const WonderPrepStudio: React.FC<WonderPrepStudioProps> = ({
           </select>
         </div>
       </div>
+
+      {/* TAB 1b: Semantic Value Standardization */}
+      {studioTab === 'standardize' && selectedTable && (
+        <StandardizationPanel
+          workspaceId={workspaceId}
+          tableName={selectedTable}
+          schema={activeSchema}
+          onApplied={() => {
+            void onDataChanged();
+            void loadAudit();
+          }}
+        />
+      )}
 
       {/* TAB 1: Live Categorized Anomaly & Inconsistency Inspector (Inline Rows + Before/After Diff + Individual Fix) */}
       {studioTab === 'audit' && (

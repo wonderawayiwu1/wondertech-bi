@@ -219,7 +219,7 @@ const mock = http.createServer((req, res) => {
   req.on('end', () => {
     llmCalls++;
     const msg = JSON.parse(body || '{}').messages?.[0]?.content || '';
-    const content = /principal BI developer/i.test(msg) ? BUGGY_PLAN : /executive report/i.test(msg) ? WRONG_NARRATIVE : { sql: 'SELECT 1' };
+    const content = /principal BI developer/i.test(msg) ? BUGGY_PLAN : /executive report|decision-grade executive brief/i.test(msg) ? WRONG_NARRATIVE : { sql: 'SELECT 1' };
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(content) } }] }));
   });

@@ -1,0 +1,44 @@
+/*
+ * Stylesheet for the standalone Executive Brief bundle (offline HTML / PDF / ZIP exports).
+ * Same Tailwind build inputs as the app for the brief components, same shared design layer, same fonts.
+ */
+@import "tailwindcss" source(none);
+@import "../styles/executive.css";
+@import "@fontsource/inter/latin-400.css";
+@import "@fontsource/inter/latin-500.css";
+@import "@fontsource/inter/latin-600.css";
+@import "@fontsource/inter/latin-700.css";
+@import "@fontsource/plus-jakarta-sans/latin-600.css";
+@import "@fontsource/plus-jakarta-sans/latin-700.css";
+@import "@fontsource/plus-jakarta-sans/latin-800.css";
+
+@source "../components/executive";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:host {
+  display: block;
+}
+
+/* Mirrors the app's <body> typography so the brief inherits exactly what it gets in the app. */
+.wt-brief-host {
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  color: #22242b;
+  line-height: 1.5;
+}
+.wt-brief-host.dark {
+  color: #f1f5f9;
+}
+
+/* Same print behaviour as the app: freeze motion so nothing prints mid-animation. */
+@media print {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

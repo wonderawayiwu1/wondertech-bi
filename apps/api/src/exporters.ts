@@ -10,6 +10,14 @@ import { store, newId, getUploadsDir } from './store.js';
 import { runRawSql, getAllTableSchemas, quoteIdent, executeStatement, isUsableRelationship, pickFactTable, measureAggregation } from './duckdb.js';
 import { runDashboardFilteredSql } from './queryEngine.js';
 import { selectSmartWorkspaceSlicers } from './aiAnalyst.js';
+import {
+  EXECUTIVE_BRIEF_EXPORT_CSS,
+  EXECUTIVE_BRIEF_EXPORT_JS,
+  renderExecutiveBriefExportHtml,
+  resolveExportBrief
+} from './executiveBriefExportHtml.js';
+import { briefBundleScriptTag, briefMountData, scriptJson } from './briefStandaloneEmbed.js';
+import { dashboardBundleScriptTag, geoManifestFor } from './dashboardStandaloneEmbed.js';
 
 let cachedEchartsBundle: string | null = null;
 
@@ -78,6 +86,10 @@ interface OfflineDashboardBundle {
   cardData: Record<string, OfflineCardPayload>;
   geoMaps: Record<string, unknown>;
   palettes: typeof COLOR_PALETTES;
+  /** Saved questions behind the cards (titles, subtitles, calculation lineage) for the React dashboard. */
+  questions?: SavedQuestion[];
+  /** Manifest entries for the embedded map packs. */
+  geoManifest?: { id: string; file: string; regions: string[] }[];
 }
 
 /** Load any GeoJSON map packs referenced by map cards (or auto-matched by region names) so maps work 100% offline! */
@@ -396,10 +408,15 @@ export async function generateOfflineInteractiveHtml(
     slicerOptions,
     cardData,
     geoMaps,
-    palettes: COLOR_PALETTES
+    palettes: COLOR_PALETTES,
+    questions: store.data.questions.filter((q) => dashboard.pages.some((p) => p.cards.some((c) => c.questionId === q.id)) && q.workspaceId === workspaceId),
+    geoManifest: geoManifestFor(Object.keys(geoMaps))
   };
 
-  const echartsJs = getInlineEchartsJs();
+  // The app's own dashboard (React) renders the export when its bundle is built; it carries its own charting
+  // library, so the legacy renderer's ECharts copy is only inlined as a fallback.
+  const dashboardBundleTag = dashboardBundleScriptTag();
+  const echartsJs = dashboardBundleTag ? '' : getInlineEchartsJs();
   const payloadJson = JSON.stringify(bundle);
   const isEncrypted = Boolean(options?.password && options.password.trim().length > 0);
   const embeddedPayload = isEncrypted
@@ -647,7 +664,9 @@ export async function generateOfflineInteractiveHtml(
       .card, .exec-box, .hero-banner { break-inside: avoid !important; page-break-inside: avoid !important; box-shadow: none !important; }
       .tbl-wrap { max-height: none !important; overflow: visible !important; }
     }
+    ${EXECUTIVE_BRIEF_EXPORT_CSS}
   </style>
+  ${dashboardBundleTag || briefBundleScriptTag()}
 </head>
 <body>
   <div id="lock-screen" class="lock-screen" style="display:none;">
@@ -661,6 +680,7 @@ export async function generateOfflineInteractiveHtml(
     </div>
   </div>
 
+  <div id="wt-dashboard-root" style="display:none;"></div>
   <div id="app" style="display:none;">
     <header class="topbar">
       <div class="brand">
@@ -1382,7 +1402,7 @@ export async function generateOfflineInteractiveHtml(
 
       // Show Executive Intelligence Brief on first / landing page
       const execBox = document.getElementById('exec-box');
-      if (execBox) execBox.style.display = (BUNDLE.dashboard.executiveSummary && (ACTIVE_PAGE === 0 || page.kind === 'landing')) ? 'block' : 'none';
+      if (execBox) execBox.style.display = ((BUNDLE.dashboard.executiveBrief || BUNDLE.dashboard.executiveSummary) && (ACTIVE_PAGE === 0 || page.kind === 'landing')) ? 'block' : 'none';
 
       // Slicers + What-If + Show All Data (Details)
       const slicerEl = document.getElementById('slicer-bar');
@@ -1818,6 +1838,13 @@ export async function generateOfflineInteractiveHtml(
     function boot(bundle) {
       BUNDLE = bundle;
       document.getElementById('lock-screen').style.display = 'none';
+      // Same dashboard UI as the app (React DashboardPage, read-only, embedded data); legacy renderer is the fallback.
+      if (window.WTDashboard) {
+        const root = document.getElementById('wt-dashboard-root');
+        root.style.display = 'block';
+        if (window.WTDashboard.mount(root, bundle)) return;
+        root.style.display = 'none';
+      }
       document.getElementById('app').style.display = 'block';
       document.getElementById('brand-logo').textContent = bundle.branding.logoText || 'WT';
       document.getElementById('dash-title').textContent = bundle.dashboard.name;
@@ -1825,41 +1852,19 @@ export async function generateOfflineInteractiveHtml(
       document.getElementById('row-badge').textContent = '100% Offline Interactive • ' + bundle.totalSourceRows.toLocaleString() + ' source rows';
       document.getElementById('footer-text').textContent = bundle.branding.footerText || 'Delivered with WonderTech BI';
 
-      if (bundle.dashboard.executiveSummary) {
+      if (bundle.dashboard.executiveBrief || bundle.dashboard.executiveSummary) {
         const box = document.getElementById('exec-box');
         box.style.display = 'block';
-        const sentences = splitSentences(bundle.dashboard.executiveSummary);
-        const lead = sentences[0] || bundle.dashboard.executiveSummary;
-        const details = sentences.slice(1);
-        const recIcons = ['trend', 'compass', 'shield'];
-        const recsHtml = (bundle.dashboard.recommendations || []).length
-          ? '<div class="rec-section">' +
-              '<div class="rec-heading font-display">' + iconSvg('bulb', 16, '#d97706') + '<span>Recommended Actions</span></div>' +
-              '<div class="rec-list">' +
-                bundle.dashboard.recommendations.map((r, i) => {
-                  const t = OFFLINE_THEMES[i % 3];
-                  return '<div class="rec-card">' +
-                    '<div class="rec-top">' +
-                      '<span class="rec-pill" style="background:' + t.soft + ';color:' + t.color + ';border-color:' + t.border + ';">Priority 0' + (i + 1) + '</span>' +
-                      iconSvg(recIcons[i % 3], 18, t.color) +
-                    '</div>' +
-                    '<div class="rec-body">' + highlightMetricsHtml(r) + '</div>' +
-                  '</div>';
-                }).join('') +
-              '</div>' +
-            '</div>'
-          : '';
-        box.innerHTML =
-          '<div class="exec-head">' +
-            '<div>' +
-              '<div class="exec-eyebrow">' + iconSvg('sparkles', 14, '#4f46e5') + '<span>Executive Intelligence Brief</span></div>' +
-              '<div class="exec-title font-display">Key Findings &amp; Strategic Takeaways</div>' +
-            '</div>' +
-            (bundle.dashboard.clientSubtitle ? '<span class="pill" style="cursor:default;font-size:11px;">' + escHtml(bundle.dashboard.clientSubtitle) + '</span>' : '') +
-          '</div>' +
-          '<div class="exec-lead">' + highlightMetricsHtml(lead) + '</div>' +
-          (details.length ? '<div class="exec-findings">' + details.map(s => '<div class="exec-finding">' + iconSvg('check', 16, '#059669') + '<span>' + highlightMetricsHtml(s) + '</span></div>').join('') + '</div>' : '') +
-          recsHtml;
+        box.style.padding = '0';
+        box.style.border = 'none';
+        box.style.background = 'transparent';
+        // Same React brief component as the app (standalone bundle in <head>); static HTML only if it is missing.
+        if (window.WTBrief) {
+          window.WTBrief.mount(box, ${scriptJson(briefMountData(dashboard))});
+        } else {
+          box.innerHTML = ${JSON.stringify(renderExecutiveBriefExportHtml(dashboard))};
+          ${EXECUTIVE_BRIEF_EXPORT_JS}
+        }
       }
 
       document.getElementById('theme-btn').onclick = () => {
@@ -1917,10 +1922,36 @@ export async function generateDashboardExcelWorkbook(
     { Field: 'Client', Value: dashboard.clientSubtitle || '' },
     { Field: 'Prepared By', Value: store.data.branding.freelancerName },
     { Field: 'Exported At', Value: new Date().toISOString() },
-    { Field: 'Executive Summary', Value: dashboard.executiveSummary || '' },
+    { Field: 'Executive Summary', Value: dashboard.executiveBrief?.verdict || dashboard.executiveSummary || '' },
     ...(dashboard.recommendations || []).map((rec, i) => ({ Field: `Recommendation ${i + 1}`, Value: rec }))
   ];
   XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(summaryRows), 'Executive Summary');
+
+  const resolvedBrief = resolveExportBrief(dashboard);
+  if (resolvedBrief && (resolvedBrief.findings.length > 0 || resolvedBrief.actions.length > 0)) {
+    if (resolvedBrief.findings.length > 0) {
+      const findingRows = resolvedBrief.findings.map((f) => ({
+        Pillar: f.pillar || 'drivers',
+        Title: f.title || '',
+        Finding: f.text || ''
+      }));
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(findingRows), 'Deep Findings');
+    }
+    if (resolvedBrief.actions.length > 0) {
+      const actionRows = resolvedBrief.actions.map((a) => ({
+        Priority: a.priority,
+        Owner: a.owner || '',
+        Title: a.title,
+        Scope: a.scope || '',
+        Action: a.action,
+        Steps: (a.steps || []).map((s, i) => `${i + 1}. ${s}`).join(' | '),
+        DataEvidence: a.rationale || '',
+        ExpectedImpact: a.expectedImpact || '',
+        KPIToTrack: a.kpi || ''
+      }));
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(actionRows), 'Decision Playbook');
+    }
+  }
 
   const usedSheetNames = new Set(['Executive Summary']);
   for (const page of dashboard.pages) {

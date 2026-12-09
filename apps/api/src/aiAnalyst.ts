@@ -19,7 +19,11 @@ import type {
   SemanticSearchHit,
   AIAuditSource,
   SeniorAnalystReport,
-  SeniorAnalystForecast
+  SeniorAnalystForecast,
+  AISummaryAction,
+  ExecutiveBrief,
+  ExecutiveFinding,
+  ExecutiveKpi
 } from '@wondertech/shared';
 import {
   getAllTableSchemas,
@@ -53,6 +57,16 @@ import {
   applyEnrichmentSuggestion
 } from './enrichmentEngine.js';
 import { normalizeAISettings, providerConfig } from './aiProviders.js';
+import {
+  briefText,
+  buildDeterministicBrief,
+  findingsToBullets,
+  normalizeActions,
+  normalizeFindings,
+  stripMarkdown,
+  type CertifiedFigure,
+  type VisualDigest
+} from './insightEngine.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -1468,6 +1482,24 @@ export async function buildDashboardAndInterpretStage45(
   // Headline metrics from the deterministic engine: the narrative and the KPI cards share these exact values.
   const headline = await headlineSnapshot(session.workspaceId, model, finalItems);
 
+  // Structured decision-grade brief (findings by pillar + prioritised playbook) from the same verified inputs.
+  const briefVisuals: VisualDigest[] = finalItems
+    .filter((it) => it.verified && (it.previewRows || []).length > 0)
+    .map((it) => ({
+      title: it.title,
+      chartType: it.chartType,
+      rows: it.previewRows || [],
+      columns: Object.keys(it.previewRows?.[0] || {}).map((name) => ({ name, type: '' }))
+    }));
+  const decisionBrief = await synthesizeExecutiveBrief({
+    workspaceId: session.workspaceId,
+    title: dashboardName || 'Executive AI Report',
+    certified: (headline?.results || []).map((r) => ({ id: r.id, name: r.name, value: r.value, formatted: r.formatted, unit: r.unit })),
+    visuals: briefVisuals,
+    context: session.clientBrief
+  });
+  if (decisionBrief.notes.length > 0) session.notes = [...(session.notes || []), ...decisionBrief.notes];
+
   // Generate grounded Executive Summary & Recommendations strictly from verified query outputs
   let executiveSummary = '';
   let recommendations: string[] = [];
@@ -1495,15 +1527,21 @@ export async function buildDashboardAndInterpretStage45(
         [
           {
             role: 'system',
-            content: `You are a Principal Freelance Data Analyst writing the executive report for a client.
-Use ONLY the exact numbers present in the certified metrics and verified DuckDB results provided — copy them as given. Never invent, recompute or round figures differently, and never add outside knowledge (people, events, causes) that is not in the data.
-Headline figures (orders, sales, refunds, rates, marketing efficiency) MUST come from "Certified Metrics".
-Separate observed facts from possible explanations: describe patterns as observations; never claim one thing caused another (e.g. marketing spend caused sales) — say "may be related" and recommend how to test it.
+            content: `You are a Principal Management Consultant & Senior Data Analyst writing a decision-grade executive brief for leadership.
+Use ONLY the exact numbers present in the certified metrics and verified DuckDB results provided — copy them verbatim. Never invent, recompute or round figures differently, and never add outside knowledge not in the data.
+Headline figures (orders, sales, refunds, rates, margin, AOV) MUST come from "Certified Metrics".
+Separate observed facts from possible explanations: describe patterns as observations; never claim one thing caused another — say "associated with" or "may be related" and recommend how to validate it.
+Do NOT use raw markdown syntax (#, **, __) in strings.
 Return ONLY valid JSON:
 {
-  "executiveSummary": "2-4 sentence executive takeaway citing exact numbers",
-  "recommendations": ["Actionable recommendation 1", "Actionable recommendation 2", "Actionable recommendation 3"],
-  "itemInsights": { "<title>": "1-2 sentence sharp insight citing numbers" }
+  "executiveSummary": "3-5 sentence detailed executive brief synthesizing overall scale, profitability/margin health, top revenue/profit drivers, and key risks/leakage citing exact numbers.",
+  "recommendations": [
+    "Priority Action 1 (Revenue & Growth Lever): Specific decision to take, which top/underperforming segment or category to target, exact supporting figures, and measurable next step.",
+    "Priority Action 2 (Margin & Cost/Discount Optimization): Specific pricing, discount, or cost-mix action grounded in the margin/discount figures.",
+    "Priority Action 3 (Risk, Returns & Retention Control): Specific operational audit or intervention grounded in return/refund/churn figures.",
+    "Priority Action 4 (Execution & Monitoring Cadence): Specific KPI threshold, segment drill-down, or experiment leadership should track."
+  ],
+  "itemInsights": { "<title>": "2-sentence sharp analytical insight citing exact top/bottom figures and business implication" }
 }`
           },
           {
@@ -1513,13 +1551,51 @@ Return ONLY valid JSON:
         ],
         true
       );
-      const parsed = extractJsonBlock<{
+      let parsed = extractJsonBlock<{
         executiveSummary?: string;
         recommendations?: string[];
         itemInsights?: Record<string, string>;
       }>(narrRaw);
-      // Every number the AI quotes must exist in the validated results, otherwise the narrative is rejected.
-      const unsupported = findUnsupportedNumbers(`${parsed.executiveSummary || ''} ${(parsed.recommendations || []).join(' ')}`, allowedNumbers);
+      // Every number the AI quotes must exist in the validated results; if unsupported figures appear, auto-retry once with explicit feedback.
+      let unsupported = findUnsupportedNumbers(`${parsed.executiveSummary || ''} ${(parsed.recommendations || []).join(' ')}`, allowedNumbers);
+      if (unsupported.length > 0) {
+        try {
+          const retryRaw = await callOpenAICompatible(
+            aiCfg,
+            [
+              {
+                role: 'system',
+                content: `You are a Principal Freelance Data Analyst correcting an executive report.
+Your previous draft included figures not present in the validated DuckDB results: ${unsupported.slice(0, 8).join(', ')}.
+Rewrite the executiveSummary and recommendations using ONLY exact numbers copied verbatim from "Certified Metrics" and "Verified DuckDB Results". Do NOT perform mental arithmetic, do NOT invent totals/differences, and remove all unsupported figures.
+Return ONLY valid JSON:
+{
+  "executiveSummary": "2-4 sentence executive takeaway citing only exact provided numbers",
+  "recommendations": ["Actionable recommendation 1", "Actionable recommendation 2", "Actionable recommendation 3"]
+}`
+              },
+              {
+                role: 'user',
+                content: `Previous draft:\n${JSON.stringify({ executiveSummary: parsed.executiveSummary, recommendations: parsed.recommendations }, null, 2)}\n\nCertified Metrics:\n${JSON.stringify(certifiedDigest, null, 2)}\n\nVerified DuckDB Results:\n${JSON.stringify(dataDigest, null, 2)}`
+              }
+            ],
+            true
+          );
+          const retried = extractJsonBlock<{ executiveSummary?: string; recommendations?: string[] }>(retryRaw);
+          const retryUnsupported = findUnsupportedNumbers(
+            `${retried.executiveSummary || ''} ${(retried.recommendations || []).join(' ')}`,
+            allowedNumbers
+          );
+          if (retryUnsupported.length === 0 && retried.executiveSummary) {
+            parsed = { ...parsed, executiveSummary: retried.executiveSummary, recommendations: retried.recommendations || parsed.recommendations };
+            unsupported = [];
+          } else {
+            unsupported = retryUnsupported.length > 0 ? retryUnsupported : unsupported;
+          }
+        } catch {
+          // Keep original unsupported list and fall back to deterministic summary below
+        }
+      }
       if (unsupported.length > 0) {
         session.notes = [
           ...(session.notes || []),
@@ -1557,15 +1633,46 @@ Return ONLY valid JSON:
         .filter((i) => i.chartType === 'kpi' && i.verified && i.previewRows?.[0])
         .map((i) => `${i.title}: ${Object.values(i.previewRows![0])[0]}`)
         .join(' | ');
-    executiveSummary = `Automated WonderTech BI analysis verified ${finalItems.length} metrics and visualizations across ${schemas.length} dataset table(s) for client brief: "${session.clientBrief.slice(0, 140)}". ${kpiSummaries ? `Headline figures: ${kpiSummaries}.` : ''}`;
-    const hasTrend = finalItems.some((i) => ['line', 'area', 'combo'].includes(i.chartType));
-    recommendations = [
-      'Start with the headline KPI cards, then use the breakdown and detail tables to see which groups drive them.',
-      hasTrend
-        ? 'Investigate spikes and troughs in the trend chart with 1-click Explain Spike/Drop.'
-        : 'Click any bar, slice or row to cross-filter the other visuals on the page.',
-      'Use the slicers at the top of each page to focus the whole report on one segment at a time.'
-    ];
+    const cleanBrief = (session.clientBrief || '')
+      .replace(/^#+\s*/gm, '')
+      .replace(/\*\*|__|`/g, '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 140);
+    executiveSummary = `Verified ${finalItems.length} analytical visuals across ${schemas.length} dataset table(s) for ${cleanBrief || 'the active workspace'}. ${kpiSummaries ? `Headline figures: ${kpiSummaries}.` : ''}`;
+
+    // Build data-driven, decision-grade recommendations directly from certified metrics (never generic UI filler)
+    const vals = headline?.values || {};
+    const fmt = (id: string) => headline?.results.find((r) => r.id === id)?.formatted;
+    const smartRecs: string[] = [];
+    if (vals.net_sales != null && vals.gross_profit != null && vals.gross_margin_pct != null) {
+      smartRecs.push(
+        `Protect & Expand Gross Margin (${fmt('gross_margin_pct')}): With ${fmt('gross_profit')} gross profit on ${fmt('net_sales')} net sales, prioritize inventory allocation and promotional spend toward highest-margin categories and branches while auditing low-margin SKUs.`
+      );
+    }
+    if (vals.discount_amount != null && vals.gross_sales != null && vals.gross_sales > 0) {
+      const discPct = ((vals.discount_amount / vals.gross_sales) * 100).toFixed(2);
+      smartRecs.push(
+        `Optimize Discount Governance (${fmt('discount_amount')} total discounts, ${discPct}% of ${fmt('gross_sales')} gross sales): Segment orders by discount band to identify where discounting drives incremental volume versus eroding margin without lifting order size.`
+      );
+    }
+    if (vals.refunds_total != null && vals.return_rate != null) {
+      smartRecs.push(
+        `Reduce Refund Leakage (${fmt('refunds_total')} across ${fmt('orders_with_returns') || 'returned'} orders, ${fmt('return_rate')} return rate): Drill into return reasons, specific SKUs, and fulfillment branches with above-average return rates to recover net revenue.`
+      );
+    }
+    if (vals.avg_order_value != null && vals.valid_orders != null) {
+      smartRecs.push(
+        `Lift Average Order Value (${fmt('avg_order_value')} across ${fmt('valid_orders')} completed orders): Introduce targeted cross-sell bundles and tiered loyalty thresholds for repeat customers in top-performing channels to compound revenue per order.`
+      );
+    }
+    // Fill from the decision engine's data-driven actions (named scope + evidence), never UI instructions.
+    for (const a of decisionBrief.actions) {
+      if (smartRecs.length >= 4) break;
+      if (smartRecs.some((r) => r.startsWith(a.title))) continue;
+      smartRecs.push(`${a.title}${a.scope ? ` (${a.scope})` : ''}: ${a.action} Evidence: ${a.rationale}`);
+    }
+    recommendations = smartRecs.slice(0, 4);
   }
 
   // Save every approved item as a SavedQuestion & assemble a clean Multi-Page Dashboard!
@@ -1726,6 +1833,18 @@ Return ONLY valid JSON:
     palette: 'powerbi',
     executiveSummary,
     recommendations,
+    executiveBrief: {
+      headline: decisionBrief.headline,
+      verdict: decisionBrief.verdict,
+      findings: decisionBrief.findings,
+      actions: decisionBrief.actions,
+      kpis: decisionBrief.kpis,
+      providerUsed: decisionBrief.providerUsed,
+      verified: decisionBrief.verified,
+      generatedAt: now,
+      source: 'autopilot',
+      visualCount: finalItems.length
+    },
     pages,
     ...(headline
       ? {
@@ -2749,7 +2868,11 @@ IMPORTANT:
       }
 
       if (!result) throw new Error('Query failed after repair attempts');
-      thinkingSteps.push(`Verified query in DuckDB (${result.rowCount} rows in ${result.executionMs}ms).`);
+      if (guarded.safe) {
+        thinkingSteps.push(`Verified query in DuckDB (${result.rowCount} rows in ${result.executionMs}ms).`);
+      } else {
+        thinkingSteps.push(`Executed query in DuckDB (${result.rowCount} rows in ${result.executionMs}ms) — UNVERIFIED: ${guarded.fanoutIssues.join('; ')}`);
+      }
       const baseCfg = inferBestChartConfig(title, result.columns, result.rows, preferredChart);
       const chartConfig: ChartConfig = {
         ...baseCfg,
@@ -2816,6 +2939,8 @@ IMPORTANT:
         thinkingSteps,
         sql: result.sql,
         repaired,
+        verified: guarded.safe,
+        verificationWarnings: guarded.fanoutIssues.length > 0 ? guarded.fanoutIssues : undefined,
         matchedExistingQuestion: matchedExisting ? { id: matchedExisting.id, name: matchedExisting.name, type: matchedExisting.type } : undefined,
         result,
         chartConfig,
@@ -3606,104 +3731,249 @@ Return ONLY valid JSON:
 // One-Click AI Summaries (Chart or Dashboard — Screenshot 10)
 // ============================================================================
 
+export interface BriefSynthesisInput {
+  workspaceId: string;
+  title: string;
+  certified: CertifiedFigure[];
+  visuals: VisualDigest[];
+  /** Business context (e.g. the client brief) — used for framing only, never as a source of figures. */
+  context?: string;
+}
+
+export interface BriefSynthesisResult {
+  headline: string;
+  verdict: string;
+  findings: ExecutiveFinding[];
+  actions: AISummaryAction[];
+  kpis: ExecutiveKpi[];
+  providerUsed: string;
+  verified: boolean;
+  notes: string[];
+}
+
+const DECISION_BRIEF_SCHEMA = `Return ONLY valid JSON:
+{
+  "headline": "One sentence: the single most important conclusion, citing the primary verified figure.",
+  "verdict": "2-3 sentences: overall business health, the biggest win, and the biggest risk, with exact figures.",
+  "findings": [
+    { "pillar": "scale | profitability | drivers | risk", "title": "Short finding headline (max 8 words)", "text": "What happened (exact verified figure) + where it is concentrated (named category/branch/region/channel/period from the rows) + so what (business implication)." }
+  ],
+  "actions": [
+    {
+      "title": "3-6 word decision",
+      "priority": "Critical | High | Medium | Strategic",
+      "owner": "Owning function, e.g. Pricing & Commercial, Operations & Fulfillment, Category Management, Finance, Marketing, Retention & CRM",
+      "scope": "Exact target from the data: a named category, branch, region, channel, discount tier or period",
+      "action": "The concrete decision leadership should take.",
+      "steps": ["Concrete step 1", "Concrete step 2", "Concrete step 3"],
+      "evidence": "Exact verified figures that justify the action.",
+      "expectedImpact": "The business outcome expected.",
+      "kpi": "The KPI to track."
+    }
+  ]
+}
+Give 4-6 findings covering all four pillars where the data allows, and 3-4 actions ordered by priority.`;
+
+/**
+ * Decision-grade brief for a dashboard or chart. The deterministic engine always runs (diagnostics + fallback);
+ * when an LLM is configured it writes the narrative from the same facts, and every figure it quotes must exist in
+ * the verified inputs (one corrective retry), otherwise the deterministic brief is used.
+ */
+export async function synthesizeExecutiveBrief(input: BriefSynthesisInput): Promise<BriefSynthesisResult> {
+  const det = buildDeterministicBrief({ title: input.title, certified: input.certified, visuals: input.visuals });
+  const deterministic: BriefSynthesisResult = {
+    headline: det.headline,
+    verdict: det.verdict,
+    findings: det.findings,
+    actions: det.actions,
+    kpis: det.kpis,
+    providerUsed: 'WonderBot Decision Engine',
+    verified: true,
+    notes: []
+  };
+  const aiCfg = store.data.aiSettings;
+  if (!isLLMActive(aiCfg) || (input.visuals.length === 0 && input.certified.length === 0)) return deterministic;
+
+  const visualsDigest = input.visuals.slice(0, 16).map((v) => ({
+    title: v.title,
+    chartType: v.chartType,
+    columns: v.columns.map((c) => c.name),
+    rowCount: v.rows.length,
+    rows: v.rows.length > 12 ? [...v.rows.slice(0, 10), ...v.rows.slice(-2)] : v.rows
+  }));
+  const certifiedDigest = input.certified.filter((f) => f.value != null && f.unit !== 'date').map((f) => ({ metric: f.name, value: f.formatted }));
+  const system = `You are a Principal Management Consultant and Senior Data Analyst writing a boardroom-grade decision brief.
+Rules:
+- Use ONLY figures that appear verbatim in "Certified Metrics", "Computed Diagnostics" or "Verified Visual Results". Never compute new totals, differences or percentages yourself, never estimate, never round differently.
+- Every finding must name WHERE the effect is concentrated (a specific category, branch, region, channel, product or period taken from the rows) and WHY it matters for the business.
+- Every action must be a business decision with a named target scope, owner, quantified evidence, expected impact and KPI. Never give dashboard/UI instructions (no "click", "cross-filter", "use the slicers", "drill down", "open the KPI cards").
+- Describe associations, not causes, unless the data proves causation.
+- Plain text only: no markdown (#, **, __, backticks, bullet symbols) and no pipe-separated lists.
+${DECISION_BRIEF_SCHEMA}`;
+  const user = `Report: ${input.title}${input.context ? `\nBusiness context (framing only, not a source of figures): ${stripMarkdown(input.context).slice(0, 1500)}` : ''}
+
+Certified Metrics (semantic engine, validated):
+${JSON.stringify(certifiedDigest, null, 1)}
+
+Computed Diagnostics (deterministic, verified):
+${det.factSheet.map((l) => `- ${l}`).join('\n')}
+
+Verified Visual Results (DuckDB):
+${JSON.stringify(visualsDigest, null, 1)}`;
+
+  const providerUsed = `${aiCfg.provider} (${aiCfg.model})`;
+  const parse = (raw: string) => {
+    const p = extractJsonBlock<{ headline?: unknown; verdict?: unknown; findings?: unknown; actions?: unknown }>(raw);
+    return {
+      headline: stripMarkdown(p.headline).slice(0, 220),
+      verdict: stripMarkdown(p.verdict).slice(0, 700),
+      findings: normalizeFindings(p.findings),
+      actions: normalizeActions(p.actions)
+    };
+  };
+  const usable = (b: ReturnType<typeof parse>) => b.verdict.length > 20 && b.findings.length >= 3 && b.actions.length >= 2;
+  try {
+    let draft = parse(await callOpenAICompatible(aiCfg, [{ role: 'system', content: system }, { role: 'user', content: user }], true));
+    let unsupported = usable(draft) ? findUnsupportedNumbers(briefText(draft), det.allowedNumbers) : [];
+    if (usable(draft) && unsupported.length > 0) {
+      const retry = parse(
+        await callOpenAICompatible(
+          aiCfg,
+          [
+            { role: 'system', content: `${system}\nYour previous draft quoted figures that are not in the verified inputs: ${unsupported.slice(0, 10).join(', ')}. Rewrite it using only figures copied verbatim from the inputs.` },
+            { role: 'user', content: `${user}\n\nPrevious draft:\n${JSON.stringify(draft).slice(0, 6000)}` }
+          ],
+          true
+        )
+      );
+      if (usable(retry)) {
+        draft = retry;
+        unsupported = findUnsupportedNumbers(briefText(retry), det.allowedNumbers);
+      }
+    }
+    if (!usable(draft)) {
+      deterministic.notes.push('AI brief was incomplete; used the deterministic decision engine.');
+      return deterministic;
+    }
+    if (unsupported.length > 0) {
+      deterministic.notes.push(`AI brief quoted figures not found in the verified results (${unsupported.slice(0, 6).join(', ')}); used the deterministic decision engine.`);
+      return deterministic;
+    }
+    return {
+      headline: draft.headline || det.headline,
+      verdict: draft.verdict,
+      findings: draft.findings,
+      actions: draft.actions,
+      kpis: det.kpis,
+      providerUsed,
+      verified: true,
+      notes: []
+    };
+  } catch (err) {
+    deterministic.notes.push(`AI brief failed (${err instanceof Error ? err.message : String(err)}); used the deterministic decision engine.`);
+    return deterministic;
+  }
+}
+
+/** Certified headline metrics for a workspace (empty when the semantic model has none or computation fails). */
+export async function certifiedFiguresForWorkspace(workspaceId: string): Promise<CertifiedFigure[]> {
+  try {
+    const model = await getSemanticModel(workspaceId);
+    const comp = await headlineSnapshot(workspaceId, model, []);
+    return (comp?.results || []).map((r) => ({ id: r.id, name: r.name, value: r.value, formatted: r.formatted, unit: r.unit }));
+  } catch {
+    return [];
+  }
+}
+
+/** Older callers send one flat row list with a "visual" column: split it back into one digest per visual. */
+function visualsFromFlatRows(title: string, rows: Record<string, unknown>[], columns: { name: string; type: string }[]): VisualDigest[] {
+  if (rows.length === 0) return [];
+  if (!rows.some((r) => typeof r.visual === 'string')) return [{ title, rows, columns }];
+  const groups = new Map<string, Record<string, unknown>[]>();
+  for (const r of rows) {
+    const { visual, ...rest } = r;
+    const key = String(visual ?? title);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key)!.push(rest);
+  }
+  return [...groups.entries()].map(([t, rs]) => {
+    const names = [...new Set(rs.flatMap((r) => Object.keys(r).filter((k) => r[k] !== undefined)))];
+    return { title: t, rows: rs, columns: names.map((name) => ({ name, type: '' })) };
+  });
+}
+
+/** Builds and stores a fresh structured brief for a dashboard from its live visuals and certified metrics. */
+export async function generateDashboardExecutiveBrief(dashboardId: string, userEmail?: string): Promise<ExecutiveBrief> {
+  const dash = store.data.dashboards.find((d) => d.id === dashboardId);
+  if (!dash) throw new Error('Dashboard not found.');
+  const started = performance.now();
+  const visuals: VisualDigest[] = [];
+  for (const page of dash.pages || []) {
+    for (const card of page.cards || []) {
+      if (visuals.length >= 20) break;
+      const q = store.data.questions.find((x) => x.id === card.questionId && x.workspaceId === dash.workspaceId);
+      if (!q?.sql) continue;
+      try {
+        const res = await runRawSql(dash.workspaceId, q.sql, { maxRows: 60 });
+        visuals.push({ title: card.title || q.name, chartType: q.chartConfig?.chartType, rows: res.rows, columns: res.columns });
+      } catch {
+        // a broken visual is skipped; it cannot contribute verified figures
+      }
+    }
+  }
+  const certified = await certifiedFiguresForWorkspace(dash.workspaceId);
+  const out = await synthesizeExecutiveBrief({ workspaceId: dash.workspaceId, title: dash.name, certified, visuals, context: dash.description });
+  recordAIAudit({ workspaceId: dash.workspaceId, userEmail, source: 'summary', prompt: `Executive brief: ${dash.name}`, provider: out.providerUsed, latencyMs: performance.now() - started });
+  const brief: ExecutiveBrief = {
+    headline: out.headline,
+    verdict: out.verdict,
+    findings: out.findings,
+    actions: out.actions,
+    kpis: out.kpis,
+    providerUsed: out.providerUsed,
+    verified: out.verified,
+    generatedAt: new Date().toISOString(),
+    source: 'regenerated',
+    visualCount: visuals.length
+  };
+  dash.executiveBrief = brief;
+  dash.updatedAt = brief.generatedAt;
+  store.save();
+  return brief;
+}
+
+// ============================================================================
+// One-Click AI Summaries (Chart or Dashboard)
+// ============================================================================
+
 export async function summarizeDataWithAI(
   workspaceId: string,
   title: string,
   rows: Record<string, unknown>[],
   columns: { name: string; type: string }[],
-  userEmail?: string
+  userEmail?: string,
+  opts: { visuals?: VisualDigest[]; certified?: CertifiedFigure[]; scopeNote?: string } = {}
 ): Promise<AISummaryResponse> {
   const started = performance.now();
-  const aiCfg = store.data.aiSettings;
-
-  if (isLLMActive(aiCfg) && rows.length > 0) {
-    try {
-      const providerUsed = `${aiCfg.provider} (${aiCfg.model})`;
-      const raw = await callOpenAICompatible(
-        aiCfg,
-        [
-          {
-            role: 'system',
-            content: `You generate concise Metabase-style "One-click AI summaries". Use ONLY exact numbers in the provided rows.
-Return ONLY JSON: {"headline": "1 crisp headline", "bullets": ["Bullet 1 with bold lead", "Bullet 2", "Bullet 3", "Actionable takeaway"]}`
-          },
-          {
-            role: 'user',
-            content: `Chart/Dashboard: ${title}\nData:\n${summarizeResultForPrompt(rows, columns)}`
-          }
-        ],
-        true
-      );
-      const parsed = extractJsonBlock<{ headline?: string; bullets?: string[] }>(raw);
-      if (parsed.bullets?.length) {
-        recordAIAudit({
-          workspaceId,
-          userEmail,
-          source: 'summary',
-          prompt: `One-click summary: ${title}`,
-          provider: providerUsed,
-          latencyMs: performance.now() - started
-        });
-        return {
-          headline: parsed.headline || `Key takeaways for ${title}`,
-          bullets: parsed.bullets,
-          providerUsed
-        };
-      }
-    } catch {
-      // fall through to deterministic summary
-    }
+  const visuals = opts.visuals && opts.visuals.length > 0 ? opts.visuals : visualsFromFlatRows(title, rows, columns);
+  const certified = opts.certified || [];
+  if (visuals.every((v) => v.rows.length === 0) && certified.length === 0) {
+    return { headline: `Key takeaways for ${title}`, bullets: ['No rows returned for the current filter selection.'], findings: [], actions: [], providerUsed: 'WonderBot Decision Engine', verified: true, generatedAt: new Date().toISOString(), scopeNote: opts.scopeNote };
   }
-
-  // Deterministic grounded summary
-  const bullets: string[] = [];
-  if (rows.length === 0) {
-    bullets.push('No rows returned for the current filter selection.');
-  } else {
-    const numCols = columns.filter((c) => typeof rows[0]?.[c.name] === 'number').map((c) => c.name);
-    const dimCol = columns.find((c) => !numCols.includes(c.name))?.name;
-    const met = numCols[0];
-    if (met && dimCol && rows.length >= 2) {
-      const sorted = [...rows].sort((a, b) => (Number(b[met]) || 0) - (Number(a[met]) || 0));
-      const total = sorted.reduce((acc, r) => acc + (Number(r[met]) || 0), 0);
-      const top = sorted[0];
-      const second = sorted[1];
-      const bottom = sorted[sorted.length - 1];
-      const topVal = Number(top[met]) || 0;
-      const share = total > 0 ? Math.round((topVal / total) * 1000) / 10 : 0;
-      bullets.push(
-        `${top[dimCol]} leads with ${topVal.toLocaleString()} (${share}% of total ${Math.round(total).toLocaleString()} across ${rows.length} groups).`
-      );
-      if (second) {
-        bullets.push(
-          `${second[dimCol]} ranks #2 at ${(Number(second[met]) || 0).toLocaleString()}, trailing the leader by ${Math.round(topVal - (Number(second[met]) || 0)).toLocaleString()}.`
-        );
-      }
-      bullets.push(
-        `${bottom[dimCol]} trails at ${(Number(bottom[met]) || 0).toLocaleString()} — lowest among analyzed segments.`
-      );
-      bullets.push(
-        `Focus growth & retention efforts on top contributors (${top[dimCol]}${second ? ` and ${second[dimCol]}` : ''}) while auditing underperforming segments.`
-      );
-    } else if (met) {
-      const val = Number(rows[0][met]) || 0;
-      bullets.push(`Headline ${prettyName(met)} stands at ${val.toLocaleString()}.`);
-    }
-  }
-
-  recordAIAudit({
-    workspaceId,
-    userEmail,
-    source: 'summary',
-    prompt: `One-click summary: ${title}`,
-    provider: 'WonderBot Instant Summary',
-    latencyMs: performance.now() - started
-  });
-
+  const out = await synthesizeExecutiveBrief({ workspaceId, title, certified, visuals });
+  recordAIAudit({ workspaceId, userEmail, source: 'summary', prompt: `One-click summary: ${title}`, provider: out.providerUsed, latencyMs: performance.now() - started });
   return {
-    headline: `Key takeaways for ${title}`,
-    bullets,
-    providerUsed: 'WonderBot Instant Summary'
+    headline: out.headline,
+    verdict: out.verdict,
+    bullets: findingsToBullets(out.findings),
+    findings: out.findings,
+    actions: out.actions,
+    kpis: out.kpis,
+    providerUsed: out.providerUsed,
+    verified: out.verified,
+    generatedAt: new Date().toISOString(),
+    scopeNote: opts.scopeNote
   };
 }
 
@@ -4120,7 +4390,7 @@ function applyCertification(item: AgentPlanItem, state: CertificationState): Age
 /** Headline metrics for the executive summary: certified metrics used on the dashboard plus the core set. */
 async function headlineSnapshot(workspaceId: string, model: SemanticModel, items: AgentPlanItem[]): Promise<MetricComputation | undefined> {
   if (model.metrics.length === 0) return undefined;
-  const core = ['valid_orders', 'units_sold', 'gross_sales', 'discount_amount', 'net_sales', 'avg_order_value', 'refunds_total', 'net_sales_after_refunds', 'orders_with_returns', 'return_rate', 'marketing_spend', 'marketing_efficiency', 'gross_margin_pct', 'items_below_reorder'];
+  const core = ['valid_orders', 'units_sold', 'gross_sales', 'discount_amount', 'net_sales', 'avg_order_value', 'refunds_total', 'net_sales_after_refunds', 'orders_with_returns', 'return_rate', 'marketing_spend', 'marketing_efficiency', 'gross_profit', 'gross_margin_pct', 'items_below_reorder'];
   const used = items.map((i) => i.calculation?.metricId).filter(Boolean) as string[];
   const ids = [...new Set([...used, ...core])].filter((id) => model.metrics.some((m) => m.id === id));
   try {
@@ -4130,18 +4400,33 @@ async function headlineSnapshot(workspaceId: string, model: SemanticModel, items
   }
 }
 
-/** Guard for AI Analyst SQL: mandatory metric filters + fan-out detection (returns warnings for the answer). */
-export async function guardAnalystSql(workspaceId: string, sql: string, question: string): Promise<{ sql: string; warnings: string[] }> {
+/** Guard for AI Analyst SQL: mandatory metric filters + fan-out & grain-safety detection. */
+export async function guardAnalystSql(
+  workspaceId: string,
+  sql: string,
+  question: string
+): Promise<{ sql: string; warnings: string[]; safe: boolean; fanoutIssues: string[] }> {
   try {
     const model = await getSemanticModel(workspaceId);
     const warnings: string[] = [];
+    const fanoutIssues: string[] = [];
     const enforced = enforceMandatoryFilters(model, sql, question);
     if (enforced.changed && enforced.reason) warnings.push(enforced.reason);
     const fanout = await detectJoinFanout(workspaceId, enforced.sql, model);
-    for (const f of fanout) warnings.push(`Possible double counting: ${f.detail}`);
-    return { sql: enforced.sql, warnings };
+    for (const f of fanout) {
+      const msg = `Possible double counting: ${f.detail}`;
+      warnings.push(msg);
+      fanoutIssues.push(f.detail);
+    }
+    // Catch broken unit-cost aggregation anti-pattern: SUM(unit_cost) without multiplying by quantity
+    if (/\bSUM\s*\(\s*(?:[a-zA-Z_][a-zA-Z0-9_]*\.)?"?unit_cost"?\s*\)/i.test(enforced.sql)) {
+      const msg = 'Detected SUM(unit_cost) without multiplying by quantity. Line-level COGS must be SUM(quantity * unit_cost) at transaction grain.';
+      warnings.push(`Possible double counting / grain error: ${msg}`);
+      fanoutIssues.push(msg);
+    }
+    return { sql: enforced.sql, warnings, safe: fanoutIssues.length === 0, fanoutIssues };
   } catch {
-    return { sql, warnings: [] };
+    return { sql, warnings: [], safe: true, fanoutIssues: [] };
   }
 }
 

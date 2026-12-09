@@ -2,6 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { Lock, Printer, FilterX, Sun, Moon, Download, Code2, Sparkles, Table2 } from 'lucide-react';
 import type { BrandingSettings, Dashboard, SavedQuestion, QueryResult } from '@wondertech/shared';
 import { VisualRenderer } from '../visuals/VisualRenderer';
+import { ExecutiveBriefPanel } from '../components/executive/ExecutiveIntelligence';
+import { briefForDashboard } from '../components/executive/richText';
 
 interface PublicSharePageProps {
   token: string;
@@ -301,12 +303,17 @@ export const PublicSharePage: React.FC<PublicSharePageProps> = ({ token }) => {
             ))}
           </div>
 
-          {dashboard.executiveSummary && (
-            <div className="rounded-2xl border border-blue-500/30 bg-blue-600/10 p-4 text-sm">
-              <div className="text-xs font-bold uppercase text-cyan-400 mb-1">Executive Summary</div>
-              <p>{dashboard.executiveSummary}</p>
-            </div>
-          )}
+          {(() => {
+            const sharedBrief = briefForDashboard(dashboard);
+            if (!sharedBrief || (activePageIdx !== 0 && page.kind !== 'landing')) return null;
+            return (
+              <ExecutiveBriefPanel
+                brief={sharedBrief}
+                reportTitle={dashboard.name}
+                subtitle={dashboard.clientSubtitle}
+              />
+            );
+          })()}
 
           {page.slicers.length > 0 && (
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 flex flex-wrap items-center gap-4 no-print">

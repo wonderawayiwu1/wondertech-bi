@@ -260,6 +260,43 @@ export interface TableRelationship {
   /** Set by validation: false when the target key is not unique (join would duplicate / inflate totals). */
   valid?: boolean;
   warning?: string;
+  /** Composite join key pairs when relationship spans multiple columns (e.g. branch_id + product_id). */
+  compositeKeys?: { fromColumn: string; toColumn: string }[];
+  /** Deterministic confidence score (0-100) computed from uniqueness, overlap, type compatibility & semantics. */
+  confidence?: number;
+  /** Lifecycle status distinguishing detected, accepted, manual, invalid, and ambiguous relationships. */
+  status?: 'detected' | 'accepted' | 'manual' | 'invalid' | 'ambiguous' | 'rejected' | 'ignored';
+  /** Candidate strength tier for grouped discovery presentation. */
+  tier?: 'strong' | 'probable' | 'possible' | 'ambiguous' | 'invalid';
+  /** Discovery strategies that produced evidence for this relationship. */
+  strategies?: ('identifier' | 'exact_name' | 'similar_name' | 'value_overlap' | 'semantic' | 'composite')[];
+  /** Suggested bridge table when a many-to-many relationship is detected. */
+  bridgeTable?: string;
+  /** Detailed deterministic profiling evidence supporting this relationship. */
+  evidence?: {
+    fromUniquePct: number;
+    toUniquePct: number;
+    fromNullCount: number;
+    toNullCount: number;
+    matchedKeys: number;
+    unmatchedFromKeys: number;
+    unmatchedToKeys: number;
+    overlapPercent: number;
+    exactOverlapPercent?: number;
+    normalizedOverlapPercent?: number;
+    normalizedMatchedKeys?: number;
+    nameSimilarity?: number;
+    semanticSimilarity?: number;
+    typeCompatible?: boolean;
+    sampled?: boolean;
+    requiresNormalization?: boolean;
+    matchedSamples?: string[];
+    unmatchedFromSamples?: string[];
+    unmatchedToSamples?: string[];
+    avgChildrenPerParent?: number;
+    fanOutRisk: 'none' | 'low' | 'medium' | 'high' | 'critical';
+    recommendation: string;
+  };
 }
 
 export interface CalculatedMeasure {
@@ -578,6 +615,8 @@ export interface Dashboard {
   pages: DashboardPage[];
   executiveSummary?: string;
   recommendations?: string[];
+  /** Structured decision-grade brief (findings by pillar, prioritised playbook). Absent on older dashboards. */
+  executiveBrief?: ExecutiveBrief;
   /** Certified headline metrics the executive summary was written from (identical to the KPI cards). */
   metricSnapshot?: {
     computedAt: string;
@@ -869,6 +908,8 @@ export interface AskAIResponse {
   thinkingSteps?: string[];
   sql: string;
   repaired?: boolean;
+  verified?: boolean;
+  verificationWarnings?: string[];
   chartOnlyChange?: boolean;
   matchedExistingQuestion?: { id: string; name: string; type: 'question' | 'dashboard' };
   result: QueryResult;
@@ -887,10 +928,73 @@ export interface SqlDebugResponse {
   providerUsed: string;
 }
 
+/** Analytical pillar a finding belongs to (drives colour + icon in the Executive Brief). */
+export type InsightPillar = 'scale' | 'profitability' | 'drivers' | 'risk';
+
+export interface ExecutiveFinding {
+  pillar: InsightPillar;
+  /** Short headline, e.g. "Electronics carries the business". Plain text (no markdown). */
+  title: string;
+  /** What happened + where it is concentrated + so what, citing verified figures. Plain text. */
+  text: string;
+}
+
+export interface ExecutiveKpi {
+  id?: string;
+  label: string;
+  value: string;
+  kind?: 'revenue' | 'profit' | 'margin' | 'orders' | 'aov' | 'returns' | 'discount' | 'units' | 'spend' | 'other';
+}
+
+export interface AISummaryAction {
+  title: string;
+  /** Critical = P1, High = P2, Medium/Strategic = P3, Monitor = P4. */
+  priority: 'Critical' | 'High' | 'Medium' | 'Strategic' | 'Monitor';
+  /** The decision leadership should take. */
+  action: string;
+  /** Quantified evidence (verified figures). */
+  rationale: string;
+  expectedImpact?: string;
+  /** Owning function, e.g. "Pricing & Commercial". */
+  owner?: string;
+  /** Target scope from the data: category, branch, channel, segment. */
+  scope?: string;
+  /** Concrete execution steps. */
+  steps?: string[];
+  /** KPI to track. */
+  kpi?: string;
+}
+
 export interface AISummaryResponse {
   headline: string;
+  /** Legacy flat findings (always filled for older clients). */
   bullets: string[];
+  actions?: AISummaryAction[];
   providerUsed: string;
+  /** 2-3 sentence verdict: overall health, biggest win, biggest risk. */
+  verdict?: string;
+  findings?: ExecutiveFinding[];
+  kpis?: ExecutiveKpi[];
+  /** True when every figure in the text was checked against verified DuckDB results. */
+  verified?: boolean;
+  generatedAt?: string;
+  /** e.g. "Reflects the current slicer selection". */
+  scopeNote?: string;
+}
+
+/** Structured, decision-grade brief stored on a dashboard (supersedes the flat executiveSummary/recommendations for display). */
+export interface ExecutiveBrief {
+  headline: string;
+  verdict: string;
+  findings: ExecutiveFinding[];
+  actions: AISummaryAction[];
+  kpis: ExecutiveKpi[];
+  providerUsed: string;
+  verified: boolean;
+  generatedAt: string;
+  source: 'autopilot' | 'regenerated' | 'pinned';
+  visualCount?: number;
+  scopeNote?: string;
 }
 
 export interface PrepStep {
@@ -1873,6 +1977,110 @@ export interface AutopilotStalenessReport {
   affectedStepIds: string[];
   requiresReapproval: boolean;
   checkedAt: string;
+}
+
+// ============================================================================
+// Correction Milestone: Semantic Value Standardization, Financial Reconciliation
+// & Persisted Chat-to-Dashboard Analytics
+// ============================================================================
+
+export type StandardizationClassification =
+  | 'exact'
+  | 'formatting'
+  | 'synonym'
+  | 'abbreviation'
+  | 'typo'
+  | 'ambiguous';
+
+export interface StandardizationSuggestion {
+  id: string;
+  originalValue: string;
+  canonicalValue: string;
+  frequency: number;
+  confidence: number; // 0-100
+  classification: StandardizationClassification;
+  autoSafe: boolean;
+  reason: string;
+  dictionaryId?: string;
+}
+
+export interface ColumnStandardizationReport {
+  workspaceId: string;
+  tableName: string;
+  columnName: string;
+  totalRows: number;
+  distinctBefore: number;
+  distinctAfterAuto: number;
+  detectedDictionaryId?: string;
+  suggestions: StandardizationSuggestion[];
+  durationMs: number;
+}
+
+export interface StandardizationDictionary {
+  id: string;
+  workspaceId?: string; // undefined = built-in platform dictionary
+  name: string;
+  domain: string;
+  columnHints: string[];
+  /** canonical -> list of known synonyms / abbreviations / variants */
+  mappings: Record<string, string[]>;
+  protectedDistinctValues?: string[];
+  updatedAt: string;
+}
+
+export interface FinancialReconciliationItem {
+  metricId: string;
+  metricName: string;
+  baseFactValue: number | null;
+  joinedFactValue: number | null;
+  variance: number | null;
+  reconciled: boolean;
+  formula: string;
+  grain: string;
+  notes?: string;
+}
+
+export interface FinancialReconciliationReport {
+  workspaceId: string;
+  factTable: string;
+  currency: string;
+  statusFilterApplied: string;
+  allReconciled: boolean;
+  items: FinancialReconciliationItem[];
+  monthlyProfitCheck?: {
+    months: number;
+    sumMonthlyProfit: number;
+    totalGrossProfit: number;
+    variance: number;
+    reconciled: boolean;
+  };
+  generatedAt: string;
+}
+
+export type SavedChatInsightKind = 'chart' | 'kpi' | 'table' | 'insight' | 'chart_and_insight';
+
+export interface SavedChatInsight {
+  id: string;
+  workspaceId: string;
+  title: string;
+  description?: string;
+  kind: SavedChatInsightKind;
+  mode: 'live' | 'snapshot';
+  originalQuestion: string;
+  sql?: string;
+  chartConfig?: ChartConfig;
+  insightText?: string;
+  snapshotRows?: Record<string, unknown>[];
+  snapshotColumns?: { name: string; type: string }[];
+  sourceTables: string[];
+  verified: boolean;
+  verificationWarnings?: string[];
+  status: 'live' | 'snapshot' | 'stale' | 'failed_refresh';
+  dashboardIds: string[];
+  questionIdsByDashboard?: Record<string, string>;
+  createdAt: string;
+  executedAt: string;
+  updatedAt: string;
 }
 
 export * from './visualSystem.js';

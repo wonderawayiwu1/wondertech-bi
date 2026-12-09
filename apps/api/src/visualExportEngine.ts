@@ -2,13 +2,20 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ExcelJS from 'exceljs';
-import type { DashboardDesignConfig, VisualThemeDefinition } from '@wondertech/shared';
+import type { Dashboard, DashboardDesignConfig, VisualThemeDefinition } from '@wondertech/shared';
 import { BUILT_IN_THEMES, renderInlineIconSvg, resolveSemanticIconId } from '@wondertech/shared';
 import { runRawSql } from './duckdb.js';
 import { store } from './store.js';
 import { getAssetDataUri, readVisualAssetBuffer } from './visualAssetService.js';
 import { getThemeById, recommendVisualDesignForWorkspace } from './visualIntelligenceEngine.js';
 import { clampNumber, isSafeCssColor, safeThemeForRender } from './visualValidation.js';
+import {
+  EXECUTIVE_BRIEF_EXPORT_CSS,
+  EXECUTIVE_BRIEF_EXPORT_JS,
+  renderExecutiveBriefExportHtml,
+  resolveExportBrief
+} from './executiveBriefExportHtml.js';
+import { briefBundleScriptTag, briefMountHtml } from './briefStandaloneEmbed.js';
 
 // ============================================================================
 // WonderTech BI — Unified Visual Export Engine
@@ -60,6 +67,7 @@ interface ResolvedExportContext {
   orgName: string;
   footerText: string;
   executiveSummary: string;
+  dashboard: Dashboard;
   cards: {
     id: string;
     title: string;
@@ -200,6 +208,7 @@ async function resolveExportContext(dashboardId: string, maxRows = HTML_CHART_RO
     orgName,
     footerText,
     executiveSummary: dash.executiveSummary || '',
+    dashboard: dash,
     cards
   };
 }
@@ -214,6 +223,8 @@ function buildThemeCss(ctx: ResolvedExportContext, patternUrl: string | null, or
   return `
     @page { size: A4 ${orientation}; margin: 14mm; }
     * { box-sizing: border-box; }
+    :root { --surface: ${c.surface}; --card: ${c.surface}; --text: ${c.textPrimary}; }
+    ${EXECUTIVE_BRIEF_EXPORT_CSS}
     body {
       margin: 0;
       font-family: ${ctx.theme.typography.fontFamily};
@@ -373,11 +384,12 @@ function buildHtmlDocument(
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>${escapeHtml(ctx.dashboardName)} — ${escapeHtml(ctx.orgName)}</title>
   ${styleBlock}
+  ${briefBundleScriptTag()}
 </head>
 <body>
   <main class="wrap">
     ${coverHtml}
-    ${ctx.executiveSummary ? `<section class="summary"><strong>Executive Summary</strong><p style="margin:6px 0 0;line-height:1.55;">${escapeHtml(ctx.executiveSummary)}</p></section>` : ''}
+    ${briefMountHtml(ctx.dashboard, renderExecutiveBriefExportHtml(ctx.dashboard), { dark: ctx.theme.mode === 'dark' }) || (ctx.executiveSummary ? `<section class="summary"><strong>Executive Summary</strong><p style="margin:6px 0 0;line-height:1.55;">${escapeHtml(ctx.executiveSummary)}</p></section>` : '')}
     <section class="grid">${cardsHtml}</section>
     <footer class="footer">
       <span>${escapeHtml(ctx.footerText)}</span>
@@ -414,6 +426,7 @@ function buildHtmlDocument(
       });
       if (DATA.printMode) setTimeout(function(){ window.print(); }, 450);
     })();
+    ${EXECUTIVE_BRIEF_EXPORT_JS}
   </script>
 </body>
 </html>`;
@@ -791,6 +804,79 @@ export async function exportVisualStyledExcel(
     ws.views = [{ state: 'frozen', ySplit: 1 }];
     if (cols.length > 0) ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: Math.max(1, card.rows.length + 1), column: cols.length } };
   });
+
+  // Dedicated styled Decision Playbook & Deep Findings sheet when structured Executive Brief exists
+  const brief = resolveExportBrief(ctx.dashboard);
+  if (brief && (brief.findings.length > 0 || brief.actions.length > 0)) {
+    const bp = wb.addWorksheet('Decision Playbook');
+    let br = 1;
+    bp.mergeCells(`A${br}:G${br}`);
+    bp.getCell(`A${br}`).value = `Executive Intelligence Brief — ${brief.headline}`;
+    bp.getCell(`A${br}`).font = { size: 14, bold: true, color: { argb: primary } };
+    br += 2;
+    if (brief.verdict) {
+      bp.mergeCells(`A${br}:G${br}`);
+      bp.getCell(`A${br}`).value = brief.verdict;
+      bp.getCell(`A${br}`).alignment = { wrapText: true, vertical: 'top' };
+      bp.getRow(br).height = Math.min(120, 18 * Math.ceil(brief.verdict.length / 110));
+      br += 2;
+    }
+    if (brief.findings.length > 0) {
+      bp.getCell(`A${br}`).value = 'DEEP FINDINGS';
+      bp.getCell(`A${br}`).font = { bold: true, color: { argb: primary } };
+      br++;
+      const fh = bp.getRow(br);
+      ['Pillar', 'Finding Title', 'Detailed Analytical Evidence'].forEach((h, i) => {
+        const cell = fh.getCell(i + 1);
+        cell.value = h;
+        cell.font = { bold: true, color: { argb: onPrimary } };
+        cell.fill = headerFill;
+        cell.border = cellBorder;
+      });
+      br++;
+      for (const f of brief.findings) {
+        const row = bp.getRow(br++);
+        row.values = [f.pillar || 'drivers', f.title || '', f.text || ''];
+        for (let ci = 1; ci <= 3; ci++) {
+          row.getCell(ci).border = cellBorder;
+          row.getCell(ci).alignment = { wrapText: true, vertical: 'top' };
+        }
+      }
+      br++;
+    }
+    if (brief.actions.length > 0) {
+      bp.getCell(`A${br}`).value = 'PRIORITISED DECISION PLAYBOOK';
+      bp.getCell(`A${br}`).font = { bold: true, color: { argb: primary } };
+      br++;
+      const ah = bp.getRow(br);
+      ['Priority', 'Owner', 'Action Title', 'Target Scope', 'Concrete Action & Steps', 'Data Evidence', 'Expected Impact / KPI'].forEach((h, i) => {
+        const cell = ah.getCell(i + 1);
+        cell.value = h;
+        cell.font = { bold: true, color: { argb: onPrimary } };
+        cell.fill = headerFill;
+        cell.border = cellBorder;
+      });
+      br++;
+      for (const a of brief.actions) {
+        const stepsTxt = (a.steps || []).length ? `\nSteps:\n${a.steps!.map((s, si) => `${si + 1}. ${s}`).join('\n')}` : '';
+        const row = bp.getRow(br++);
+        row.values = [
+          a.priority,
+          a.owner || '',
+          a.title,
+          a.scope || '',
+          `${a.action}${stepsTxt}`,
+          a.rationale || '',
+          [a.expectedImpact, a.kpi ? `KPI: ${a.kpi}` : ''].filter(Boolean).join(' | ')
+        ];
+        for (let ci = 1; ci <= 7; ci++) {
+          row.getCell(ci).border = cellBorder;
+          row.getCell(ci).alignment = { wrapText: true, vertical: 'top' };
+        }
+      }
+    }
+    [16, 22, 28, 26, 44, 38, 34].forEach((w, idx) => { bp.getColumn(idx + 1).width = w; });
+  }
 
   const buf = Buffer.from(await wb.xlsx.writeBuffer());
   return {

@@ -16,13 +16,17 @@ import {
   FileSpreadsheet,
   RotateCcw,
   Trash2,
-  Wand2
+  Wand2,
+  MessageSquareText,
+  Plus,
+  RefreshCw
 } from 'lucide-react';
 import type {
   Dashboard,
   DashboardDesignConfig,
   DashboardTemplateDefinition,
   ReportTemplateStyle,
+  SavedChatInsight,
   VisualAssetRecord,
   VisualRecommendation,
   VisualThemeDefinition
@@ -64,7 +68,8 @@ export const DashboardDesignStudio: React.FC<DashboardDesignStudioProps> = ({
   const [templates, setTemplates] = useState<DashboardTemplateDefinition[]>([]);
   const [assets, setAssets] = useState<VisualAssetRecord[]>([]);
   const [assetSearch, setAssetSearch] = useState('');
-  const [leftTab, setLeftTab] = useState<'themes' | 'templates' | 'assets'>('themes');
+  const [leftTab, setLeftTab] = useState<'themes' | 'templates' | 'assets' | 'insights'>('themes');
+  const [chatInsights, setChatInsights] = useState<SavedChatInsight[]>([]);
   const [viewport, setViewport] = useState<'desktop' | 'tablet' | 'mobile'>('desktop');
   const [stylePrompt, setStylePrompt] = useState('');
   const [recommendation, setRecommendation] = useState<VisualRecommendation | null>(null);
@@ -72,17 +77,58 @@ export const DashboardDesignStudio: React.FC<DashboardDesignStudioProps> = ({
 
   const loadCatalog = async () => {
     try {
-      const [tRes, aRes] = await Promise.all([
+      const [tRes, aRes, iRes] = await Promise.all([
         apiFetch<{ themes: VisualThemeDefinition[]; templates: DashboardTemplateDefinition[] }>(
           `/api/v1/workspaces/${workspaceId}/visual/themes`
         ),
-        apiFetch<{ assets: VisualAssetRecord[] }>(`/api/v1/workspaces/${workspaceId}/visual/assets`)
+        apiFetch<{ assets: VisualAssetRecord[] }>(`/api/v1/workspaces/${workspaceId}/visual/assets`),
+        apiFetch<{ insights: SavedChatInsight[] }>(`/api/v1/workspaces/${workspaceId}/chat-insights`).catch(() => ({ insights: [] }))
       ]);
       setThemes(tRes.themes || []);
       setTemplates(tRes.templates || []);
       setAssets(aRes.assets || []);
+      setChatInsights(iRes.insights || []);
     } catch (err) {
       swalToast(err instanceof Error ? err.message : 'Failed to load visual catalog', 'error');
+    }
+  };
+
+  const handlePromoteInsight = async (insightId: string) => {
+    try {
+      const res = await apiFetch<{ alreadyOnDashboard: boolean; insight: SavedChatInsight }>(
+        `/api/v1/workspaces/${workspaceId}/chat-insights/${insightId}/promote`,
+        { method: 'POST', body: JSON.stringify({ dashboardId: dashboard.id }) }
+      );
+      setChatInsights((prev) => prev.map((x) => (x.id === insightId ? res.insight : x)));
+      swalToast(res.alreadyOnDashboard ? 'Already on this dashboard' : 'Added chat insight to dashboard!', 'success');
+    } catch (err) {
+      swalToast(err instanceof Error ? err.message : 'Failed to add insight', 'error');
+    }
+  };
+
+  const handleRemoveInsightFromDash = async (insightId: string) => {
+    try {
+      const res = await apiFetch<{ insight?: SavedChatInsight }>(
+        `/api/v1/workspaces/${workspaceId}/chat-insights/${insightId}/dashboards/${dashboard.id}`,
+        { method: 'DELETE' }
+      );
+      if (res.insight) setChatInsights((prev) => prev.map((x) => (x.id === insightId ? res.insight! : x)));
+      swalToast('Removed from this dashboard', 'success');
+    } catch (err) {
+      swalToast(err instanceof Error ? err.message : 'Failed to remove insight', 'error');
+    }
+  };
+
+  const handleRefreshInsight = async (insightId: string) => {
+    try {
+      const res = await apiFetch<{ insight: SavedChatInsight; refreshed: boolean; error?: string }>(
+        `/api/v1/workspaces/${workspaceId}/chat-insights/${insightId}/refresh`,
+        { method: 'POST' }
+      );
+      setChatInsights((prev) => prev.map((x) => (x.id === insightId ? res.insight : x)));
+      swalToast(res.error ? `Refresh failed: ${res.error}` : res.refreshed ? 'Live insight refreshed' : 'Snapshot preserved', res.error ? 'error' : 'success');
+    } catch (err) {
+      swalToast(err instanceof Error ? err.message : 'Refresh failed', 'error');
     }
   };
 
@@ -298,7 +344,8 @@ export const DashboardDesignStudio: React.FC<DashboardDesignStudioProps> = ({
                 [
                   ['themes', 'Themes', Palette],
                   ['templates', 'Templates', Layout],
-                  ['assets', 'Assets', ImageIcon]
+                  ['assets', 'Assets', ImageIcon],
+                  ['insights', `Chat (${chatInsights.length})`, MessageSquareText]
                 ] as const
               ).map(([id, label, Icon]) => (
                 <button
@@ -455,6 +502,75 @@ export const DashboardDesignStudio: React.FC<DashboardDesignStudioProps> = ({
                       </div>
                     ))}
                   </div>
+                </div>
+              )}
+
+              {leftTab === 'insights' && (
+                <div className="space-y-2.5">
+                  <div className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                    Chat Insights &amp; Saved Analytics ({chatInsights.length})
+                  </div>
+                  {chatInsights.length === 0 ? (
+                    <div className="p-3 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-[11px] text-slate-500">
+                      No saved chat insights yet. Use &ldquo;Add to Dashboard&rdquo; on any WonderBot or Ask AI answer to save charts, KPIs, or insights here.
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {chatInsights.map((ins) => {
+                        const onDash = (ins.dashboardIds || []).includes(dashboard.id);
+                        return (
+                          <div
+                            key={ins.id}
+                            className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1.5"
+                          >
+                            <div className="font-bold text-slate-800 dark:text-slate-100 line-clamp-2">{ins.title}</div>
+                            <div className="flex flex-wrap items-center gap-1 text-[10px]">
+                              <span className="px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 font-semibold">
+                                {ins.kind}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                                {ins.mode}
+                              </span>
+                              {!ins.verified && (
+                                <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-600 dark:text-amber-400 font-semibold">
+                                  Unverified
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1.5 pt-1">
+                              {onDash ? (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleRemoveInsightFromDash(ins.id)}
+                                  className="flex-1 px-2 py-1 rounded bg-rose-500/15 text-rose-600 dark:text-rose-400 text-[10.5px] font-semibold cursor-pointer"
+                                >
+                                  Remove from Dashboard
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => void handlePromoteInsight(ins.id)}
+                                  className="flex-1 px-2 py-1 rounded bg-indigo-600 text-white text-[10.5px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer"
+                                >
+                                  <Plus className="w-3 h-3" /> Add to Dashboard
+                                </button>
+                              )}
+                              {ins.mode === 'live' && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleRefreshInsight(ins.id)}
+                                  title="Refresh live SQL"
+                                  className="p-1 rounded bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 cursor-pointer"
+                                >
+                                  <RefreshCw className="w-3 h-3" />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               )}
             </div>

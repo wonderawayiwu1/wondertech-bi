@@ -12,12 +12,16 @@ import {
   Globe,
   History,
   Plus,
-  Trash2
+  Trash2,
+  LayoutDashboard,
+  Check
 } from 'lucide-react';
 import type {
   AskAIResponse,
   ChartConfig,
+  Dashboard,
   QueryResult,
+  SavedChatInsightKind,
   TableSchema,
   CalculatedMeasure,
   GlossaryTerm,
@@ -28,6 +32,7 @@ import type {
 } from '@wondertech/shared';
 import { apiFetch } from '../api';
 import { stripMarkdown } from '../lib/text';
+import { handleChatComposerKeyDown } from '../lib/chatKeyboard';
 
 export interface CanvasDrivePayload {
   title: string;
@@ -100,12 +105,64 @@ export const WonderBotSidecar: React.FC<WonderBotSidecarProps> = ({
   const [sessions, setSessions] = useState<ChatSessionRecord[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string>(() => `chat_${Date.now()}`);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [dashboards, setDashboards] = useState<Dashboard[]>([]);
+  const [promotingTurnId, setPromotingTurnId] = useState<string | null>(null);
+  const [promoteDashId, setPromoteDashId] = useState<string>('');
+  const [promoteKind, setPromoteKind] = useState<SavedChatInsightKind>('chart_and_insight');
+  const [promoteMode, setPromoteMode] = useState<'live' | 'snapshot'>('live');
+  const [promotedTurns, setPromotedTurns] = useState<Record<string, string>>({});
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
   const loadChatSessions = () => {
     apiFetch<ChatSessionRecord[]>(`/api/v1/workspaces/${workspaceId}/chat-sessions`)
       .then(setSessions)
       .catch(() => setSessions([]));
+  };
+
+  useEffect(() => {
+    apiFetch<Dashboard[]>(`/api/v1/workspaces/${workspaceId}/dashboards`)
+      .then((list) => {
+        const arr = Array.isArray(list) ? list : [];
+        setDashboards(arr);
+        if (arr.length > 0 && !promoteDashId) setPromoteDashId(arr[0].id);
+      })
+      .catch(() => {});
+  }, [workspaceId]);
+
+  const promoteTurnToDashboard = async (turn: ChatTurn) => {
+    const prevUser = [...turns]
+      .slice(0, turns.indexOf(turn))
+      .reverse()
+      .find((x) => x.role === 'user')?.text;
+    const resp = turn.response;
+    try {
+      await apiFetch(`/api/v1/workspaces/${workspaceId}/chat-insights`, {
+        method: 'POST',
+        body: JSON.stringify({
+          title: stripMarkdown(resp?.chartConfig?.title || '') || (prevUser || 'Chat Insight').slice(0, 80),
+          kind: resp ? promoteKind : 'insight',
+          mode: resp?.sql ? promoteMode : 'snapshot',
+          originalQuestion: prevUser || turn.text.slice(0, 120),
+          sql: resp?.sql,
+          chartConfig: resp?.chartConfig,
+          insightText: turn.text,
+          snapshotRows: resp?.result?.rows?.slice(0, 100),
+          snapshotColumns: resp?.result?.columns,
+          verified: resp?.verified !== false,
+          verificationWarnings: resp?.verificationWarnings,
+          dashboardId: promoteDashId || undefined
+        })
+      });
+      const dashName = dashboards.find((d) => d.id === promoteDashId)?.name;
+      setPromotedTurns((prev) => ({
+        ...prev,
+        [turn.id]: dashName ? `Added to "${dashName}"` : 'Saved to Chat Insights'
+      }));
+      setPromotingTurnId(null);
+    } catch {
+      setPromotedTurns((prev) => ({ ...prev, [turn.id]: 'Could not save insight' }));
+    }
   };
 
   useEffect(() => {
@@ -482,22 +539,87 @@ export const WonderBotSidecar: React.FC<WonderBotSidecarProps> = ({
 
                   {t.response && (
                     <div className="flex flex-col gap-2 pt-0.5">
-                      <button
-                        onClick={() =>
-                          onDriveCanvas({
-                            title: stripMarkdown(t.response!.chartConfig.title) || 'Exploration',
-                            sql: t.response!.sql,
-                            result: t.response!.result,
-                            chartConfig: t.response!.chartConfig,
-                            insight: t.response!.answer
-                          })
-                        }
-                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#509EE3] hover:underline cursor-pointer w-fit"
-                      >
-                        <ExternalLink className="w-3.5 h-3.5" />
-                        Inspect &amp; verify in Editor ({stripMarkdown(t.response.chartConfig.title) || 'Open query'})
-                      </button>
+                      <div className="flex flex-wrap items-center gap-3">
+                        <button
+                          onClick={() =>
+                            onDriveCanvas({
+                              title: stripMarkdown(t.response!.chartConfig.title) || 'Exploration',
+                              sql: t.response!.sql,
+                              result: t.response!.result,
+                              chartConfig: t.response!.chartConfig,
+                              insight: t.response!.answer
+                            })
+                          }
+                          className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#509EE3] hover:underline cursor-pointer w-fit"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          Inspect in Editor
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setPromotingTurnId(promotingTurnId === t.id ? null : t.id)}
+                          className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer w-fit"
+                        >
+                          {promotedTurns[t.id] ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <LayoutDashboard className="w-3.5 h-3.5" />}
+                          {promotedTurns[t.id] || 'Add to Dashboard'}
+                        </button>
+                      </div>
 
+                      {promotingTurnId === t.id && (
+                        <div className="p-2.5 rounded-xl bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-2 text-[11px]">
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <select
+                              value={promoteKind}
+                              onChange={(e) => setPromoteKind(e.target.value as SavedChatInsightKind)}
+                              className="px-2 py-1 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700"
+                            >
+                              <option value="chart_and_insight">Chart + Insight</option>
+                              <option value="chart">Chart Only</option>
+                              <option value="kpi">KPI Card</option>
+                              <option value="table">Data Table</option>
+                              <option value="insight">Insight Note</option>
+                            </select>
+                            <select
+                              value={promoteMode}
+                              onChange={(e) => setPromoteMode(e.target.value as 'live' | 'snapshot')}
+                              className="px-2 py-1 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700"
+                            >
+                              <option value="live">Live Query</option>
+                              <option value="snapshot">Static Snapshot</option>
+                            </select>
+                          </div>
+                          {dashboards.length > 0 && (
+                            <select
+                              value={promoteDashId}
+                              onChange={(e) => setPromoteDashId(e.target.value)}
+                              className="w-full px-2 py-1 rounded-lg bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-700"
+                            >
+                              <option value="">Save to Insights Library only</option>
+                              {dashboards.map((d) => (
+                                <option key={d.id} value={d.id}>
+                                  Dashboard: {d.name}
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                          <div className="flex justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setPromotingTurnId(null)}
+                              className="px-2 py-1 rounded-lg text-slate-500 hover:bg-slate-200/60 dark:hover:bg-slate-800 cursor-pointer"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => promoteTurnToDashboard(t)}
+                              className="px-2.5 py-1 rounded-lg bg-indigo-600 text-white font-semibold hover:bg-indigo-500 cursor-pointer"
+                            >
+                              Save &amp; Add
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
 
@@ -602,15 +724,30 @@ export const WonderBotSidecar: React.FC<WonderBotSidecarProps> = ({
             {webMode ? <Globe className="w-3 h-3" /> : <Bot className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400" />}
             {webMode ? 'Web' : 'Data'}
           </button>
-          <input
+          <textarea
+            ref={textareaRef}
+            rows={1}
             value={input}
             onChange={(e) => {
               const v = e.target.value;
               setInput(v);
               setShowMentions(!webMode && /@[a-zA-Z0-9_]*$/.test(v));
+              const el = e.target;
+              el.style.height = 'auto';
+              el.style.height = `${Math.min(el.scrollHeight, 140)}px`;
             }}
-            placeholder={webMode ? 'Search live web...' : 'Ask a question or transform data (@ to mention)...'}
-            className="flex-1 text-xs bg-transparent text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
+            onKeyDown={(e) =>
+              handleChatComposerKeyDown(e, {
+                value: input,
+                busy,
+                onSubmit: () => {
+                  sendPrompt();
+                  if (textareaRef.current) textareaRef.current.style.height = 'auto';
+                }
+              })
+            }
+            placeholder={webMode ? 'Search live web... (Shift+Enter for new line)' : 'Ask a question or transform data (@ to mention · Shift+Enter for new line)...'}
+            className="flex-1 text-xs bg-transparent text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none resize-none max-h-[140px] leading-relaxed py-0.5"
           />
           <button
             type="submit"

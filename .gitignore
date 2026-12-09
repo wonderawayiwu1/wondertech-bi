@@ -5,3 +5,7 @@ data/
 *.log
 .DS_Store
 Thumbs.db
+
+# Offline export bundles (built by `npm run build` in apps/web)
+dist-standalone/
+dist-standalone-dashboard/

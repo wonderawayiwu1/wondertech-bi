@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   LayoutDashboard,
   Plus,
@@ -42,48 +42,27 @@ import {
   DollarSign,
   Users,
   Award,
-  Activity
+  Activity,
+  AlertTriangle
 } from 'lucide-react';
-import type { Dashboard, DashboardBookmark, SavedQuestion, QueryResult, ShareLink, AISummaryResponse, ChartType, ColorPaletteId } from '@wondertech/shared';
+import type { Dashboard, DashboardBookmark, SavedQuestion, QueryResult, ShareLink, AISummaryResponse, ChartType, ColorPaletteId, ExecutiveBrief } from '@wondertech/shared';
 import { apiFetch, apiDownloadBlob } from '../api';
 import { swalConfirm, swalPrompt, swalToast } from '../lib/swal';
 import { VisualRenderer } from '../visuals/VisualRenderer';
 import { SeniorAnalystReportModal } from '../components/SeniorAnalystReportModal';
 import { DashboardDesignStudio } from '../components/DashboardDesignStudio';
+import { AISummaryPanel, ExecutiveBriefPanel } from '../components/executive/ExecutiveIntelligence';
+import { RichText, briefForDashboard } from '../components/executive/richText';
 
 interface DashboardPageProps {
   workspaceId: string;
   darkMode: boolean;
   initialDashboardId?: string;
   onNavigate?: (tab: 'explore' | 'autopilot' | 'data') => void;
-}
-
-/** Splits an executive summary into readable sentences without breaking acronyms like I.N.D.I.A. or U.S. */
-function splitExecutiveSentences(text: string): string[] {
-  const cleaned = text.trim();
-  if (!cleaned) return [];
-  const parts = cleaned.split(/(?<![A-Z])(?<=[.!?])\s+(?=[A-Z0-9$€£₹])/);
-  return parts.map((s) => s.trim()).filter(Boolean);
-}
-
-/** Highlights numeric figures, percentages, and currency metrics for fast executive scanning */
-function highlightMetrics(text: string): React.ReactNode {
-  const regex = /(\(?[+-]?(?:[$€£₹]\s?)?\d[\d,]*(?:\.\d+)?%?(?:\s?(?:million|billion|thousand|seats|votes|units|orders|customers|users|days|months|years|share))?\)?)/gi;
-  const parts = text.split(regex);
-  return parts.map((part, idx) => {
-    if (!part) return null;
-    if (/^\(?[+-]?(?:[$€£₹]\s?)?\d/.test(part)) {
-      return (
-        <span
-          key={idx}
-          className="font-semibold tabular-nums text-slate-900 dark:text-white bg-indigo-50/75 dark:bg-indigo-500/15 px-1.5 py-0.5 rounded-md mx-0.5"
-        >
-          {part}
-        </span>
-      );
-    }
-    return <React.Fragment key={idx}>{part}</React.Fragment>;
-  });
+  /** Offline exports: the same dashboard UI with every editing / server-only control removed. */
+  readOnly?: boolean;
+  /** Rendered in place of the edit actions when readOnly (e.g. theme toggle, print). */
+  offlineToolbar?: React.ReactNode;
 }
 
 /** Universal jewel-tone accent pattern shared across all dashboard cards on every project */
@@ -173,7 +152,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   workspaceId,
   darkMode,
   initialDashboardId,
-  onNavigate
+  onNavigate,
+  readOnly = false,
+  offlineToolbar
 }) => {
   const [dashboards, setDashboards] = useState<Dashboard[]>([]);
   const [activeDashId, setActiveDashId] = useState<string>(
@@ -211,6 +192,9 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
   const [summaryOpen, setSummaryOpen] = useState(false);
   const [summaryBusy, setSummaryBusy] = useState(false);
   const [aiSummary, setAiSummary] = useState<AISummaryResponse | null>(null);
+  const [pinningSummary, setPinningSummary] = useState(false);
+  const [summaryPinned, setSummaryPinned] = useState(false);
+  const [briefBusy, setBriefBusy] = useState(false);
   const [bookmarksOpen, setBookmarksOpen] = useState(false);
 
   // Modals
@@ -459,22 +443,60 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     if (!dashboard) return;
     setSummaryOpen(true);
     setSummaryBusy(true);
+    setSummaryPinned(false);
     try {
-      const digestRows = Object.entries(cardResults).flatMap(([cid, r]) => {
-        const card = activePage?.cards.find((c) => c.id === cid);
-        const q = questions.find((x) => x.id === card?.questionId);
-        return r.rows.slice(0, 5).map((row) => ({ visual: q?.name || cid, ...row }));
-      });
-      const cols = digestRows[0] ? Object.keys(digestRows[0]).map((name) => ({ name, type: typeof (digestRows[0] as Record<string, unknown>)[name] === 'number' ? 'DOUBLE' : 'VARCHAR' })) : [];
+      // One digest per visual (real column structure), so the engine can compare leaders, laggards and trends.
+      const visuals = Object.entries(cardResults)
+        .map(([cid, r]) => {
+          const card = activePage?.cards.find((c) => c.id === cid);
+          const q = questions.find((x) => x.id === card?.questionId);
+          if (!card || !q) return null;
+          return { title: card.title || q.name, chartType: q.chartConfig?.chartType, columns: r.columns, rows: r.rows.slice(0, 60) };
+        })
+        .filter(Boolean);
       const sum = await apiFetch<AISummaryResponse>('/api/v1/ai/summarize', {
         method: 'POST',
-        body: JSON.stringify({ workspaceId, title: dashboard.name, rows: digestRows, columns: cols })
+        body: JSON.stringify({ workspaceId, title: dashboard.name, dashboardId: dashboard.id, filtersActive: hasActiveFilters, visuals })
       });
       setAiSummary(sum);
-    } catch {
-      setAiSummary({ headline: dashboard.name, bullets: [dashboard.executiveSummary || 'Add visuals to summarize key takeaways.'], providerUsed: 'WonderBot' });
+    } catch (err) {
+      setAiSummary(null);
+      setSummaryOpen(false);
+      swalToast(err instanceof Error ? err.message : 'Could not generate the summary.', 'error');
     } finally {
       setSummaryBusy(false);
+    }
+  };
+
+  const pinSummaryToDashboard = async () => {
+    if (!dashboard || !aiSummary) return;
+    setPinningSummary(true);
+    try {
+      const res = await apiFetch<{ executiveBrief: ExecutiveBrief }>(`/api/v1/dashboards/${dashboard.id}/executive-brief`, {
+        method: 'POST',
+        body: JSON.stringify({ pin: aiSummary })
+      });
+      setDashboard((d) => (d ? { ...d, executiveBrief: res.executiveBrief } : d));
+      setSummaryPinned(true);
+      swalToast('Pinned to the Executive Intelligence Brief.', 'success');
+    } catch (err) {
+      swalToast(err instanceof Error ? err.message : 'Could not pin the summary.', 'error');
+    } finally {
+      setPinningSummary(false);
+    }
+  };
+
+  const regenerateExecutiveBrief = async () => {
+    if (!dashboard) return;
+    setBriefBusy(true);
+    try {
+      const res = await apiFetch<{ executiveBrief: ExecutiveBrief }>(`/api/v1/dashboards/${dashboard.id}/executive-brief`, { method: 'POST', body: JSON.stringify({}) });
+      setDashboard((d) => (d ? { ...d, executiveBrief: res.executiveBrief } : d));
+      swalToast('Executive brief regenerated from live, verified data.', 'success');
+    } catch (err) {
+      swalToast(err instanceof Error ? err.message : 'Could not regenerate the brief.', 'error');
+    } finally {
+      setBriefBusy(false);
     }
   };
 
@@ -635,6 +657,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
     setCreatedShare(link);
   };
 
+  const dashboardBrief = useMemo(() => (dashboard ? briefForDashboard(dashboard) : null), [dashboard]);
   const activePage = dashboard?.pages[activePageIdx] || dashboard?.pages[0];
   const hasActiveFilters =
     Object.values(selectedFilters).some((v) => v && v !== 'ALL') || crossFilter !== null || whatIfPct !== 0;
@@ -667,6 +690,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
               <span className="font-display text-[15.5px] font-bold text-slate-900 dark:text-white">Dashboards</span>
             )}
 
+            {!readOnly && (
+              <>
             <div className="h-4 w-px bg-slate-200 dark:bg-slate-700/80 mx-0.5 hidden sm:block" />
 
             <button
@@ -685,10 +710,12 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 <Trash2 className="w-3.5 h-3.5" />
               </button>
             )}
+              </>
+            )}
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
-            {dashboard && (
+            {dashboard && !readOnly && (
               <>
                 <button
                   onClick={() => setSeniorReportOpen(true)}
@@ -763,19 +790,19 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                                   {bm.name}
                                 </span>
                               </button>
-                              <button
+                              {!readOnly && (<button
                                 type="button"
                                 onClick={() => deleteBookmark(bm.id)}
                                 title="Delete snapshot"
                                 className="p-1 rounded-md text-slate-300 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-500/10 opacity-0 group-hover:opacity-100 transition-all cursor-pointer"
                               >
                                 <X className="w-3 h-3" />
-                              </button>
+                              </button>)}
                             </div>
                           ))
                         )}
                       </div>
-                      <div className="p-2 border-t border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50">
+                      {!readOnly && <div className="p-2 border-t border-slate-100 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50">
                         <button
                           type="button"
                           onClick={() => {
@@ -786,13 +813,15 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                         >
                           <Plus className="w-3.5 h-3.5" /> Save Current View
                         </button>
-                      </div>
+                      </div>}
                     </div>
                   </>
                 )}
               </div>
             )}
 
+            {readOnly ? offlineToolbar : (
+              <>
             <button
               onClick={() => setDesignStudioOpen(true)}
               disabled={!dashboard}
@@ -820,6 +849,8 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             >
               <Send className="w-3.5 h-3.5" /> Deliver Report
             </button>
+              </>
+            )}
           </div>
         </div>
 
@@ -840,41 +871,30 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                   {p.name}
                 </button>
               ))}
-              <button
+              {!readOnly && <button
                 onClick={addPage}
                 title="Add a new report page"
                 className="px-2.5 py-1.5 rounded-lg text-[12px] font-medium text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 hover:bg-white/60 dark:hover:bg-slate-900/50 cursor-pointer transition-all"
               >
                 + Page
-              </button>
+              </button>}
             </div>
           </div>
         )}
       </div>
 
-      {/* Floating One-Click AI Summary Popover */}
-      {summaryOpen && (
-        <div className="rounded-2xl border border-[#509EE3]/30 bg-white dark:bg-slate-900 shadow-lg p-4 space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-extrabold text-[#509EE3] inline-flex items-center gap-1.5">
-              <Bot className="w-4 h-4" /> One-Click AI Dashboard Summary
-            </span>
-            <button onClick={() => setSummaryOpen(false)} className="text-slate-400 cursor-pointer">
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-          {summaryBusy ? (
-            <div className="text-xs text-slate-400 animate-pulse">Synthesizing takeaways across dashboard cards...</div>
-          ) : (
-            aiSummary && (
-              <ul className="space-y-1.5 text-xs text-[#3B3F4C] dark:text-slate-200 pl-4">
-                {aiSummary.bullets.map((b, i) => (
-                  <li key={i} className="list-disc">{b}</li>
-                ))}
-              </ul>
-            )
-          )}
-        </div>
+      {/* One-Click AI Executive Brief — verdict, pillar findings, prioritised playbook */}
+      {summaryOpen && dashboard && (
+        <AISummaryPanel
+          title={dashboard.name}
+          busy={summaryBusy}
+          summary={aiSummary}
+          onClose={() => setSummaryOpen(false)}
+          onRegenerate={triggerDashboardAISummary}
+          onPin={pinSummaryToDashboard}
+          pinning={pinningSummary}
+          pinned={summaryPinned}
+        />
       )}
 
       {!dashboard && dashboards.length > 0 ? (
@@ -1144,121 +1164,17 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
             </div>
           )}
 
-          {/* Executive Intelligence Brief & Strategic Recommendations (first page only) */}
-          {dashboard.executiveSummary && (activePageIdx === 0 || activePage?.kind === 'landing') && (() => {
-            const sentences = splitExecutiveSentences(dashboard.executiveSummary);
-            const leadSentence = sentences[0] || dashboard.executiveSummary;
-            const detailSentences = sentences.slice(1);
-            const recStyles = [
-              {
-                Icon: TrendingUp,
-                label: 'Priority 01',
-                iconColor: 'text-indigo-600 dark:text-indigo-400',
-                badge: 'bg-indigo-50 text-indigo-700 border-indigo-100 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-500/25',
-                border: 'hover:border-indigo-300/90 dark:hover:border-indigo-500/45',
-                glow: 'bg-indigo-500/10'
-              },
-              {
-                Icon: Compass,
-                label: 'Priority 02',
-                iconColor: 'text-emerald-600 dark:text-emerald-400',
-                badge: 'bg-emerald-50 text-emerald-700 border-emerald-100 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/25',
-                border: 'hover:border-emerald-300/90 dark:hover:border-emerald-500/45',
-                glow: 'bg-emerald-500/10'
-              },
-              {
-                Icon: ShieldCheck,
-                label: 'Priority 03',
-                iconColor: 'text-sky-600 dark:text-sky-400',
-                badge: 'bg-sky-50 text-sky-700 border-sky-100 dark:bg-sky-500/15 dark:text-sky-300 dark:border-sky-500/25',
-                border: 'hover:border-sky-300/90 dark:hover:border-sky-500/45',
-                glow: 'bg-sky-500/10'
-              }
-            ];
-
-            return (
-              <div className="relative overflow-hidden rounded-2xl border border-slate-200/85 dark:border-slate-800 bg-white dark:bg-slate-900/95 p-6 md:p-7 shadow-2xs print-card wt-fade-up">
-                {/* Subtle ambient top-right accent */}
-                <div className="pointer-events-none absolute -top-16 -right-16 w-56 h-56 rounded-full bg-indigo-500/8 blur-3xl" />
-
-                {/* Editorial Header */}
-                <div className="relative z-10 flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-slate-100 dark:border-slate-800/80">
-                  <div>
-                    <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-widest text-indigo-600 dark:text-indigo-400">
-                      <Sparkles className="w-3.5 h-3.5" /> Executive Intelligence Brief
-                    </div>
-                    <h3 className="font-display text-[17px] md:text-[18px] font-bold text-slate-900 dark:text-white mt-0.5 tracking-tight">
-                      Key Findings &amp; Strategic Takeaways
-                    </h3>
-                  </div>
-                  {dashboard.clientSubtitle && (
-                    <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 bg-slate-50 dark:bg-slate-800/70 border border-slate-200/75 dark:border-slate-700/70 px-3 py-1 rounded-full">
-                      {dashboard.clientSubtitle}
-                    </span>
-                  )}
-                </div>
-
-                {/* Lead Insight Highlight Callout */}
-                <div className="relative z-10 mt-5 rounded-xl bg-gradient-to-r from-indigo-50/75 via-slate-50/60 to-transparent dark:from-indigo-950/35 dark:via-slate-900/50 dark:to-transparent border-l-[3px] border-indigo-500 px-5 py-4">
-                  <p className="text-[14.5px] md:text-[15.5px] font-medium text-slate-800 dark:text-slate-100 leading-[1.75] max-w-4xl">
-                    {highlightMetrics(leadSentence)}
-                  </p>
-                </div>
-
-                {/* Supporting Key Findings (scannable bullets instead of wall of text) */}
-                {detailSentences.length > 0 && (
-                  <div className="relative z-10 mt-4 grid md:grid-cols-2 gap-3">
-                    {detailSentences.map((sentence, idx) => (
-                      <div
-                        key={idx}
-                        className="flex items-start gap-2.5 rounded-xl bg-slate-50/70 dark:bg-slate-950/45 border border-slate-100 dark:border-slate-800/70 px-4 py-3"
-                      >
-                        <CheckCircle2 className="w-4 h-4 text-emerald-500 dark:text-emerald-400 shrink-0 mt-1" />
-                        <p className="text-[13.5px] text-slate-700 dark:text-slate-200 leading-[1.65]">
-                          {highlightMetrics(sentence)}
-                        </p>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {/* Strategic Recommendations Section */}
-                {dashboard.recommendations && dashboard.recommendations.length > 0 && (
-                  <div className="relative z-10 mt-6 pt-5 border-t border-slate-100 dark:border-slate-800/80">
-                    <div className="flex items-center gap-2 mb-3.5">
-                      <Lightbulb className="w-4 h-4 text-amber-500" />
-                      <span className="font-display text-[13.5px] font-bold text-slate-900 dark:text-white tracking-tight">
-                        Recommended Actions
-                      </span>
-                    </div>
-                    <div className="grid md:grid-cols-3 gap-4">
-                      {dashboard.recommendations.map((rec, i) => {
-                        const style = recStyles[i % recStyles.length];
-                        const RecIcon = style.Icon;
-                        return (
-                          <div
-                            key={i}
-                            className={`group relative overflow-hidden rounded-xl bg-white dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 ${style.border} p-4.5 shadow-2xs hover:shadow-md hover:-translate-y-0.5 transition-all duration-300 flex flex-col`}
-                          >
-                            <div className={`pointer-events-none absolute -top-8 -right-8 w-24 h-24 rounded-full ${style.glow} blur-2xl opacity-70 group-hover:opacity-100 transition-opacity`} />
-                            <div className="relative z-10 flex items-center justify-between gap-2 mb-3">
-                              <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${style.badge}`}>
-                                {style.label}
-                              </span>
-                              <RecIcon className={`w-5 h-5 stroke-[1.9] ${style.iconColor} transition-transform duration-300 group-hover:scale-110`} />
-                            </div>
-                            <p className="relative z-10 text-[13.5px] leading-[1.68] text-slate-700 dark:text-slate-200 font-normal">
-                              {highlightMetrics(rec)}
-                            </p>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-              </div>
-            );
-          })()}
+          {/* Executive Intelligence Brief (first page only): structured brief, or a clean view of a legacy one */}
+          {dashboardBrief && (activePageIdx === 0 || activePage?.kind === 'landing') && (
+            <ExecutiveBriefPanel
+              key={dashboard.id}
+              brief={dashboardBrief}
+              reportTitle={dashboard.name}
+              subtitle={dashboard.clientSubtitle}
+              onRegenerate={readOnly ? undefined : regenerateExecutiveBrief}
+              regenerating={briefBusy}
+            />
+          )}
 
           {/* Slicers & What-If Sliders */}
           {drillNote && activePage?.kind === 'details' && (
@@ -1460,7 +1376,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                 return (
                   <div
                     key={card.id}
-                    draggable
+                    draggable={!readOnly}
                     onDragStart={() => setDragCardId(card.id)}
                     onDragOver={(e) => e.preventDefault()}
                     onDrop={() => {
@@ -1488,7 +1404,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                     {isKpiCard ? (
                       <div className="relative z-10 flex flex-col items-center text-center mb-3 pt-1">
                         {/* Subtle Hover-Reveal Action Controls pinned top-right so header stays dead-center */}
-                        <div className="absolute -top-1.5 -right-1.5 flex items-center gap-1 opacity-30 group-hover/card:opacity-100 focus-within:opacity-100 transition-opacity duration-200 no-print">
+                        <div style={readOnly ? { display: 'none' } : undefined} className="absolute -top-1.5 -right-1.5 flex items-center gap-1 opacity-30 group-hover/card:opacity-100 focus-within:opacity-100 transition-opacity duration-200 no-print">
                           <GripVertical className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 cursor-grab mr-0.5" />
                           <button
                             type="button"
@@ -1578,7 +1494,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                         </div>
 
                         {/* Subtle Hover-Reveal Action Controls */}
-                        <div className="flex items-center gap-1 shrink-0 opacity-30 group-hover/card:opacity-100 focus-within:opacity-100 transition-opacity duration-200 no-print">
+                        <div style={readOnly ? { display: 'none' } : undefined} className="flex items-center gap-1 shrink-0 opacity-30 group-hover/card:opacity-100 focus-within:opacity-100 transition-opacity duration-200 no-print">
                           <GripVertical className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 cursor-grab mr-0.5" />
                           <button
                             type="button"
@@ -1735,7 +1651,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                       <div className={`relative z-10 mt-3.5 rounded-xl bg-slate-50/85 dark:bg-slate-950/55 border border-slate-100 dark:border-slate-800/80 px-3.5 py-2.5 flex items-start gap-2 text-[12px] leading-[1.6] text-slate-600 dark:text-slate-300 ${isKpiCard ? 'text-center justify-center' : ''}`}>
                         <Sparkles className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${theme.iconColor}`} />
                         <p className="min-w-0">
-                          {highlightMetrics(q.aiInsight)}
+                          <RichText text={q.aiInsight} />
                         </p>
                       </div>
                     )}

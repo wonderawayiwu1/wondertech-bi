@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import type { AskAIResponse, ChartType, Dashboard, QueryResult, SavedQuestion } from '@wondertech/shared';
 import { apiFetch } from '../api';
+import { handleChatComposerKeyDown } from '../lib/chatKeyboard';
 import { VisualRenderer } from '../visuals/VisualRenderer';
 
 interface AskAIPageProps {
@@ -108,33 +109,27 @@ export const AskAIPage: React.FC<AskAIPageProps> = ({ workspaceId, darkMode }) =
 
   const pinToDashboard = async (entry: QAEntry) => {
     const dash = dashboards.find((d) => d.id === targetDashId) || dashboards[0];
-    if (!dash) return;
     const cfg = {
       ...entry.response.chartConfig,
       chartType: entry.overrideChartType || entry.response.chartConfig.chartType
     };
-    const saved = await apiFetch<SavedQuestion>(`/api/v1/workspaces/${workspaceId}/questions`, {
+    // Persist in Saved Chat Insights + promote directly to dashboard (deduplicated, with provenance)
+    await apiFetch(`/api/v1/workspaces/${workspaceId}/chat-insights`, {
       method: 'POST',
       body: JSON.stringify({
-        name: cfg.title || entry.question.slice(0, 60),
-        collectionName: 'Ask Anything AI',
-        mode: 'sql',
+        title: cfg.title || entry.question.slice(0, 60),
+        kind: 'chart_and_insight',
+        mode: 'live',
+        originalQuestion: entry.question,
         sql: entry.response.sql,
         chartConfig: cfg,
-        aiInsight: entry.response.answer
+        insightText: entry.response.answer,
+        snapshotRows: entry.response.result?.rows?.slice(0, 100),
+        snapshotColumns: entry.response.result?.columns,
+        verified: entry.response.verified !== false,
+        verificationWarnings: entry.response.verificationWarnings,
+        dashboardId: dash?.id
       })
-    });
-    const nextPages = [...dash.pages];
-    nextPages[0] = {
-      ...nextPages[0],
-      cards: [
-        ...nextPages[0].cards,
-        { id: `card_${Date.now()}`, kind: 'question', questionId: saved.id, x: 0, y: 99, w: 6, h: 6 }
-      ]
-    };
-    await apiFetch(`/api/v1/workspaces/${workspaceId}/dashboards/${dash.id}`, {
-      method: 'PUT',
-      body: JSON.stringify({ pages: nextPages })
     });
     setEntries((prev) => prev.map((e) => (e.id === entry.id ? { ...e, pinned: true } : e)));
   };
@@ -174,12 +169,25 @@ export const AskAIPage: React.FC<AskAIPageProps> = ({ workspaceId, darkMode }) =
         }}
         className="rounded-2xl border border-blue-500/40 bg-white dark:bg-slate-900/80 p-4 space-y-3 shadow-lg"
       >
-        <div className="flex gap-2">
-          <input
+        <div className="flex items-end gap-2">
+          <textarea
+            rows={2}
             value={question}
-            onChange={(e) => setQuestion(e.target.value)}
-            placeholder="Ask anything about your data... e.g. 'Which products had the highest margin in Europe last quarter?'"
-            className="flex-1 px-4 py-3 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-sm focus:outline-none focus:border-blue-500"
+            onChange={(e) => {
+              setQuestion(e.target.value);
+              const el = e.target;
+              el.style.height = 'auto';
+              el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
+            }}
+            onKeyDown={(e) =>
+              handleChatComposerKeyDown(e, {
+                value: question,
+                busy: loading,
+                onSubmit: () => ask()
+              })
+            }
+            placeholder="Ask anything about your data... (Enter to send, Shift+Enter for a new line)"
+            className="flex-1 px-4 py-3 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-sm focus:outline-none focus:border-blue-500 resize-none max-h-[180px]"
           />
           <button
             type="submit"

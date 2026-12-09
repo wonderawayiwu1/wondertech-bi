@@ -31,6 +31,8 @@ import {
   validatePipelineGraph
 } from './pipelineEngine.js';
 import { evaluateOperationPolicy, getActivePolicies } from './autopilotPolicyEngine.js';
+import { analyzeWorkspaceRelationships } from './relationshipEngine.js';
+import { analyzeColumnStandardization } from './standardizationEngine.js';
 import { newId, store } from './store.js';
 
 // ============================================================================
@@ -361,8 +363,48 @@ export async function analyzeAndCreateAutopilotPlan(
     });
   }
 
-  // Stage 3: Build ordered, DAG-compatible execution plan grounded in actual inspection findings
+  // Stage 2b: Multi-table relationship intelligence & categorical semantic standardization scan
+  const relationshipSummaryNotes: string[] = [];
+  const standardizationFindings: { column: string; suggestionCount: number; affectedRows: number; dictionaryName?: string }[] = [];
+  if (availableTables.length > 1) {
+    try {
+      const relReport = await analyzeWorkspaceRelationships(workspaceId);
+      const c = relReport.summary;
+      if (relReport.relationships.length > 0) {
+        relationshipSummaryNotes.push(
+          `Detected ${relReport.relationships.length} relationship(s): ${c.oneToOne} 1:1, ${c.oneToMany} 1:N, ${c.manyToOne} N:1, ${c.manyToMany} N:M` +
+            (c.composite > 0 ? `, ${c.composite} composite` : '') +
+            (c.bridgeTables.length > 0 ? `, ${c.bridgeTables.length} bridge table(s)` : '')
+        );
+      }
+      if (c.manyToMany > 0) {
+        relationshipSummaryNotes.push(`Warning: ${c.manyToMany} many-to-many relationship(s) flagged inactive to prevent join fan-out.`);
+      }
+    } catch {
+      // non-fatal during plan generation
+    }
+  }
   const primary = inspections[0];
+  const candidateCatCols = primary.columns
+    .filter((c) => /(VARCHAR|TEXT|STRING)/i.test(c.type) && c.distinctCount >= 2 && c.distinctCount <= 60 && !/(_id$|^id$|email|phone|date|timestamp)/i.test(c.name))
+    .slice(0, 6);
+  for (const col of candidateCatCols) {
+    try {
+      const stdRep = await analyzeColumnStandardization(workspaceId, primary.tableName, col.name);
+      if (stdRep.suggestions.length > 0) {
+        standardizationFindings.push({
+          column: col.name,
+          suggestionCount: stdRep.suggestions.length,
+          affectedRows: stdRep.suggestions.reduce((acc, s) => acc + s.frequency, 0),
+          dictionaryName: stdRep.detectedDictionaryId
+        });
+      }
+    } catch {
+      // non-fatal
+    }
+  }
+
+  // Stage 3: Build ordered, DAG-compatible execution plan grounded in actual inspection findings
   const rawSteps: AutopilotPlanStep[] = [];
   let order = 1;
 
@@ -422,16 +464,21 @@ export async function analyzeAndCreateAutopilotPlan(
     });
   }
 
-  // Normalize text step for string columns when text cleaning requested
-  if (parsed.wantsTextClean) {
-    const strCol = primary.columns.find((c) => /(VARCHAR|TEXT|STRING)/i.test(c.type) && !/id$/i.test(c.name));
+  // Normalize text step for string columns when text cleaning requested or standardization issues detected
+  if (parsed.wantsTextClean || standardizationFindings.length > 0) {
+    const topStd = standardizationFindings.sort((a, b) => b.affectedRows - a.affectedRows)[0];
+    const strCol = topStd
+      ? primary.columns.find((c) => c.name === topStd.column)
+      : primary.columns.find((c) => /(VARCHAR|TEXT|STRING)/i.test(c.type) && !/id$/i.test(c.name));
     if (strCol) {
       prevId = pushStep({
         id: 'step_normalize_text',
         nodeType: 'normalize_text',
         engine: 'pipelineEngine',
-        label: `Trim & Normalize "${strCol.name}"`,
-        description: `Removes leading/trailing whitespace on text column "${strCol.name}".`,
+        label: topStd ? `Normalize & Standardize "${strCol.name}"` : `Trim & Normalize "${strCol.name}"`,
+        description: topStd
+          ? `Detected ${topStd.suggestionCount} semantic value variant(s) affecting ${topStd.affectedRows.toLocaleString()} row(s) in "${strCol.name}"${topStd.dictionaryName ? ` (dictionary: ${topStd.dictionaryName})` : ''}. Trims and normalizes text.`
+          : `Removes leading/trailing whitespace on text column "${strCol.name}".`,
         dependsOn: [prevId],
         inputDatasets: [primary.tableName],
         config: { column: strCol.name, mode: 'trim' },
@@ -439,7 +486,7 @@ export async function analyzeAndCreateAutopilotPlan(
         riskLevel: 'low',
         destructive: false,
         schemaChanging: false,
-        expectedRowImpact: '0 rows removed (in-place text normalization)'
+        expectedRowImpact: topStd ? `Standardizes up to ${topStd.affectedRows.toLocaleString()} row(s)` : '0 rows removed (in-place text normalization)'
       });
     }
   }
@@ -556,7 +603,15 @@ export async function analyzeAndCreateAutopilotPlan(
     targetDatasets,
     inspections,
     steps: evaluated.steps,
-    deliverables: automationLevel > 1 ? [`Prepared dataset "${outTable}"`, 'Post-execution deterministic verification report', 'SourceVault lineage record'] : ['Dataset inspection & quality recommendations (read-only)'],
+    deliverables: [
+      ...(automationLevel > 1
+        ? [`Prepared dataset "${outTable}"`, 'Post-execution deterministic verification report', 'SourceVault lineage record']
+        : ['Dataset inspection & quality recommendations (read-only)']),
+      ...relationshipSummaryNotes,
+      ...standardizationFindings.map(
+        (f) => `Standardization opportunity on "${f.column}": ${f.suggestionCount} variant(s) across ${f.affectedRows.toLocaleString()} row(s)`
+      )
+    ],
     fingerprint,
     riskAssessment: evaluated.riskAssessment,
     providerUsed: 'deterministic_planner_v4',

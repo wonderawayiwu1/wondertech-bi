@@ -9,6 +9,7 @@ import cors from '@fastify/cors';
 import multipart from '@fastify/multipart';
 import fastifyStatic from '@fastify/static';
 import type {
+  AISummaryResponse,
   BrandingSettings,
   AISettings,
   ExternalConnection,
@@ -103,11 +104,29 @@ import {
   saveCustomTheme
 } from './visualIntelligenceEngine.js';
 import { validateDesignConfig } from './visualValidation.js';
+import { normalizeActions, normalizeFindings, stripMarkdown } from './insightEngine.js';
 import {
   exportOfflineHtmlZipPackage,
   exportThemedOfflineHtml,
   exportVisualStyledExcel
 } from './visualExportEngine.js';
+import { analyzeWorkspaceRelationships } from './relationshipEngine.js';
+import {
+  analyzeColumnStandardization,
+  applyColumnStandardization,
+  listStandardizationDictionaries,
+  saveStandardizationDictionary
+} from './standardizationEngine.js';
+import { reconcileFinancialMetrics } from './semanticEngine.js';
+import {
+  createSavedChatInsight,
+  deleteSavedChatInsight,
+  listSavedChatInsights,
+  promoteChatInsightToDashboard,
+  refreshChatInsight,
+  removeChatInsightFromDashboard,
+  updateSavedChatInsight
+} from './chatInsightsService.js';
 import {
   DASHBOARD_TEMPLATES,
   SEMANTIC_ICON_REGISTRY,
@@ -209,6 +228,8 @@ import {
   generateSeniorAnalystReport,
   debugSqlWithAI,
   summarizeDataWithAI,
+  certifiedFiguresForWorkspace,
+  generateDashboardExecutiveBrief,
   semanticSearchWorkspace,
   recordAIAudit
 } from './aiAnalyst.js';
@@ -1523,6 +1544,37 @@ app.post('/api/v1/workspaces/:workspaceId/visual/apply-prompt', { preHandler: re
   return applyVisualDesignPrompt(workspaceId, body.currentConfig, body.instruction);
 });
 
+// Regenerate the structured decision brief from live visuals + certified metrics, or pin a Quick Summary to it.
+app.post('/api/v1/dashboards/:dashboardId/executive-brief', withAiLimit(['admin', 'editor']), async (request, reply) => {
+  const { dashboardId } = request.params as { dashboardId: string };
+  const dash = store.data.dashboards.find((d) => d.id === dashboardId);
+  if (!dash) return reply.code(404).send({ error: 'Dashboard not found.' });
+  const body = (request.body || {}) as { pin?: Partial<AISummaryResponse> };
+  if (body.pin && typeof body.pin === 'object') {
+    const p = body.pin;
+    const findings = normalizeFindings(p.findings);
+    const actions = normalizeActions(p.actions);
+    if (findings.length === 0 && actions.length === 0) throw badRequest('Nothing to pin: the summary has no findings or actions.');
+    const now = new Date().toISOString();
+    dash.executiveBrief = {
+      headline: stripMarkdown(p.headline).slice(0, 220) || dash.name,
+      verdict: stripMarkdown(p.verdict).slice(0, 700),
+      findings,
+      actions,
+      kpis: (Array.isArray(p.kpis) ? p.kpis : []).slice(0, 10).map((k) => ({ label: stripMarkdown(k?.label).slice(0, 60), value: stripMarkdown(k?.value).slice(0, 40), kind: k?.kind })),
+      providerUsed: stripMarkdown(p.providerUsed).slice(0, 80) || 'Pinned summary',
+      verified: p.verified === true,
+      generatedAt: now,
+      source: 'pinned',
+      scopeNote: p.scopeNote ? stripMarkdown(p.scopeNote).slice(0, 200) : undefined
+    };
+    dash.updatedAt = now;
+    store.save();
+    return { executiveBrief: dash.executiveBrief };
+  }
+  return { executiveBrief: await generateDashboardExecutiveBrief(dashboardId, request.authUser?.email) };
+});
+
 app.put('/api/v1/dashboards/:dashboardId/design', { preHandler: requireRole(['admin', 'editor']) }, async (request, reply) => {
   const { dashboardId } = request.params as { dashboardId: string };
   const dash = store.data.dashboards.find((d) => d.id === dashboardId);
@@ -1838,29 +1890,286 @@ app.get('/api/v1/workspaces/:workspaceId/model', { preHandler: requireAuth }, as
 
 app.post('/api/v1/workspaces/:workspaceId/model/auto-detect', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
   const { workspaceId } = request.params as { workspaceId: string };
-  const detected = await autoDetectRelationships(workspaceId);
-  // Remove previously stored joins that are now known to fan out (many-to-many)
-  const revalidated = await revalidateWorkspaceRelationships(workspaceId);
-  const removedInvalid = revalidated.filter((r) => r.valid === false);
-  store.data.relationships = store.data.relationships.filter((r) => !(r.workspaceId === workspaceId && r.valid === false));
+  const body = (request.body || {}) as { autoAcceptStrong?: boolean };
+  const autoAcceptStrong = body.autoAcceptStrong !== false;
+  const intelligence = await analyzeWorkspaceRelationships(workspaceId);
   const existing = store.data.relationships.filter((r) => r.workspaceId === workspaceId);
   const samePair = (a: TableRelationship, b: TableRelationship) =>
     (a.fromTable === b.fromTable && a.fromColumn === b.fromColumn && a.toTable === b.toTable && a.toColumn === b.toColumn) ||
     (a.fromTable === b.toTable && a.fromColumn === b.toColumn && a.toTable === b.fromTable && a.toColumn === b.fromColumn);
+
   let added = 0;
-  for (const d of detected) {
-    const exists = existing.some((e) => samePair(e, d));
-    if (!exists) {
-      store.data.relationships.push(d);
+  let updated = 0;
+  const unreviewedCandidates: TableRelationship[] = [];
+
+  for (const d of intelligence.relationships) {
+    const match = existing.find((e) => samePair(e, d));
+    if (match) {
+      match.cardinality = d.cardinality;
+      match.valid = d.valid;
+      match.warning = d.warning;
+      match.confidence = d.confidence;
+      match.tier = d.tier;
+      match.strategies = d.strategies;
+      match.evidence = d.evidence;
+      match.bridgeTable = d.bridgeTable;
+      match.compositeKeys = d.compositeKeys;
+      if (d.cardinality === 'many-to-many') match.active = false;
+      updated++;
+    } else if (autoAcceptStrong && d.tier === 'strong' && d.valid && d.cardinality !== 'many-to-many') {
+      store.data.relationships.push({ ...d, status: 'accepted', active: true });
       added++;
+    } else {
+      unreviewedCandidates.push(d);
     }
   }
   store.save();
   return {
     added,
-    removedInvalid: removedInvalid.length,
+    updated,
+    removedInvalid: 0,
+    summary: intelligence.summary,
+    tiers: intelligence.tiers,
+    candidates: unreviewedCandidates,
+    bridgeTables: intelligence.summary.bridgeTables,
     relationships: store.data.relationships.filter((r) => r.workspaceId === workspaceId)
   };
+});
+
+// ============================================================================
+// Major Correction Milestone Routes:
+// 1. Relationship Intelligence   2. Semantic Standardization
+// 3. Financial Reconciliation    4. Persisted Chat-to-Dashboard Insights
+// ============================================================================
+
+app.get('/api/v1/workspaces/:workspaceId/relationships/intelligence', { preHandler: requireAuth }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const intelligence = await analyzeWorkspaceRelationships(workspaceId);
+  const existing = store.data.relationships.filter((r) => r.workspaceId === workspaceId);
+  const samePair = (a: TableRelationship, b: TableRelationship) =>
+    (a.fromTable === b.fromTable && a.fromColumn === b.fromColumn && a.toTable === b.toTable && a.toColumn === b.toColumn) ||
+    (a.fromTable === b.toTable && a.fromColumn === b.toColumn && a.toTable === b.fromTable && a.toColumn === b.fromColumn);
+  const candidates = intelligence.relationships.filter((d) => !existing.some((e) => samePair(e, d)));
+  return {
+    ...intelligence,
+    candidates,
+    acceptedRelationships: existing
+  };
+});
+
+app.post('/api/v1/workspaces/:workspaceId/relationships/accept', { preHandler: requireRole(['admin', 'editor']) }, async (request, reply) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const body = (request.body || {}) as Partial<TableRelationship> & { confirmManyToMany?: boolean };
+  if (!body.fromTable || !body.fromColumn || !body.toTable || !body.toColumn) {
+    return reply.code(400).send({ error: 'fromTable, fromColumn, toTable, and toColumn are required.' });
+  }
+  if (body.cardinality === 'many-to-many' && !body.confirmManyToMany) {
+    return reply.code(400).send({
+      error: 'Many-to-many relationships require explicit confirmation (confirmManyToMany: true) due to row multiplication / fan-out risk.'
+    });
+  }
+  const existing = store.data.relationships.find(
+    (r) =>
+      r.workspaceId === workspaceId &&
+      ((r.fromTable === body.fromTable && r.fromColumn === body.fromColumn && r.toTable === body.toTable && r.toColumn === body.toColumn) ||
+        (r.fromTable === body.toTable && r.fromColumn === body.toColumn && r.toTable === body.fromTable && r.toColumn === body.fromColumn))
+  );
+  if (existing) {
+    existing.status = 'accepted';
+    existing.joinType = body.joinType || existing.joinType || 'LEFT';
+    existing.active = body.cardinality === 'many-to-many' ? Boolean(body.confirmManyToMany) : true;
+    store.save();
+    return { relationship: existing, alreadyExisted: true };
+  }
+  const created: TableRelationship = {
+    id: newId('rel'),
+    workspaceId,
+    fromTable: body.fromTable,
+    fromColumn: body.fromColumn,
+    toTable: body.toTable,
+    toColumn: body.toColumn,
+    cardinality: body.cardinality || 'many-to-one',
+    joinType: body.joinType || 'LEFT',
+    overlapPercent: body.overlapPercent,
+    isAutoDetected: Boolean(body.isAutoDetected),
+    active: body.cardinality === 'many-to-many' ? Boolean(body.confirmManyToMany) : true,
+    valid: body.valid !== false,
+    warning: body.warning,
+    compositeKeys: body.compositeKeys,
+    confidence: body.confidence,
+    tier: body.tier,
+    strategies: body.strategies,
+    bridgeTable: body.bridgeTable,
+    evidence: body.evidence,
+    status: 'accepted'
+  };
+  store.data.relationships.push(created);
+  store.save();
+  return { relationship: created, alreadyExisted: false };
+});
+
+app.post('/api/v1/workspaces/:workspaceId/relationships/preview', { preHandler: requireAuth }, async (request, reply) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const body = (request.body || {}) as {
+    leftTable?: string;
+    rightTable?: string;
+    keys?: { leftColumn: string; rightColumn: string }[];
+    joinType?: 'INNER' | 'LEFT' | 'RIGHT' | 'FULL' | 'CROSS';
+  };
+  if (!body.leftTable || !body.rightTable || !Array.isArray(body.keys) || body.keys.length === 0) {
+    return reply.code(400).send({ error: 'leftTable, rightTable, and keys are required.' });
+  }
+  return analyzeJoin(workspaceId, {
+    leftTable: body.leftTable,
+    rightTable: body.rightTable,
+    keys: body.keys,
+    joinType: body.joinType || 'LEFT'
+  });
+});
+
+app.post('/api/v1/workspaces/:workspaceId/prep/standardize/analyze', { preHandler: requireAuth }, async (request, reply) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const body = (request.body || {}) as { tableName?: string; columnName?: string; dictionaryId?: string; maxDistinct?: number };
+  if (!body.tableName || !body.columnName) {
+    return reply.code(400).send({ error: 'tableName and columnName are required.' });
+  }
+  return analyzeColumnStandardization(workspaceId, body.tableName, body.columnName, {
+    dictionaryId: body.dictionaryId,
+    maxDistinct: body.maxDistinct
+  });
+});
+
+app.post('/api/v1/workspaces/:workspaceId/prep/standardize/apply', { preHandler: requireRole(['admin', 'editor']) }, async (request, reply) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const body = (request.body || {}) as {
+    tableName?: string;
+    columnName?: string;
+    mappings?: { rawValue?: string; originalValue?: string; canonicalValue: string }[];
+    preserveRawColumn?: boolean;
+  };
+  if (!body.tableName || !body.columnName || !Array.isArray(body.mappings)) {
+    return reply.code(400).send({ error: 'tableName, columnName, and mappings array are required.' });
+  }
+  const normalizedMappings = body.mappings
+    .map((m) => ({ originalValue: m.originalValue ?? m.rawValue ?? '', canonicalValue: m.canonicalValue }))
+    .filter((m) => m.originalValue !== '' && m.canonicalValue !== '');
+  return applyColumnStandardization(workspaceId, body.tableName, body.columnName, normalizedMappings, {
+    preserveRawColumn: body.preserveRawColumn
+  });
+});
+
+app.get('/api/v1/workspaces/:workspaceId/prep/standardize/dictionaries', { preHandler: requireAuth }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  return { dictionaries: listStandardizationDictionaries(workspaceId) };
+});
+
+app.post('/api/v1/workspaces/:workspaceId/prep/standardize/dictionaries', { preHandler: requireRole(['admin', 'editor']) }, async (request, reply) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const body = (request.body || {}) as {
+    id?: string;
+    name?: string;
+    domain?: string;
+    columnHints?: string[];
+    mappings?: Record<string, string[]>;
+    protectedDistinctValues?: string[];
+  };
+  if (!body.name || !body.mappings) {
+    return reply.code(400).send({ error: 'name and mappings are required.' });
+  }
+  const saved = saveStandardizationDictionary(workspaceId, {
+    id: body.id,
+    name: body.name,
+    domain: body.domain || 'custom',
+    columnHints: body.columnHints || [],
+    mappings: body.mappings,
+    protectedDistinctValues: body.protectedDistinctValues
+  });
+  return { dictionary: saved };
+});
+
+app.get('/api/v1/workspaces/:workspaceId/semantic/reconcile', { preHandler: requireAuth }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  return reconcileFinancialMetrics(workspaceId);
+});
+
+app.get('/api/v1/workspaces/:workspaceId/chat-insights', { preHandler: requireAuth }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  return { insights: listSavedChatInsights(workspaceId) };
+});
+
+app.post('/api/v1/workspaces/:workspaceId/chat-insights', { preHandler: requireRole(['admin', 'editor']) }, async (request, reply) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const body = (request.body || {}) as Record<string, unknown>;
+  if (!body.originalQuestion && !body.title) {
+    return reply.code(400).send({ error: 'title or originalQuestion is required.' });
+  }
+  const user = (request as { user?: User }).user;
+  const insight = createSavedChatInsight({
+    workspaceId,
+    title: String(body.title || body.originalQuestion || 'Saved Chat Insight'),
+    description: body.description ? String(body.description) : undefined,
+    kind: (body.kind as 'chart' | 'kpi' | 'table' | 'insight' | 'chart_and_insight') || 'chart',
+    mode: body.mode === 'snapshot' ? 'snapshot' : 'live',
+    originalQuestion: String(body.originalQuestion || body.title || ''),
+    sql: body.sql ? String(body.sql) : undefined,
+    chartConfig: body.chartConfig as SavedQuestion['chartConfig'],
+    insightText: body.insightText ? String(body.insightText) : undefined,
+    snapshotRows: Array.isArray(body.snapshotRows) ? (body.snapshotRows as Record<string, unknown>[]) : undefined,
+    snapshotColumns: Array.isArray(body.snapshotColumns) ? (body.snapshotColumns as { name: string; type: string }[]) : undefined,
+    sourceTables: Array.isArray(body.sourceTables) ? body.sourceTables.map(String) : [],
+    verified: body.verified !== false,
+    verificationWarnings: Array.isArray(body.verificationWarnings) ? body.verificationWarnings.map(String) : undefined
+  });
+  let promotion;
+  if (body.dashboardId) {
+    promotion = promoteChatInsightToDashboard(workspaceId, insight.id, String(body.dashboardId), {
+      pageId: body.pageId ? String(body.pageId) : undefined
+    });
+  }
+  return { insight, promotion };
+});
+
+app.put('/api/v1/workspaces/:workspaceId/chat-insights/:id', { preHandler: requireRole(['admin', 'editor']) }, async (request, reply) => {
+  const { workspaceId, id } = request.params as { workspaceId: string; id: string };
+  const patch = (request.body || {}) as Record<string, unknown>;
+  const updated = updateSavedChatInsight(workspaceId, id, patch);
+  if (!updated) return reply.code(404).send({ error: 'Saved chat insight not found.' });
+  return { insight: updated };
+});
+
+app.delete('/api/v1/workspaces/:workspaceId/chat-insights/:id', { preHandler: requireRole(['admin', 'editor']) }, async (request, reply) => {
+  const { workspaceId, id } = request.params as { workspaceId: string; id: string };
+  const ok = deleteSavedChatInsight(workspaceId, id);
+  if (!ok) return reply.code(404).send({ error: 'Saved chat insight not found.' });
+  return { deleted: true, id };
+});
+
+app.post('/api/v1/workspaces/:workspaceId/chat-insights/:id/promote', { preHandler: requireRole(['admin', 'editor']) }, async (request, reply) => {
+  const { workspaceId, id } = request.params as { workspaceId: string; id: string };
+  const body = (request.body || {}) as { dashboardId?: string; pageId?: string; forceDuplicate?: boolean };
+  if (!body.dashboardId) return reply.code(400).send({ error: 'dashboardId is required.' });
+  try {
+    return promoteChatInsightToDashboard(workspaceId, id, body.dashboardId, {
+      pageId: body.pageId,
+      forceDuplicate: body.forceDuplicate
+    });
+  } catch (err) {
+    return reply.code(404).send({ error: err instanceof Error ? err.message : String(err) });
+  }
+});
+
+app.delete('/api/v1/workspaces/:workspaceId/chat-insights/:id/dashboards/:dashboardId', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
+  const { workspaceId, id, dashboardId } = request.params as { workspaceId: string; id: string; dashboardId: string };
+  return removeChatInsightFromDashboard(workspaceId, id, dashboardId);
+});
+
+app.post('/api/v1/workspaces/:workspaceId/chat-insights/:id/refresh', { preHandler: requireAuth }, async (request, reply) => {
+  const { workspaceId, id } = request.params as { workspaceId: string; id: string };
+  try {
+    return await refreshChatInsight(workspaceId, id);
+  } catch (err) {
+    return reply.code(404).send({ error: err instanceof Error ? err.message : String(err) });
+  }
 });
 
 app.post('/api/v1/workspaces/:workspaceId/relationships', { preHandler: requireRole(['admin', 'editor']) }, async (request, reply) => {
@@ -2167,6 +2476,8 @@ app.put('/api/v1/workspaces/:workspaceId/dashboards/:id', { preHandler: requireR
   // Design config and its history are managed by /api/v1/dashboards/:dashboardId/design (validated + versioned).
   // A full-dashboard save may echo the current design back unchanged; any other design change must be valid.
   delete (patch as Partial<Dashboard>).designHistory;
+  // The structured brief is generated/pinned through /api/v1/dashboards/:dashboardId/executive-brief only.
+  delete (patch as Partial<Dashboard>).executiveBrief;
   if (patch.designConfig !== undefined && JSON.stringify(patch.designConfig) !== JSON.stringify(existing.designConfig)) {
     patch.designConfig = patch.designConfig === null ? undefined : validateDesignConfig(patch.designConfig);
   }
@@ -2277,14 +2588,40 @@ app.post('/api/v1/ai/sql-debug', withAiLimit(), async (request) => {
 });
 
 app.post('/api/v1/ai/summarize', withAiLimit(), async (request) => {
-  const { workspaceId, title, rows, columns } = request.body as {
+  const { workspaceId, title, rows, columns, visuals, dashboardId, filtersActive } = request.body as {
     workspaceId: string;
     title: string;
-    rows: Record<string, unknown>[];
-    columns: { name: string; type: string }[];
+    rows?: Record<string, unknown>[];
+    columns?: { name: string; type: string }[];
+    visuals?: { title?: unknown; chartType?: unknown; rows?: unknown; columns?: unknown }[];
+    dashboardId?: string;
+    filtersActive?: boolean;
   };
   if (!isNonEmptyString(workspaceId)) throw badRequest('workspaceId is required.');
-  return summarizeDataWithAI(workspaceId, title, Array.isArray(rows) ? rows.slice(0, 500) : [], Array.isArray(columns) ? columns : [], request.authUser?.email);
+  // Per-visual digests (bounded) give the engine real segment structure instead of one flattened table.
+  const digests = (Array.isArray(visuals) ? visuals : []).slice(0, 20).map((v) => ({
+    title: String(v?.title ?? 'Visual').slice(0, 160),
+    chartType: typeof v?.chartType === 'string' ? v.chartType : undefined,
+    rows: (Array.isArray(v?.rows) ? (v.rows as Record<string, unknown>[]) : []).slice(0, 60),
+    columns: (Array.isArray(v?.columns) ? (v.columns as { name: string; type: string }[]) : []).slice(0, 40)
+  }));
+  let certified: Awaited<ReturnType<typeof certifiedFiguresForWorkspace>> = [];
+  let scopeNote: string | undefined;
+  if (isNonEmptyString(dashboardId)) {
+    const dash = store.data.dashboards.find((d) => d.id === dashboardId && d.workspaceId === workspaceId);
+    if (!dash) throw badRequest('Dashboard not found in this workspace.');
+    // Certified metrics are whole-dataset figures: mixing them with slicer-filtered visuals would mislead.
+    if (filtersActive) scopeNote = 'Reflects the current slicer selection; certified whole-dataset metrics are excluded.';
+    else certified = await certifiedFiguresForWorkspace(workspaceId);
+  }
+  return summarizeDataWithAI(
+    workspaceId,
+    String(title || 'Dashboard').slice(0, 160),
+    Array.isArray(rows) ? rows.slice(0, 500) : [],
+    Array.isArray(columns) ? columns : [],
+    request.authUser?.email,
+    { visuals: digests, certified, scopeNote }
+  );
 });
 
 app.get('/api/v1/workspaces/:workspaceId/search', { preHandler: requireAuth }, async (request) => {
