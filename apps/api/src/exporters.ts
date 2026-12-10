@@ -1,5 +1,6 @@
 import { buildOfflineSqlData, offlineSqlEngineTags } from './offlineSqlExport.js';
 import fs from 'node:fs';
+import vm from 'node:vm';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
@@ -1935,7 +1936,23 @@ export async function generateOfflineInteractiveHtml(
 </body>
 </html>`;
 
+  assertExportScriptsRun(html);
   return { filename, html };
+}
+
+/**
+ * Every inline <script> of an export must be valid browser JavaScript: one syntax error (e.g. TypeScript syntax in
+ * a template) leaves the whole report blank. Fail the export with a clear error instead of delivering a blank file.
+ */
+function assertExportScriptsRun(html: string): void {
+  for (const m of html.matchAll(/<script([^>]*)>([\s\S]*?)<\/script>/g)) {
+    if (/application\/(json|octet-stream)/.test(m[1])) continue;
+    try {
+      new vm.Script(m[2]);
+    } catch (err) {
+      throw new Error(`Export aborted: the report's page script is invalid (${err instanceof Error ? err.message : String(err)}). Rebuild and restart the API.`);
+    }
+  }
 }
 
 export async function generateDashboardExcelWorkbook(

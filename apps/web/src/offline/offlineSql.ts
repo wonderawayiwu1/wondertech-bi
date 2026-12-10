@@ -33,17 +33,55 @@ function embeddedBlock(id: string): string | null {
 }
 
 export function offlineSqlAvailable(data?: OfflineSqlData): boolean {
-  return Boolean(data && data.tables.length > 0 && embeddedBlock('wt-sql-wasm') && embeddedBlock('wt-sql-worker') && typeof DecompressionStream !== 'undefined' && typeof WebAssembly !== 'undefined');
+  return Boolean(!engineFailed && data && data.tables.length > 0 && embeddedBlock('wt-sql-wasm') && embeddedBlock('wt-sql-worker') && typeof DecompressionStream !== 'undefined' && typeof WebAssembly !== 'undefined');
 }
 
 let dbPromise: Promise<duckdb.AsyncDuckDBConnection> | null = null;
+let engineFailed = false;
+
+/**
+ * Runs inside the DuckDB worker before its own code. A report opened from disk (file://) has an opaque origin, where
+ * the worker cannot fetch() a blob: URL (Chrome blocks "blob:null/..."), so the engine never started and no filter
+ * applied. Instead the page posts the WebAssembly bytes to the worker first, and the worker's fetch() for the engine
+ * URL is answered from memory: nothing is fetched, on any origin.
+ */
+const EMBEDDED_WASM_URL = 'https://wondertech.invalid/duckdb-eh.wasm';
+const WORKER_PRELUDE = `(function () {
+  var bytes = null, waiting = [];
+  self.addEventListener('message', function (ev) {
+    if (ev.data && ev.data.__wtWasm) {
+      bytes = ev.data.__wtWasm;
+      waiting.splice(0).forEach(function (f) { f(); });
+      ev.stopImmediatePropagation();
+    }
+  });
+  var realFetch = self.fetch.bind(self);
+  self.fetch = function (input, init) {
+    var url = typeof input === 'string' ? input : (input && input.url) || '';
+    if (url === ${JSON.stringify(EMBEDDED_WASM_URL)}) {
+      return new Promise(function (resolve) {
+        var go = function () {
+          resolve(new Response(bytes, { headers: { 'content-type': 'application/wasm', 'content-length': String(bytes.byteLength) } }));
+        };
+        bytes ? go() : waiting.push(go);
+      });
+    }
+    return realFetch(input, init);
+  };
+})();
+`;
+
+/** The engine must start within this time, otherwise filters fall back instead of waiting forever. */
+const ENGINE_START_TIMEOUT_MS = 20000;
 
 async function openDb(data: OfflineSqlData): Promise<duckdb.AsyncDuckDBConnection> {
   const [wasm, workerJs] = await Promise.all([gunzip(b64ToBytes(embeddedBlock('wt-sql-wasm')!)), gunzip(b64ToBytes(embeddedBlock('wt-sql-worker')!))]);
-  const workerUrl = URL.createObjectURL(new Blob([workerJs as BlobPart], { type: 'text/javascript' }));
-  const wasmUrl = URL.createObjectURL(new Blob([wasm as BlobPart], { type: 'application/wasm' }));
-  const db = new duckdb.AsyncDuckDB(new duckdb.VoidLogger(), new Worker(workerUrl));
-  await db.instantiate(wasmUrl);
+  const workerUrl = URL.createObjectURL(new Blob([WORKER_PRELUDE, workerJs as BlobPart], { type: 'text/javascript' }));
+  const worker = new Worker(workerUrl);
+  // First message: the engine bytes (transferred, not copied), consumed by the prelude above.
+  worker.postMessage({ __wtWasm: wasm.buffer }, [wasm.buffer]);
+  const db = new duckdb.AsyncDuckDB(new duckdb.VoidLogger(), worker);
+  await db.instantiate(EMBEDDED_WASM_URL);
   const conn = await db.connect();
   for (const t of data.tables) {
     const file = `t_${data.tables.indexOf(t)}.parquet`;
@@ -56,9 +94,13 @@ async function openDb(data: OfflineSqlData): Promise<duckdb.AsyncDuckDBConnectio
 /** Starts loading the engine in the background (the first filter click then responds immediately). */
 export function warmOfflineSql(data?: OfflineSqlData): void {
   if (!data || !offlineSqlAvailable(data) || dbPromise) return;
-  dbPromise = openDb(data);
-  dbPromise.catch(() => {
+  const timeout = new Promise<never>((_, reject) => setTimeout(() => reject(new Error('The offline query engine did not start in time.')), ENGINE_START_TIMEOUT_MS));
+  dbPromise = Promise.race([openDb(data), timeout]);
+  dbPromise.catch((err) => {
+    // Never retry a failed start (each try decodes ~45 MB); filters use the pre-computed fallback instead.
+    engineFailed = true;
     dbPromise = null;
+    console.warn('[offline report] query engine unavailable:', err);
   });
 }
 

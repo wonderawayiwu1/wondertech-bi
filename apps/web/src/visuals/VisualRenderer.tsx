@@ -829,6 +829,8 @@ const EChartVisual: React.FC<EChartVisualProps> = ({
   clickRef.current = onDataClick;
   const rowsRef = useRef(displayRows);
   rowsRef.current = displayRows;
+  // The chart's own size (rounded to 16px to avoid re-layout churn): donut / pie legends are laid out from it.
+  const [box, setBox] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
 
   // Render ECharts Interactive Visual
   const option = useMemo(() => {
@@ -916,7 +918,9 @@ const EChartVisual: React.FC<EChartVisualProps> = ({
       };
     }
 
-    // Donut & Pie (Exact Metabase left-legend % + center total callout!)
+    // Donut & Pie: the legend and the ring never overlap. Wide cards put the legend in its own column on the left and
+    // centre the ring in the remaining space; narrow cards (phones, half-width tiles) put the legend under the ring,
+    // wrapped onto rows, or a one-line legend with arrows when there are many items.
     if (config.chartType === 'donut' || config.chartType === 'pie') {
       const total = primaryVals.reduce((a, b) => a + b, 0);
       const pieData = displayRows.map((r) => {
@@ -924,48 +928,136 @@ const EChartVisual: React.FC<EChartVisualProps> = ({
         const color = config.categoryColors?.[name] || (config.colorField ? config.categoryColors?.[String(r[config.colorField] ?? '')] : undefined);
         return { name, value: toNum(r[primaryY]), ...(color ? { itemStyle: { color } } : {}) };
       });
+      const pctOf = (name: string) => {
+        const found = pieData.find((d) => d.name === name);
+        return total > 0 && found ? ((found.value / total) * 100).toFixed(1) : '0.0';
+      };
+      const W = box.w || 520;
+      const H = box.h || 300;
+      const showLegend = config.showLegend !== false && pieData.length > 0;
+      const n = pieData.length;
+      const longest = Math.max(4, ...pieData.map((d) => d.name.length));
+      // Approximate legend item width: dot + name + gap + "33.0%" at 12px.
+      const itemW = (nameChars: number) => 22 + Math.min(nameChars, 26) * 6.6 + 44;
+      const sideLegendW = Math.min(itemW(longest), W * 0.46);
+      const ringSpaceSide = W - sideLegendW - 32;
+      const sideFits = showLegend && ringSpaceSide >= 170 && H >= 180 && ringSpaceSide >= W * 0.42;
+
+      type Layout = { cx: number; cy: number; outer: number; legend?: Record<string, unknown> };
+      let layout: Layout;
+      if (!showLegend) {
+        layout = { cx: W / 2, cy: H / 2, outer: Math.max(40, Math.min(W, H) / 2 - 14) };
+      } else if (sideFits) {
+        const rowH = 24;
+        const cx = sideLegendW + 32 + ringSpaceSide / 2;
+        layout = {
+          cx,
+          cy: H / 2,
+          outer: Math.max(48, Math.min(ringSpaceSide / 2 - 8, H / 2 - 14)),
+          legend: {
+            type: n * rowH > H - 24 ? 'scroll' : 'plain',
+            orient: 'vertical',
+            left: 12,
+            top: 'middle',
+            width: sideLegendW,
+            height: H - 24,
+            itemGap: 10,
+            pageIconColor: darkMode ? '#cbd5e1' : '#475569',
+            pageTextStyle: { color: subTxt }
+          }
+        };
+      } else {
+        // Below the ring: an aligned grid (equal-width columns, 2 on phones), names shortened only when they do not
+        // fit. When the grid would take more than half the card, one row with ◀ ▶ arrows is used instead.
+        const cols = W < 280 ? 1 : Math.max(2, Math.min(4, Math.floor((W - 16) / itemW(Math.min(longest, 18)))));
+        const colW = (W - 16) / cols;
+        const rows = Math.ceil(n / cols);
+        const scroll = rows * 30 + 8 > H * 0.5;
+        const legendH = scroll ? 30 : rows * 30 + 8;
+        const ringH = H - legendH - 8;
+        layout = {
+          cx: W / 2,
+          cy: ringH / 2 + 4,
+          outer: Math.max(40, Math.min(W / 2 - 16, ringH / 2 - 8)),
+          legend: {
+            type: scroll ? 'scroll' : 'plain',
+            orient: 'horizontal',
+            left: 8,
+            bottom: 4,
+            width: W - 16,
+            // The gap also spaces the wrapped rows; the name cell is narrowed by the same amount so columns stay aligned.
+            itemGap: 10,
+            pageIconColor: darkMode ? '#cbd5e1' : '#475569',
+            pageTextStyle: { color: subTxt },
+            // Name and % in separate cells: only the name is ever shortened, the percentage always shows.
+            gridNameW: Math.max(36, (scroll ? Math.min(colW, 170) : colW) - 22 - 62 - 10)
+          }
+        };
+      }
+      const gridNameW = layout.legend?.gridNameW as number | undefined;
+      if (layout.legend) delete layout.legend.gridNameW;
+      const inner = config.chartType === 'donut' ? layout.outer * 0.64 : 0;
+      const totalText = formatMetricValue(total, inferFieldFormat(primaryY, config), config.currencySymbol);
+      // Centre total scales with the hole and never spills onto the ring.
+      const totalFont = Math.max(11, Math.min(24, (inner * 1.55) / Math.max(4, totalText.length) * 1.35));
+      const showCaption = inner >= 46;
       return {
         color: palette,
         tooltip: {
           ...baseTooltip,
           trigger: 'item',
+          confine: true,
           formatter: (p: { name: string; value: number; percent: number }) =>
             `<strong>${p.name}</strong><br/>${formatMetricValue(p.value, inferFieldFormat(primaryY, config), config.currencySymbol)} (${p.percent}%)`
         },
-        legend:
-          config.showLegend !== false
-            ? {
-                orient: 'vertical',
-                left: '4%',
-                top: 'middle',
-                icon: 'circle',
-                itemWidth: 9,
-                itemHeight: 9,
-                textStyle: { color: txt, fontSize: 12 },
-                formatter: (name: string) => {
-                  const found = pieData.find((d) => d.name === name);
-                  const pct = total > 0 && found ? ((found.value / total) * 100).toFixed(1) : '0.0';
-                  return `${name}   ${pct}%`;
-                }
-              }
-            : undefined,
-        title:
-          config.chartType === 'donut'
-            ? {
-                text: formatMetricValue(total, inferFieldFormat(primaryY, config), config.currencySymbol),
-                subtext: 'Total',
-                left: '58%',
-                top: '43%',
-                textAlign: 'center',
-                textStyle: { fontSize: 22, fontWeight: 800, color: darkMode ? '#f8fafc' : '#22242B' },
-                subtextStyle: { fontSize: 12, color: subTxt }
-              }
+        legend: layout.legend
+          ? {
+              icon: 'circle',
+              itemWidth: 9,
+              itemHeight: 9,
+              textStyle: gridNameW
+                ? {
+                    color: txt,
+                    fontSize: 11.5,
+                    rich: {
+                      n: { color: txt, fontSize: 11.5, lineHeight: 21, width: gridNameW, overflow: 'truncate', ellipsis: '…' },
+                      p: { color: subTxt, fontSize: 11.5, lineHeight: 21, width: 46, align: 'right', padding: [0, 12, 0, 8] }
+                    }
+                  }
+                : { color: txt, fontSize: 12 },
+              tooltip: { show: true },
+              formatter: (name: string) => (gridNameW ? `{n|${name}}{p|${pctOf(name)}%}` : `${name}   ${pctOf(name)}%`),
+              ...layout.legend
+            }
+          : undefined,
+        graphic:
+          config.chartType === 'donut' && inner > 18
+            ? [
+                {
+                  type: 'text',
+                  x: layout.cx,
+                  y: layout.cy - (showCaption ? 8 : 0),
+                  style: { text: totalText, fill: darkMode ? '#f8fafc' : '#22242B', font: `800 ${totalFont}px Inter, sans-serif`, textAlign: 'center', textVerticalAlign: 'middle' },
+                  silent: true
+                },
+                ...(showCaption
+                  ? [
+                      {
+                        type: 'text',
+                        x: layout.cx,
+                        y: layout.cy + totalFont * 0.55 + 4,
+                        style: { text: 'Total', fill: subTxt, font: '12px Inter, sans-serif', textAlign: 'center', textVerticalAlign: 'middle' },
+                        silent: true
+                      }
+                    ]
+                  : [])
+              ]
             : undefined,
         series: [
           {
             type: 'pie',
-            radius: config.chartType === 'donut' ? ['54%', '82%'] : '76%',
-            center: ['58%', '50%'],
+            radius: config.chartType === 'donut' ? [inner, layout.outer] : layout.outer,
+            center: [layout.cx, layout.cy],
             itemStyle: { borderRadius: 2, borderColor: darkMode ? '#0f172a' : '#ffffff', borderWidth: 2.5 },
             label: { show: false },
             data: pieData
@@ -1618,7 +1710,7 @@ const EChartVisual: React.FC<EChartVisualProps> = ({
           : valueAxis,
       series
     };
-  }, [config, displayRows, columns, darkMode, palette, xField, yFields.join('|'), primaryY]);
+  }, [config, displayRows, columns, darkMode, palette, xField, yFields.join('|'), primaryY, box.w, box.h]);
 
   useEffect(() => {
     if (!chartDivRef.current) return;
@@ -1636,6 +1728,12 @@ const EChartVisual: React.FC<EChartVisualProps> = ({
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
         if (!chart.isDisposed()) chart.resize();
+        const el = chartDivRef.current;
+        if (el) {
+          const w = Math.round(el.clientWidth / 16) * 16;
+          const h = Math.round(el.clientHeight / 16) * 16;
+          setBox((b) => (b.w === w && b.h === h ? b : { w, h }));
+        }
       });
     });
     resizeObs.observe(chartDivRef.current);
