@@ -212,7 +212,7 @@ export function recordAIAudit(entry: {
 }
 
 /** True when the primary provider OR its fallback (e.g. Groq -> NVIDIA) is configured with a key. */
-function isLLMActive(cfg: AISettings): boolean {
+export function isLLMActive(cfg: AISettings): boolean {
   const norm = normalizeAISettings(cfg);
   if (norm.provider !== 'deterministic' && providerConfig(norm, norm.provider)) return true;
   const fb = norm.fallbackProvider;
@@ -268,7 +268,7 @@ export function providerLabel(cfg: AISettings): string {
   return lastAnsweredBy || `${cfg.provider} (${cfg.model})`;
 }
 
-async function callOpenAICompatible(
+export async function callOpenAICompatible(
   cfg: AISettings,
   messages: { role: 'system' | 'user' | 'assistant'; content: string }[],
   expectJson = false

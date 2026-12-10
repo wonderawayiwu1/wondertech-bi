@@ -185,6 +185,7 @@ import {
   validateRelationships
 } from './duckdb.js';
 import { testExternalConnection, importExternalTablesToDuckDB } from './connectors.js';
+import { generateDatasetProblemStatement } from './problemStatementEngine.js';
 import { assertPublicHttpUrl } from './netGuard.js';
 import { listVault, forgetVaultEntry } from './sourceVault.js';
 import { getSemanticModel, computeMetrics, metricSql } from './semanticEngine.js';
@@ -2638,6 +2639,28 @@ app.get('/api/v1/workspaces/:workspaceId/agent/sessions', { preHandler: requireA
 app.get('/api/v1/workspaces/:workspaceId/agent/suggested-briefs', { preHandler: requireAuth }, async (request) => {
   const { workspaceId } = request.params as { workspaceId: string };
   return getSuggestedAutopilotBriefs(workspaceId);
+});
+
+// No brief from the client: profile every table and write a detailed problem statement Autopilot can run.
+app.post('/api/v1/workspaces/:workspaceId/agent/generate-problem-statement', withAiLimit(['admin', 'editor']), async (request, reply) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  try {
+    return await generateDatasetProblemStatement(workspaceId);
+  } catch (err) {
+    return reply.code(400).send({ error: err instanceof Error ? err.message : 'Could not generate a problem statement' });
+  }
+});
+
+app.put('/api/v1/workspaces/:workspaceId/problem-statement', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const { problemStatement } = (request.body || {}) as { problemStatement?: string };
+  const ws = store.data.workspaces.find((w) => w.id === workspaceId);
+  if (!ws) throw badRequest('Workspace not found.');
+  if (typeof problemStatement !== 'string') throw badRequest('problemStatement must be text.');
+  ws.problemStatement = problemStatement.slice(0, 60000);
+  ws.updatedAt = new Date().toISOString();
+  store.save();
+  return { ok: true };
 });
 
 app.delete('/api/v1/workspaces/:workspaceId/agent/sessions/:sessionId', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
