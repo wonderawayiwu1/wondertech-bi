@@ -91,6 +91,11 @@ export function fmtNum(v: number): string {
   return out === '-0' ? '0' : out;
 }
 
+/** Measures where MORE is worse (casualties, accidents, defects, refunds, churn…): wording and actions flip. */
+export function isHarmMeasure(label: string): boolean {
+  return /(casualt|accident|death|fatal|injur|incident|defect|complain|refund|return|churn|crime|fraud|error|failure|outage|claim|absen|delay|collision|violation|loss)/i.test(label);
+}
+
 export function fmtPct(v: number): string {
   return `${v.toFixed(1)}%`;
 }
@@ -299,8 +304,13 @@ export function buildDeterministicBrief(input: { title: string; certified: Certi
   // payment method and status rank last. Within a rank, the largest breakdown first.
   const dimRank = (d: string) =>
     /categor|product|department|brand|sku/i.test(d) ? 0 : /region|branch|store|city|location|country|state|outlet/i.test(d) ? 1 : /channel|segment|customer|sales ?rep|team/i.test(d) ? 2 : /payment|method|status|type/i.test(d) ? 4 : 3;
+  // Two-way splits (Day/Dark, Urban/Rural) are context, not the lead driver: rank them after real breakdowns.
+  // A long, flat breakdown (e.g. a map of 200 districts where the top one holds 3%) has no clear driver either.
+  // A "Top 10" visual only holds part of the total, so its shares are not shares of the whole: never lead with it.
+  const splitPenalty = (s: SegmentStat) =>
+    s.groups <= 2 ? 10 : (s.groups > 30 && s.leaderSharePct < 10) || /\btop\s*\d+\b/i.test(s.visual) ? 8 : 0;
   const uniqueSegments = [...segments]
-    .sort((a, b) => dimRank(a.dimension) - dimRank(b.dimension) || b.total - a.total)
+    .sort((a, b) => dimRank(a.dimension) + splitPenalty(a) - (dimRank(b.dimension) + splitPenalty(b)) || b.groups - a.groups || b.total - a.total)
     .filter((s) => {
       const key = `${s.dimension}|${s.measure}`;
       if (seenDims.has(key)) return false;
@@ -336,7 +346,10 @@ export function buildDeterministicBrief(input: { title: string; certified: Certi
     const parts = [`${net.name} reached ${net.formatted}`];
     if (orders) parts.push(`across ${orders.formatted} ${orders.name.toLowerCase()}`);
     let text = `${parts.join(' ')}${aov ? `, an average order value of ${aov.formatted}` : ''}.`;
-    if (lead) text += ` ${lead.leader.label} is the largest ${lead.dimension.toLowerCase()} at ${fmtPct(lead.leaderSharePct)} of ${lead.measureLabel.toLowerCase()}, so overall performance moves with it.`;
+    if (lead)
+      text += isHarmMeasure(lead.measureLabel)
+        ? ` ${lead.leader.label} accounts for ${fmtPct(lead.leaderSharePct)} of ${lead.measureLabel.toLowerCase()}, so reductions there move the total most.`
+        : ` ${lead.leader.label} is the largest ${lead.dimension.toLowerCase()} at ${fmtPct(lead.leaderSharePct)} of ${lead.measureLabel.toLowerCase()}, so overall performance moves with it.`;
     findings.push({ pillar: 'scale', title: 'Scale & revenue performance', text });
   } else if (lead) {
     findings.push({
@@ -438,7 +451,20 @@ export function buildDeterministicBrief(input: { title: string; certified: Certi
       kpi: 'Gross margin %'
     });
   }
-  if (lead) {
+  if (lead && isHarmMeasure(lead.measureLabel)) {
+    // More is worse: target the largest concentration to bring the total down.
+    actions.push({
+      title: `Target ${lead.leader.label} to cut ${lead.measureLabel.toLowerCase()}`,
+      priority: lead.leaderSharePct >= 50 ? 'Critical' : 'High',
+      owner: 'Operations & Safety',
+      scope: `${lead.leader.label} (${lead.dimension})`,
+      action: `Run a focused reduction programme on ${lead.leader.label}: find the conditions behind its ${lead.measureLabel.toLowerCase()} and apply targeted interventions there first.`,
+      steps: [`Break ${lead.leader.label} down by time, location and conditions`, 'Pick the 2-3 interventions with the largest expected reduction', 'Track the share monthly against the previous year'],
+      rationale: `${lead.leader.label} accounts for ${fmtNum(lead.leader.value)} (${fmtPct(lead.leaderSharePct)} of ${fmtNum(lead.total)} ${lead.measureLabel.toLowerCase()})${lead.groups > 3 ? `; the top 3 hold ${fmtPct(lead.top3SharePct)}` : ''}.`,
+      expectedImpact: `The largest reduction in total ${lead.measureLabel.toLowerCase()} for the effort spent.`,
+      kpi: `${lead.measureLabel} in ${lead.leader.label}`
+    });
+  } else if (lead) {
     actions.push({
       title: `Double down on ${lead.leader.label}`,
       priority: lead.leaderSharePct >= 50 ? 'High' : 'Strategic',
@@ -446,7 +472,7 @@ export function buildDeterministicBrief(input: { title: string; certified: Certi
       scope: `${lead.leader.label} (${lead.dimension})`,
       action: `Secure stock, staffing and marketing for ${lead.leader.label}, and replicate what works there in the next-largest ${lead.dimension.toLowerCase()}${lead.second ? `, ${lead.second.label}` : ''}.`,
       steps: ['Guarantee availability of top sellers in the leader', 'Document the leader’s pricing, assortment and promotion playbook', `Pilot that playbook in ${lead.second?.label ?? 'the #2 group'}`],
-      rationale: `${lead.leader.label} delivers ${fmtNum(lead.leader.value)} (${fmtPct(lead.leaderSharePct)} of ${fmtNum(lead.total)} ${lead.measureLabel.toLowerCase()}); the top 3 hold ${fmtPct(lead.top3SharePct)}.`,
+      rationale: `${lead.leader.label} delivers ${fmtNum(lead.leader.value)} (${fmtPct(lead.leaderSharePct)} of ${fmtNum(lead.total)} ${lead.measureLabel.toLowerCase()})${lead.groups > 3 ? `; the top 3 hold ${fmtPct(lead.top3SharePct)}` : ''}.`,
       expectedImpact: lead.leaderSharePct >= 50 ? 'Protects the majority revenue pool while reducing dependence on it.' : 'Compounds growth where demand is already proven.',
       kpi: `${lead.measureLabel} share by ${lead.dimension.toLowerCase()}`
     });
@@ -464,7 +490,20 @@ export function buildDeterministicBrief(input: { title: string; certified: Certi
       });
     }
   }
-  if (trend && trend.changePct !== null && trend.changePct < -5) {
+  if (trend && trend.changePct !== null && trend.changePct > 5 && isHarmMeasure(trend.measureLabel)) {
+    actions.push({
+      title: 'Reverse the rising trend',
+      priority: trend.changePct >= 15 ? 'Critical' : 'High',
+      owner: 'Operations & Safety',
+      scope: `${trend.period} from ${trend.first.label} to ${trend.last.label}`,
+      action: 'Find which segments drove the increase and act there before the next period closes.',
+      steps: ['Compare the latest period with the low point by segment', 'Identify the segments with the largest rise', 'Deploy targeted measures and track weekly'],
+      rationale: `${trend.measureLabel} moved from ${fmtNum(trend.first.value)} (${trend.first.label}) to ${fmtNum(trend.last.value)} (${trend.last.label}), +${fmtPct(trend.changePct)}.`,
+      expectedImpact: `Bring ${trend.measureLabel.toLowerCase()} back toward the ${fmtNum(trend.trough.value)} low.`,
+      kpi: `${trend.measureLabel} per ${trend.period.toLowerCase()}`
+    });
+  }
+  if (trend && trend.changePct !== null && trend.changePct < -5 && !isHarmMeasure(trend.measureLabel)) {
     actions.push({
       title: 'Reverse the downward trend',
       priority: trend.changePct <= -15 ? 'Critical' : 'High',
@@ -497,7 +536,12 @@ export function buildDeterministicBrief(input: { title: string; certified: Certi
   const verdictParts: string[] = [];
   if (net) verdictParts.push(`${net.name} reached ${net.formatted}${margin ? ` at a ${margin.formatted} gross margin` : ''}.`);
   else if (lead) verdictParts.push(`${lead.visual} totals ${fmtNum(lead.total)}.`);
-  if (lead) verdictParts.push(`The biggest strength is ${lead.leader.label}, with ${fmtPct(lead.leaderSharePct)} of ${lead.measureLabel.toLowerCase()}.`);
+  if (lead)
+    verdictParts.push(
+      isHarmMeasure(lead.measureLabel)
+        ? `The largest concentration is ${lead.leader.label}, with ${fmtPct(lead.leaderSharePct)} of ${lead.measureLabel.toLowerCase()}.`
+        : `The biggest strength is ${lead.leader.label}, with ${fmtPct(lead.leaderSharePct)} of ${lead.measureLabel.toLowerCase()}.`
+    );
   const critical = topActions.find((a) => a.priority === 'Critical' || a.priority === 'High');
   if (critical) verdictParts.push(`The most urgent issue (${critical.title.toLowerCase()}): ${critical.rationale}`);
   const verdict = verdictParts.join(' ') || `Verified results for ${input.title} are summarised below.`;

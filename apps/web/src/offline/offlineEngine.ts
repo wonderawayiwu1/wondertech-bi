@@ -11,6 +11,7 @@
  *     non-additive KPIs (averages, ratios, windows, WHERE subsets) are NOT re-aggregated and are labelled.
  */
 import type { Dashboard, SavedQuestion } from '@wondertech/shared';
+import type { OfflineSqlData } from './offlineSql';
 
 type Row = Record<string, unknown>;
 
@@ -40,6 +41,8 @@ export interface OfflineDashboardBundle {
   cardData: Record<string, OfflineCardPayload>;
   geoMaps?: Record<string, unknown>;
   geoManifest?: { id: string; file: string; regions: string[] }[];
+  /** Tables + schema for exact offline filtering with DuckDB-WASM (absent when the data was too large to embed). */
+  sqlData?: OfflineSqlData;
 }
 
 export type ActiveFilter = [column: string, value: string];

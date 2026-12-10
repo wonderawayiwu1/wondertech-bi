@@ -7,12 +7,14 @@ import type {
 import { quoteIdent, runRawSql, executeStatement, getAllTableSchemas, isUsableRelationship, countSqlStatements, assertSafeTransformSql, type RlsViewFilter } from './duckdb.js';
 import {
   buildWonderPrepSql,
+  isQueryOnlySql,
   describePrepOperation,
   ensureMaterializedBaseTable,
   runWorkspaceHealthAudit,
   type WonderPrepOp
 } from './dataPrepEngine.js';
 import { newId, store } from './store.js';
+import { applyDashboardFiltersToSql } from '@wondertech/shared';
 import { getSemanticModel, metricRowDefinition } from './semanticEngine.js';
 import { preserveOriginal, getVaultEntry, originalSourceSql, renameVaultEntry, restoreOriginal } from './sourceVault.js';
 
@@ -274,17 +276,7 @@ function topLevelMatches(sql: string, re: RegExp): RegExpMatchArray[] {
   return top.length > 0 ? top : all.slice(0, 1);
 }
 
-/**
- * Detect whether a SQL query computes MTD/QTD/YTD/MoM/YoY/as-of-latest-period metrics. Such queries
- * must see every row up to the selected period (so "previous month" exists), not only that month.
- * Identifier words are split on "_" too, so aliases like mom_loan_change or mtd_total are detected.
- */
-export function isMtdOrMomQuery(sql: string): boolean {
-  if (/\b(MAX\s*\(|LAG\s*\(|LEAD\s*\()/i.test(sql)) return true;
-  // "latest period first" ranking: ROW_NUMBER() OVER (ORDER BY <period> DESC)
-  if (/ROW_NUMBER\s*\(\s*\)\s*OVER\s*\(\s*ORDER\s+BY\s+[^)]*\bDESC\b/i.test(sql)) return true;
-  return /(^|[^a-z])(mtd|qtd|ytd|mom|qoq|yoy|month_to_date|year_to_date|prev_month|prior_month|previous_month|prev_year|prior_year)([^a-z]|$)/i.test(sql);
-}
+export { isMtdOrMomQuery } from '@wondertech/shared';
 
 /**
  * Period-over-period KPIs (MoM / QoQ / YoY) must report the relative % change,
@@ -316,87 +308,6 @@ export function normalizePeriodChangeSql(sql: string): { sql: string; changed: b
   return { sql: rewritten, changed: true, alias };
 }
 
-/** Build a predicate for a single table column, supporting virtual `__month__:<dateCol>` slicers. */
-function buildColumnPredicate(colName: string, filter: DashboardFilter, mtdAsOfMode: boolean): string {
-  if (filter.column.startsWith('__month__:')) {
-    const months = filter.values
-      .map((v) => v.trim())
-      .filter((v) => /^\d{4}-\d{2}$/.test(v));
-    if (months.length === 0) return '1=1';
-    if (mtdAsOfMode) {
-      // Pick the latest selected month so MTD = selected month and MoM = selected month vs prior month!
-      const maxMonth = [...months].sort().pop()!;
-      return `TRY_CAST(${quoteIdent(colName)} AS DATE) <= LAST_DAY(DATE '${maxMonth}-01')`;
-    }
-    return `strftime(TRY_CAST(${quoteIdent(colName)} AS DATE), '%Y-%m') IN (${months.map(escapeSqlLiteral).join(', ')})`;
-  }
-  const values = filter.values.map(escapeSqlLiteral).join(', ');
-  return `CAST(${quoteIdent(colName)} AS VARCHAR) IN (${values})`;
-}
-
-/**
- * Semi-join condition that keeps rows of `baseTable` related (through up to 3 verified
- * relationships, in either direction) to rows where `table.column IN values`.
- * Semi-joins (IN subqueries) never duplicate rows, so totals stay correct.
- */
-function buildRelatedFilter(
-  baseTable: string,
-  filter: DashboardFilter,
-  schemas: { name: string; columns: { name: string }[] }[],
-  rels: TableRelationship[],
-  mtdAsOfMode = false
-): string | null {
-  const realColName = filter.column.startsWith('__month__:')
-    ? filter.column.slice('__month__:'.length)
-    : filter.column;
-  const hasCol = (t: string) =>
-    schemas.find((s) => s.name === t)?.columns.find((c) => c.name.toLowerCase() === realColName.toLowerCase())?.name;
-  const isTarget = (t: string) => !!hasCol(t) && (!filter.table || filter.table === t);
-
-  const direct = isTarget(baseTable) || (!filter.table && hasCol(baseTable));
-  if (direct) return buildColumnPredicate(hasCol(baseTable)!, filter, mtdAsOfMode);
-
-  type Step = { table: string; localCol: string; remoteCol: string };
-  const edges = (t: string): Step[] => [
-    ...rels.filter((r) => r.fromTable === t).map((r) => ({ table: r.toTable, localCol: r.fromColumn, remoteCol: r.toColumn })),
-    ...rels.filter((r) => r.toTable === t).map((r) => ({ table: r.fromTable, localCol: r.toColumn, remoteCol: r.fromColumn }))
-  ];
-  // Breadth-first search for the shortest path to a table holding the column
-  const queue: { table: string; path: Step[] }[] = [{ table: baseTable, path: [] }];
-  const seen = new Set([baseTable]);
-  while (queue.length) {
-    const { table, path } = queue.shift()!;
-    if (path.length >= 3) continue;
-    for (const step of edges(table)) {
-      if (seen.has(step.table)) continue;
-      seen.add(step.table);
-      const nextPath = [...path, step];
-      if (isTarget(step.table)) {
-        let inner = buildColumnPredicate(hasCol(step.table)!, filter, mtdAsOfMode);
-        for (let i = nextPath.length - 1; i >= 0; i--) {
-          const s = nextPath[i];
-          inner = `${quoteIdent(s.localCol)} IN (SELECT ${quoteIdent(s.remoteCol)} FROM ${quoteIdent(s.table)} WHERE ${inner})`;
-        }
-        return inner;
-      }
-      queue.push({ table: step.table, path: nextPath });
-    }
-  }
-  return null;
-}
-
-/** Return all matches of `re` in `sql` that occur outside single-quoted string literals (including inside CTEs & subqueries). */
-function allUnquotedMatches(sql: string, re: RegExp): RegExpMatchArray[] {
-  const isInsideSingleQuote = (idx: number): boolean => {
-    let inSingle = false;
-    for (let i = 0; i < idx; i++) {
-      if (sql[i] === "'") inSingle = !inSingle;
-    }
-    return inSingle;
-  };
-  return [...sql.matchAll(re)].filter((m) => m.index !== undefined && !isInsideSingleQuote(m.index));
-}
-
 export async function runDashboardFilteredSql(
   workspaceId: string,
   baseSql: string,
@@ -412,51 +323,11 @@ export async function runDashboardFilteredSql(
   const cleanSql = baseSql.trim().replace(/;+\s*$/, '');
   // Cheap column probe (LIMIT 0) instead of running the full query twice
   const probeCols = await runRawSql(workspaceId, `SELECT * FROM (${cleanSql}) AS _probe LIMIT 0`, { maxRows: 1, rls });
-  const outputColMap = new Map(probeCols.columns.map((c) => [c.name.toLowerCase(), c.name]));
 
   const schemas = await getAllTableSchemas(workspaceId);
   const rels = store.data.relationships.filter((r) => r.workspaceId === workspaceId && isUsableRelationship(r));
-  const mtdAsOfMode = isMtdOrMomQuery(cleanSql);
-
-  // 1) Push filters down into EVERY real source table reference (including inside CTEs and subqueries)
-  //    so KPIs (Total, MTD, MoM, Good/Bad Loan %), counts, averages, and charts ALL respond dynamically!
-  const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  let rewritten = cleanSql;
-  const pushedDown = new Set<DashboardFilter>();
-  const tableNames = schemas.map((s) => s.name).sort((a, b) => b.length - a.length);
-  const fromRe = new RegExp(`((?:FROM|JOIN)\\s+)"?(${tableNames.map(escapeRe).join('|')})"?(\\s+AS\\s+\\w+|\\s+\\w+)?`, 'gi');
-  const targets = tableNames.length ? allUnquotedMatches(cleanSql, fromRe) : [];
-  for (const target of [...targets].reverse()) {
-    if (target.index === undefined) continue;
-    const [whole, fromKw, tableRaw, aliasPart] = target;
-    const table = schemas.find((s) => s.name.toLowerCase() === tableRaw.toLowerCase())?.name;
-    if (!table) continue;
-    const conds: string[] = [];
-    for (const f of activeFilters) {
-      // An output column with this name is filtered after aggregation below instead (e.g. a donut by party_alliance)
-      if (!f.column.startsWith('__month__:') && outputColMap.has(f.column.toLowerCase()) && !f.table) continue;
-      const cond = buildRelatedFilter(table, f, schemas, rels, mtdAsOfMode);
-      if (cond) {
-        conds.push(cond);
-        pushedDown.add(f);
-      }
-    }
-    if (conds.length === 0) continue;
-    const isKeyword = !!aliasPart && /^\s*(WHERE|GROUP|ORDER|LEFT|INNER|RIGHT|FULL|JOIN|ON|USING|LIMIT|UNION|CROSS|HAVING|SET|VALUES)\b/i.test(aliasPart);
-    const alias = aliasPart && !isKeyword ? aliasPart : ` AS ${quoteIdent(table)}`;
-    const sub = `(SELECT * FROM ${quoteIdent(table)} WHERE ${conds.join(' AND ')})`;
-    rewritten = rewritten.slice(0, target.index) + `${fromKw}${sub}${alias}${isKeyword ? aliasPart : ''}` + rewritten.slice(target.index + whole.length);
-  }
-
-  // 2) Remaining filters that match an output column: filter the result rows.
-  const outputFilters = activeFilters.filter((f) => !pushedDown.has(f) && outputColMap.has(f.column.toLowerCase()));
-  let finalSql = rewritten;
-  if (outputFilters.length > 0) {
-    const where = outputFilters
-      .map((f) => `CAST(${quoteIdent(outputColMap.get(f.column.toLowerCase())!)} AS VARCHAR) IN (${f.values.map(escapeSqlLiteral).join(', ')})`)
-      .join(' AND ');
-    finalSql = `SELECT * FROM (${rewritten}) AS _sub WHERE ${where}`;
-  }
+  // Shared with the offline HTML export (DuckDB-WASM), so filtered numbers are identical in the app and offline.
+  const finalSql = applyDashboardFiltersToSql(cleanSql, activeFilters, probeCols.columns.map((c) => c.name), schemas, rels);
   if (finalSql === cleanSql) return runRawSql(workspaceId, baseSql, { rls });
 
   try {
@@ -1018,7 +889,18 @@ export async function applyDataPrepTransform(
 
   // Compile first (no side effects) so we know the target before snapshotting anything.
   const built = await buildWonderPrepSql(workspaceId, op);
-  if (op.type === 'custom_sql') await assertSafeTransformSql(workspaceId, built.sql);
+  if (op.type === 'custom_sql') {
+    await assertSafeTransformSql(workspaceId, built.sql);
+    if (isQueryOnlySql(built.sql)) {
+      const err = new Error(
+        'This SQL is a query (SELECT): it reads data but changes no table, so nothing would be applied. ' +
+          'To keep its result, give an output table name ("Save result as table"). To change the table itself, write UPDATE / ALTER TABLE ... ADD COLUMN / CREATE OR REPLACE TABLE ... AS SELECT. ' +
+          'To group values (e.g. vehicle types into Car/Bike/Van), use Add Column → Group Values.'
+      ) as Error & { statusCode?: number };
+      err.statusCode = 400;
+      throw err;
+    }
+  }
   if (op.type !== 'custom_sql' && (await countSqlStatements(workspaceId, built.sql)) !== 1) {
     throw new Error('This transform compiles to more than one SQL statement (check expressions for ";"). Nothing was run.');
   }

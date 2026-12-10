@@ -105,6 +105,7 @@ import {
 } from './visualIntelligenceEngine.js';
 import { validateDesignConfig } from './visualValidation.js';
 import { normalizeActions, normalizeFindings, stripMarkdown } from './insightEngine.js';
+import { suggestGroupings } from './valueGrouping.js';
 import {
   exportOfflineHtmlZipPackage,
   exportThemedOfflineHtml,
@@ -170,6 +171,7 @@ import {
 } from './auth.js';
 import {
   getAllTableSchemas,
+  escapeSqlLiteral,
   listTables,
   runRawSql,
   executeStatement,
@@ -230,6 +232,7 @@ import {
   summarizeDataWithAI,
   certifiedFiguresForWorkspace,
   generateDashboardExecutiveBrief,
+  aiSuggestGrouping,
   semanticSearchWorkspace,
   recordAIAudit
 } from './aiAnalyst.js';
@@ -849,14 +852,68 @@ app.get('/api/v1/workspaces/:workspaceId/tables/:table/preview', { preHandler: r
   const { limit, offset } = request.query as { limit?: string; offset?: string };
   const lim = Math.min(1000, Math.max(10, Number(limit || 50)));
   const off = Math.max(0, Math.floor(Number(offset || 0)));
+  // ORDER BY rowid: DuckDB scans in parallel, so LIMIT/OFFSET without an order can repeat or skip rows between
+  // pages. rowid follows the table's stored order (which prep steps preserve). Views have no rowid: plain scan.
+  const page = (ordered: boolean) =>
+    runRawSql(workspaceId, `SELECT * FROM ${quoteIdent(table)}${ordered ? ' ORDER BY rowid' : ''} LIMIT ${lim} OFFSET ${off}`, { maxRows: lim });
   const [res, cntRes] = await Promise.all([
-    runRawSql(workspaceId, `SELECT * FROM ${quoteIdent(table)} LIMIT ${lim} OFFSET ${off}`, { maxRows: lim }),
+    page(true).catch(() => page(false)),
     runRawSql(workspaceId, `SELECT COUNT(*) AS cnt FROM ${quoteIdent(table)}`, { maxRows: 1 })
   ]);
   return {
     ...res,
     totalSourceRows: Number(cntRes.rows[0]?.cnt ?? res.rowCount)
   };
+});
+
+/**
+ * Distinct values of one column over the WHOLE table (not the visible page), with row counts, for the column
+ * filter menu. Values are rendered with CAST(... AS VARCHAR), exactly the form filter_rows compares against, so a
+ * filter built from this list always matches (dates/timestamps included). Search runs in DuckDB.
+ */
+app.get('/api/v1/workspaces/:workspaceId/tables/:table/columns/:column/values', { preHandler: requireAuth }, async (request, reply) => {
+  const { workspaceId, table, column } = request.params as { workspaceId: string; table: string; column: string };
+  const { search, limit } = request.query as { search?: string; limit?: string };
+  const lim = Math.min(2000, Math.max(10, Number(limit || 500)));
+  const schemas = await getAllTableSchemas(workspaceId);
+  const schema = schemas.find((s) => s.name === table);
+  if (!schema || !schema.columns.some((c) => c.name === column)) return reply.code(404).send({ error: 'Column not found.' });
+  const t = quoteIdent(table);
+  const c = quoteIdent(column);
+  const term = String(search || '').trim().slice(0, 200);
+  const where = term ? ` AND CAST(${c} AS VARCHAR) ILIKE ${escapeSqlLiteral(`%${term}%`)}` : '';
+  const [vals, stats] = await Promise.all([
+    runRawSql(workspaceId, `SELECT CAST(${c} AS VARCHAR) AS v, COUNT(*) AS n FROM ${t} WHERE ${c} IS NOT NULL${where} GROUP BY 1 ORDER BY n DESC, v ASC LIMIT ${lim + 1}`, { maxRows: lim + 1 }),
+    runRawSql(workspaceId, `SELECT COUNT(*) AS total, COUNT(${c}) AS non_null, approx_count_distinct(${c}) AS approx_distinct FROM ${t}`, { maxRows: 1 })
+  ]);
+  const rows = vals.rows.slice(0, lim);
+  const s0 = stats.rows[0] || {};
+  const total = Number(s0.total ?? 0);
+  return {
+    table,
+    column,
+    search: term || undefined,
+    values: rows.map((r) => ({ value: String(r.v), count: Number(r.n) })),
+    /** More distinct values exist than were returned (the menu must not assume it saw every value). */
+    truncated: vals.rows.length > lim,
+    totalRows: total,
+    nullCount: total - Number(s0.non_null ?? 0),
+    approxDistinct: Number(s0.approx_distinct ?? rows.length)
+  };
+});
+
+/** Suggested groupings for a column's values (domain rules, shared prefixes, optional validated AI grouping). */
+app.get('/api/v1/workspaces/:workspaceId/tables/:table/columns/:column/group-suggestions', { preHandler: requireAuth }, async (request, reply) => {
+  const { workspaceId, table, column } = request.params as { workspaceId: string; table: string; column: string };
+  const { ai } = request.query as { ai?: string };
+  const schema = (await getAllTableSchemas(workspaceId)).find((s) => s.name === table);
+  if (!schema || !schema.columns.some((c) => c.name === column)) return reply.code(404).send({ error: 'Column not found.' });
+  const res = await suggestGroupings(workspaceId, table, column);
+  if (ai === '1') {
+    const aiSug = await aiSuggestGrouping(column, res.values).catch(() => null);
+    if (aiSug) res.suggestions.push(aiSug);
+  }
+  return res;
 });
 
 app.delete('/api/v1/workspaces/:workspaceId/tables/:table', { preHandler: requireRole(['admin', 'editor']) }, async (request) => {
@@ -2267,7 +2324,18 @@ app.post('/api/v1/workspaces/:workspaceId/query/sql', { preHandler: requireAuth 
   if (cleanFilters.length > 0) {
     return runDashboardFilteredSql(workspaceId, sql, cleanFilters, { rls });
   }
-  return runRawSql(workspaceId, sql, { rls });
+  // Run COUNT(*) alongside the query so totalSourceRows reflects the real row count
+  // (not just the capped page size), like the raw-browse path does at /query/visual.
+  const trimmedSql = sql.trim().replace(/;+\s*$/, '');
+  const countSql = `SELECT COUNT(*) AS cnt FROM (${trimmedSql}) AS _wt_count`;
+  const [res, cntRes] = await Promise.all([
+    runRawSql(workspaceId, sql, { rls }),
+    runRawSql(workspaceId, countSql, { maxRows: 1 }).catch(() => ({ rows: [] }))
+  ]);
+  return {
+    ...res,
+    totalSourceRows: Number(cntRes.rows[0]?.cnt ?? res.rowCount)
+  };
 });
 
 app.post('/api/v1/workspaces/:workspaceId/query/dax', { preHandler: requireAuth }, async (request, reply) => {

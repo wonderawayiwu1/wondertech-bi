@@ -414,6 +414,39 @@ function buildHtmlDocument(
         if (card.chartType === 'pie' || card.chartType === 'donut') {
           var yf = card.yFields[0] || (card.columns[1] && card.columns[1].name);
           opt.series = [{ type: 'pie', radius: card.chartType === 'donut' ? ['44%','70%'] : '68%', data: card.rows.map(function(r){ return { name: String(r[card.xField] ?? ''), value: Number(r[yf] ?? 0) }; }) }];
+        } else if (card.chartType === 'heatmap') {
+          var yCat = card.seriesField || (card.columns[1] && card.columns[1].name) || card.xField;
+          var xs = [];
+          var ys = [];
+          var seenX = {};
+          var seenY = {};
+          card.rows.forEach(function(r){
+            var xv = String(r[card.xField] ?? '');
+            var yv = String(r[yCat] ?? '');
+            if (!seenX[xv]) { seenX[xv] = true; xs.push(xv); }
+            if (!seenY[yv]) { seenY[yv] = true; ys.push(yv); }
+          });
+          var pts = card.rows.map(function(r){
+            return [xs.indexOf(String(r[card.xField] ?? '')), ys.indexOf(String(r[yCat] ?? '')), Number(r[card.yFields[0] ?? ''] ?? 0)];
+          });
+          var maxV = Math.max.apply(Math, pts.map(function(p){ return p[2]; }).concat([1]));
+          var minV = Math.min.apply(Math, pts.map(function(p){ return p[2]; }).concat([0]));
+          var stops = minV < 0 ? ['#2166ac','#67a9cf','#f7f7f7','#ef8a62','#b2182b'] : ['#e5f5f9','#99d8c9','#2ca25f','#00441b'];
+          opt.grid = { left: 100, right: 30, top: 20, bottom: 62 };
+          opt.xAxis = { type: 'category', data: xs, axisLabel: { color: DATA.subTextColor, fontSize: 10 } };
+          opt.yAxis = { type: 'category', data: ys, axisLabel: { color: DATA.subTextColor, fontSize: 10 }, inverse: true };
+          opt.visualMap = { min: minV, max: maxV, calculable: true, orient: 'horizontal', left: 'center', bottom: 10, textStyle: { color: DATA.subTextColor, fontSize: 10 }, inRange: { color: stops }, seriesIndex: 0 };
+          opt.series = [{ type: 'heatmap', data: pts, label: { show: true, fontSize: 9, color: '#ffffff' }, itemStyle: { borderWidth: 1, borderColor: '#ffffff' } }];
+        } else if (card.chartType === 'bubble') {
+          var xNum = card.xField || (card.columns[0] && card.columns[0].name);
+          var yNum = card.yFields[0] || (card.columns[1] && card.columns[1].name);
+          var pts = card.rows.map(function(r){
+            return [Number(r[xNum] ?? 0), Number(r[yNum] ?? 0), Number(r[card.sizeField ?? ''] ?? 10), String(r[card.xField] ?? '')];
+          });
+          opt.grid = { left: 60, right: 20, top: 20, bottom: 40 };
+          opt.xAxis = { type: 'value', name: xNum, axisLabel: { color: DATA.subTextColor } };
+          opt.yAxis = { type: 'value', name: yNum, axisLabel: { color: DATA.subTextColor } };
+          opt.series = [{ type: 'scatter', symbolSize: (function(d){ return Math.max(10, Math.min(40, Math.sqrt(Math.abs(d[2] ?? 10)) * 2)); }), itemStyle: { opacity: 0.85 }, data: pts.map(function(p){ return { value: p, name: p[3] }; }) }];
         } else {
           opt.grid = { left: 54, right: 20, top: 20, bottom: 48 };
           opt.xAxis = { type: 'category', data: xVals, axisLabel: { color: DATA.subTextColor } };

@@ -67,6 +67,8 @@ import {
   type CertifiedFigure,
   type VisualDigest
 } from './insightEngine.js';
+import { validateGrouping, type GroupingSuggestion } from './valueGrouping.js';
+import { compileRequirementPlan, withoutDuplicates } from './requirementsCompiler.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -301,7 +303,7 @@ async function callOpenAICompatible(
 function redactSecrets(text: string, apiKey?: string): string {
   let out = text || '';
   if (apiKey && apiKey.length >= 8) out = out.split(apiKey).join('[redacted]');
-  return out.replace(/(sk|gsk|nvapi|xai|pplx|sk-or-v1|sk-ant)[-_][A-Za-z0-9_-]{8,}/g, '[redacted]').replace(/AIza[0-9A-Za-z_-]{20,}/g, '[redacted]');
+  return out.replace(/\b(sk|gsk|nvapi|xai|pplx|sk-or-v1|sk-ant)[-_][A-Za-z0-9_-]{8,}/g, '[redacted]').replace(/\bAIza[0-9A-Za-z_-]{20,}/g, '[redacted]');
 }
 
 async function callProviderOnce(
@@ -1405,6 +1407,23 @@ export async function approveStage2ModelAndPlan(
     if (draftItems.length === 0) {
       session.notes = [...(session.notes || []), 'No analysable tables found. Upload data in Data Hub first.'];
     }
+  }
+
+  // Requirements compiler: exact time-intelligence visuals (CY vs PY, YoY KPIs, CY breakdowns, analyst groupings)
+  // for briefs that ask for a year comparison. Its items lead the plan; AI items that duplicate them are dropped.
+  try {
+    const firstReportPage = session.pagePlan?.find((p) => p.kind !== 'landing')?.name || draftItems[0]?.pageName || 'Executive Overview';
+    const compiled = await compileRequirementPlan(session.workspaceId, session.clientBrief, schemas, firstReportPage);
+    if (compiled.items.length > 0) {
+      draftItems = [...compiled.items, ...withoutDuplicates(draftItems, compiled)];
+      // The brief's own measures were found, so the generic "no sales fact table" model warning does not apply.
+      session.notes = [...(session.notes || []).filter((n) => !/No order\/sales fact table was recognised/.test(n)), ...compiled.notes];
+      if (session.pagePlan && !session.pagePlan.some((p) => p.name === firstReportPage)) {
+        session.pagePlan.push({ name: firstReportPage, kind: 'report', description: 'Current year vs previous year overview.' });
+      }
+    }
+  } catch (err) {
+    session.notes = [...(session.notes || []), `Requirements compiler skipped: ${err instanceof Error ? err.message : String(err)}`];
   }
 
   // Certify every planned visual against the semantic metric engine BEFORE executing it:
@@ -3808,6 +3827,7 @@ Rules:
 - Every finding must name WHERE the effect is concentrated (a specific category, branch, region, channel, product or period taken from the rows) and WHY it matters for the business.
 - Every action must be a business decision with a named target scope, owner, quantified evidence, expected impact and KPI. Never give dashboard/UI instructions (no "click", "cross-filter", "use the slicers", "drill down", "open the KPI cards").
 - Describe associations, not causes, unless the data proves causation.
+- When the measure is a harm metric (casualties, accidents, incidents, injuries, defects, complaints, refunds, churn), MORE is worse: never call the largest group a strength or success; recommend reductions targeted at where it is concentrated.
 - Plain text only: no markdown (#, **, __, backticks, bullet symbols) and no pipe-separated lists.
 ${DECISION_BRIEF_SCHEMA}`;
   const user = `Report: ${input.title}${input.context ? `\nBusiness context (framing only, not a source of figures): ${stripMarkdown(input.context).slice(0, 1500)}` : ''}
@@ -4212,7 +4232,42 @@ async function entityValueDomain(workspaceId: string, slicerColumn: string, sche
 
 const sqlLiterals = (sql: string) => [...sql.matchAll(/'((?:[^']|'')*)'/g)].map((m) => m[1].replace(/''/g, "'").toLowerCase());
 
-async function removeHardcodedSlicerValues(
+/** Removes the balanced "( ... )" group that starts at index `open` (which must be "("). */
+function cutParenGroup(sql: string, open: number): number {
+  let depth = 0;
+  let inStr = false;
+  for (let i = open; i < sql.length; i++) {
+    const ch = sql[i];
+    if (ch === "'") inStr = !inStr;
+    if (inStr) continue;
+    if (ch === '(') depth++;
+    else if (ch === ')' && --depth === 0) return i + 1;
+  }
+  return sql.length;
+}
+
+/**
+ * Literals that act as a slicer-like pick (WHERE col = 'X'), ignoring literals that DEFINE a measure or a grouping:
+ * aggregate FILTER (WHERE ...) clauses ("CY Fatal Casualties") and CASE ... END expressions (vehicle groups).
+ * Stripping those would silently turn "Fatal casualties" into "all casualties".
+ */
+export function slicerPickLiterals(sql: string): string[] {
+  let s = sql;
+  for (let guard = 0; guard < 200; guard++) {
+    const m = /\bFILTER\s*\(/i.exec(s);
+    if (!m) break;
+    const open = m.index + m[0].length - 1;
+    s = s.slice(0, m.index) + ' ' + s.slice(cutParenGroup(s, open));
+  }
+  for (let guard = 0; guard < 200; guard++) {
+    const before = s;
+    s = s.replace(/\bCASE\b(?:(?!\bCASE\b)[\s\S])*?\bEND\b/i, ' 0 ');
+    if (s === before) break;
+  }
+  return sqlLiterals(s);
+}
+
+export async function removeHardcodedSlicerValues(
   session: AgentSession,
   items: AgentPlanItem[],
   schemas: TableSchema[],
@@ -4231,7 +4286,10 @@ async function removeHardcodedSlicerValues(
       // Mandatory metric filter values (e.g. 'Completed') are part of the metric definition, not a slicer pick.
       for (const v of model?.statusRule?.validValues || []) domain.delete(v.toLowerCase());
       if (domain.size === 0) continue;
-      const bad = items.filter((it) => !it.calculation && it.pageName === page.name && sqlLiterals(it.sql).some((l) => domain.has(l)));
+      // A visual whose title names the value ("CY Fatal Casualties") is defined by that filter: never strip it.
+      const pickedValues = (it: AgentPlanItem) =>
+        slicerPickLiterals(it.sql).filter((l) => domain.has(l) && !String(it.title || '').toLowerCase().includes(l));
+      const bad = items.filter((it) => !it.calculation && it.pageName === page.name && pickedValues(it).length > 0);
       if (bad.length === 0) continue;
 
       // 1) Ask the AI to rewrite them without the fixed pick (one call for the whole page)
@@ -4251,7 +4309,7 @@ async function removeHardcodedSlicerValues(
           const fixed = extractJsonBlock<{ items?: { id: string; sql: string }[] }>(raw).items || [];
           for (const f of fixed) {
             const it = bad.find((b) => b.id === f.id);
-            if (!it || !f.sql || sqlLiterals(f.sql).some((l) => domain.has(l))) continue;
+            if (!it || !f.sql || pickedValues({ ...it, sql: f.sql }).length > 0) continue;
             // A rewrite that drops the mandatory metric filter (e.g. order_status) is rejected.
             const statusCol = model?.statusRule?.column;
             if (statusCol && it.sql.includes(statusCol) && !f.sql.includes(statusCol)) continue;
@@ -4273,7 +4331,7 @@ async function removeHardcodedSlicerValues(
 
       // 2) Deterministic fallback for simple "AND col = 'X'" forms
       for (const it of bad) {
-        if (!sqlLiterals(it.sql).some((l) => domain.has(l))) continue;
+        if (pickedValues(it).length === 0) continue;
         let next = it.sql;
         for (const t of schemas)
           for (const c of t.columns)
@@ -4287,7 +4345,7 @@ async function removeHardcodedSlicerValues(
             // keep
           }
         }
-        if (sqlLiterals(it.sql).some((l) => domain.has(l))) {
+        if (pickedValues(it).length > 0) {
           session.notes = [...(session.notes || []), `"${it.title}" still filters a fixed ${prettyName(sl.column).toLowerCase()}; edit its SQL so the page slicer applies.`];
         }
       }
@@ -4505,4 +4563,53 @@ function semanticDeterministicPlan(model: SemanticModel, schemas: TableSchema[])
     push(title, `SELECT ${quoteIdent(channel.name)}, ROUND(SUM(${spend.rowExpr}), 2) AS marketing_spend FROM ${quoteIdent(mktTable.name)} GROUP BY 1 ORDER BY 2 DESC`, 'bar', 'Marketing Analytics', cfg('bar', title, 'currency', spend.currencySymbol));
   }
   return items;
+}
+
+// ============================================================================
+// AI value grouping (validated: every value in exactly one group, only real values)
+// ============================================================================
+
+export async function aiSuggestGrouping(
+  column: string,
+  values: { value: string; count: number }[],
+  intent?: string
+): Promise<GroupingSuggestion | null> {
+  const aiCfg = store.data.aiSettings;
+  if (!isLLMActive(aiCfg) || values.length < 3 || values.length > 300) return null;
+  try {
+    const raw = await callOpenAICompatible(
+      aiCfg,
+      [
+        {
+          role: 'system',
+          content: `You group the distinct values of one data column into a small number (2-8) of meaningful business categories, like an analyst building a Power BI group.
+Rules: use ONLY the exact values given; put EVERY value in exactly one group; short, clear group names; never merge opposites (e.g. "lit" vs "unlit").
+Return ONLY JSON: { "newColumn": "snake_case_name", "groups": { "Group name": ["exact value", "..."] } }`
+        },
+        {
+          role: 'user',
+          content: `Column: ${column}${intent ? `\nPurpose: ${intent.slice(0, 400)}` : ''}\nValues (with row counts):\n${values.map((v) => `${v.value} (${v.count})`).join('\n')}`
+        }
+      ],
+      true
+    );
+    const parsed = extractJsonBlock<{ newColumn?: string; groups?: Record<string, unknown> }>(raw);
+    const { groups, errors } = validateGrouping(parsed.groups || {}, values);
+    const placed = new Set(Object.values(groups).flat());
+    const missing = values.filter((v) => !placed.has(v.value));
+    if (Object.keys(groups).length < 2 || errors.length > 0 || missing.length > 0) return null;
+    const total = values.reduce((a, v) => a + v.count, 0);
+    return {
+      id: 'ai_grouping',
+      title: `AI grouping (${Object.keys(groups).join(', ')})`,
+      source: 'ai',
+      newColumn: String(parsed.newColumn || `${column}_group`).replace(/[^A-Za-z0-9_]+/g, '_').slice(0, 60) || `${column}_group`,
+      groups,
+      coveragePct: total > 0 ? 100 : 0,
+      otherwise: 'keep',
+      note: 'Proposed by AI and checked: every value is placed in exactly one group.'
+    };
+  } catch {
+    return null;
+  }
 }

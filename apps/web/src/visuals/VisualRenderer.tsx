@@ -490,7 +490,26 @@ const KpiVisual: React.FC<{
   darkMode: boolean;
 }> = ({ config, rows, primaryY, palette, darkMode }) => {
   const val = rows[0]?.[primaryY] ?? null;
-  const delta = config.kpiDeltaPercent;
+  // Live period-over-period change: a KPI query that also returns the previous period (cy -> py, current -> previous /
+  // prior) gets its % change computed from the data, so it stays correct under every slicer. A fixed
+  // kpiDeltaPercent from the saved config is only used when no comparison column exists.
+  const liveDelta = (() => {
+    const row = rows[0];
+    if (!row || rows.length !== 1) return undefined;
+    const cands = [
+      primaryY.replace(/(^|_)cy(_|$)/i, '$1py$2'),
+      primaryY.replace(/(^|_)current(_|$)/i, '$1previous$2'),
+      primaryY.replace(/(^|_)current(_|$)/i, '$1prior$2'),
+      `${primaryY}_py`,
+      `${primaryY}_prev`
+    ].filter((k) => k !== primaryY && k in row);
+    if (cands.length === 0) return undefined;
+    const cur = toNum(row[primaryY]);
+    const prev = toNum(row[cands[0]]);
+    if (!Number.isFinite(cur) || !Number.isFinite(prev) || prev === 0) return undefined;
+    return Math.round(((cur - prev) / Math.abs(prev)) * 1000) / 10;
+  })();
+  const delta = liveDelta ?? config.kpiDeltaPercent;
   // Only draw a sparkline from REAL rows — never fabricate a trend from a single value
   const sparkValues = rows.length > 1 ? rows.map((r) => toNum(r[primaryY])) : [];
   const max = Math.max(...sparkValues.map(Math.abs), 1);
@@ -1082,7 +1101,7 @@ const EChartVisual: React.FC<EChartVisualProps> = ({
       };
     }
 
-    // Heatmap / Tableau Highlight Table
+    // Heatmap / Tableau Highlight Table — professional grade (Power BI / Tableau style)
     if (config.chartType === 'heatmap') {
       const yCatField = config.seriesField || columns[1]?.name || xField;
       const xs = Array.from(new Set(displayRows.map((r) => String(r[xField] ?? ''))));
@@ -1092,7 +1111,51 @@ const EChartVisual: React.FC<EChartVisualProps> = ({
         ys.indexOf(String(r[yCatField] ?? '')),
         toNum(r[primaryY])
       ]);
-      const maxVal = Math.max(...pts.map((p) => p[2]), 1);
+      const vals = pts.map((p) => p[2]);
+      const minVal = Math.min(...vals, 0);
+      const maxVal = Math.max(...vals, 1);
+      const midVal = (minVal + maxVal) / 2;
+      // Diverging color scale: blue (low) → white (mid) → red (high), like Tableau / Power BI
+      const hasNegatives = minVal < 0;
+      const gradientStops = hasNegatives
+        ? [
+            { offset: 0, color: '#2166ac' },   // deep blue (low)
+            { offset: 0.45, color: '#67a9cf' },
+            { offset: 0.5, color: '#f7f7f7' }, // white (mid / zero)
+            { offset: 0.55, color: '#ef8a62' },
+            { offset: 1, color: '#b2182b' }    // deep red (high)
+          ]
+        : [
+            { offset: 0, color: '#e5f5f9' },   // light blue (low)
+            { offset: 0.33, color: '#99d8c9' },
+            { offset: 0.66, color: '#2ca25f' },
+            { offset: 1, color: '#00441b' }    // deep green (high)
+          ];
+      // Cell background color from value (for highlight-table fallback styling)
+      const cellColor = (v: number) => {
+        const t = hasNegatives ? (v - minVal) / (maxVal - minVal) : (v - minVal) / (maxVal - minVal);
+        const clamped = Math.max(0, Math.min(1, t));
+        if (hasNegatives) {
+          if (clamped <= 0.5) {
+            const c = clamped / 0.5;
+            return `rgb(${Math.round(33 + (103 - 33) * c)},${Math.round(102 + (169 - 102) * c)},${Math.round(172 + (207 - 172) * c)})`;
+          }
+          const c = (clamped - 0.5) / 0.5;
+          return `rgb(${Math.round(247 + (178 - 247) * c)},${Math.round(247 + (29 - 247) * c)},${Math.round(247 + (43 - 247) * c)})`;
+        }
+        return `rgb(${Math.round(229 + (0 - 229) * clamped)},${Math.round(245 + (68 - 245) * clamped)},${Math.round(249 + (27 - 249) * clamped)})`;
+      };
+      const textColorFor = (v: number) => {
+        const t = hasNegatives ? (v - minVal) / (maxVal - minVal) : (v - minVal) / (maxVal - minVal);
+        const clamped = Math.max(0, Math.min(1, t));
+        // Use dark text on light backgrounds, light text on dark backgrounds (WCAG contrast)
+        const brightness = hasNegatives
+          ? clamped <= 0.5
+            ? 1 - clamped * 0.6
+            : clamped * 0.6
+          : 1 - clamped * 0.7;
+        return brightness > 0.55 ? '#1a1a1a' : '#ffffff';
+      };
       return {
         tooltip: {
           ...baseTooltip,
@@ -1100,18 +1163,38 @@ const EChartVisual: React.FC<EChartVisualProps> = ({
           formatter: (p: { value: number[] }) =>
             `${xs[p.value[0]]} × ${ys[p.value[1]]}<br/><strong>${formatMetricValue(p.value[2], config.numberFormat, config.currencySymbol)}</strong>`
         },
-        grid: { left: 105, right: 20, top: 14, bottom: 52 },
-        xAxis: { type: 'category', data: xs, axisLabel: { color: txt, fontSize: 11 } },
-        yAxis: { type: 'category', data: ys, axisLabel: { color: txt, fontSize: 11 } },
+        grid: { left: 110, right: 40, top: 18, bottom: 62 },
+        xAxis: {
+          type: 'category',
+          data: xs,
+          axisLabel: { color: txt, fontSize: 11, interval: 0, rotate: 0 },
+          axisTick: { alignWithLabel: true },
+          axisLine: { show: false }
+        },
+        yAxis: {
+          type: 'category',
+          data: ys,
+          axisLabel: { color: txt, fontSize: 11, interval: 0 },
+          axisTick: { alignWithLabel: true },
+          axisLine: { show: false },
+          inverse: true
+        },
         visualMap: {
-          min: 0,
+          min: minVal,
           max: maxVal,
           calculable: true,
           orient: 'horizontal',
           left: 'center',
-          bottom: 0,
+          bottom: 10,
           textStyle: { color: txt, fontSize: 10 },
-          inRange: { color: ['#1e3a8a', '#0284c7', '#10b981', '#f59e0b'] }
+          inRange: { color: gradientStops.map((s) => s.color) },
+          pieces: hasNegatives
+            ? [
+                { min: midVal, max: maxVal, color: '#b2182b' },
+                { min: minVal, max: midVal, color: '#2166ac' }
+              ]
+            : undefined,
+          seriesIndex: 0
         },
         series: [
           {
@@ -1119,9 +1202,19 @@ const EChartVisual: React.FC<EChartVisualProps> = ({
             data: pts,
             label: {
               show: true,
-              color: '#ffffff',
               fontSize: 10,
-              formatter: (p: { value: number[] }) => formatMetricValue(p.value[2], 'compact', config.currencySymbol)
+              fontWeight: 'bold',
+              formatter: (p: { value: number[] }) => formatMetricValue(p.value[2], config.numberFormat, config.currencySymbol),
+              color: (p: { value: number[] }) => textColorFor(p.value[2])
+            },
+            itemStyle: {
+              borderWidth: 1,
+              borderColor: '#ffffff',
+              borderType: 'solid'
+            },
+            emphasis: {
+              itemStyle: { borderWidth: 2, borderColor: '#3b82f6' },
+              label: { show: true, fontSize: 11, fontWeight: 'bold' }
             }
           }
         ]
@@ -1129,7 +1222,7 @@ const EChartVisual: React.FC<EChartVisualProps> = ({
     }
 
     // Scatter / Bubble Plot
-    if (config.chartType === 'scatter') {
+    if (config.chartType === 'scatter' || config.chartType === 'bubble') {
       const xNumCol = columns.find((c) => typeof displayRows[0]?.[c.name] === 'number')?.name || xField;
       const yNumCol = yFields.find((f) => f !== xNumCol) || primaryY;
       const pts = displayRows.map((r) => [
@@ -1698,10 +1791,24 @@ function autoFrame(bounds?: Map<string, [number, number, number, number]>): Reco
   const cy = boxes.map((b) => (b[1] + b[3]) / 2);
   const w = pct(boxes.map((b) => b[2] - b[0]), 0.5);
   const h = pct(boxes.map((b) => b[3] - b[1]), 0.5);
-  const x0 = pct(cx, 0.05) - w;
-  const x1 = pct(cx, 0.95) + w;
-  const y0 = pct(cy, 0.05) - h;
-  const y1 = pct(cy, 0.95) + h;
+  // Trim only outliers that sit apart from the rest (Alaska / Hawaii, overseas territories): walk in from each end
+  // while the gap to the next region centre is large. Contiguous land (e.g. all of Scotland) is never cut.
+  const trimmed = (vals: number[], size: number): [number, number] => {
+    const s = [...vals].sort((a, b) => a - b);
+    const maxCut = Math.floor(s.length * 0.1);
+    const gapLimit = Math.max(size * 3, (s[s.length - 1] - s[0]) * 0.08);
+    let lo = 0;
+    let hi = s.length - 1;
+    for (let i = 0; i < maxCut && hi - lo > 2; i++) if (s[lo + 1] - s[lo] > gapLimit) lo = i + 1; else break;
+    for (let i = 0; i < maxCut && hi - lo > 2; i++) if (s[hi] - s[hi - 1] > gapLimit) hi = s.length - 2 - i; else break;
+    return [s[lo], s[hi]];
+  };
+  const [tx0, tx1] = trimmed(cx, w);
+  const [ty0, ty1] = trimmed(cy, h);
+  const x0 = tx0 - w;
+  const x1 = tx1 + w;
+  const y0 = ty0 - h;
+  const y1 = ty1 + h;
   const fullW = Math.max(...boxes.map((b) => b[2])) - Math.min(...boxes.map((b) => b[0]));
   const fullH = Math.max(...boxes.map((b) => b[3])) - Math.min(...boxes.map((b) => b[1]));
   // ECharts first fits the WHOLE extent by its longest side, so zoom = longest full side / longest window side

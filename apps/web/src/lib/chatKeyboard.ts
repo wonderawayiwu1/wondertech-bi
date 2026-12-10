@@ -32,6 +32,7 @@ export function handleChatComposerKeyDown(
   }
   // Shift + Enter MUST insert a newline, never submit
   if (e.shiftKey) {
+    e.preventDefault();
     return 'newline';
   }
   // Plain Enter or Ctrl/Cmd + Enter submits

@@ -1,3 +1,5 @@
+import crypto from 'node:crypto';
+import { areSemanticallyDistinctLabels } from './labelSemantics.js';
 import type {
   AnomalyCategory,
   AnomalyFinding,
@@ -65,6 +67,22 @@ const STRICT_NULL_STRINGS = [
  * answer ("Allergies: None"), "Unknown" = a deliberate category. Never converted automatically; flagged for review.
  */
 const AMBIGUOUS_NULL_STRINGS = ['na', 'none', 'unknown', 'not applicable', 'not known'];
+
+/**
+ * True when SQL only reads (SELECT / WITH … SELECT / VALUES / FROM-first). Such a statement changes no table, so as
+ * a transform it must be refused (or saved as a table) instead of "succeeding" with no effect.
+ */
+export function isQueryOnlySql(sql: string): boolean {
+  const body = String(sql || '')
+    .replace(/--[^\n]*/g, ' ')
+    .replace(/\/\*[\s\S]*?\*\//g, ' ')
+    .trim()
+    .replace(/^\(+/, '');
+  if (!/^(SELECT|WITH|VALUES|FROM|TABLE)\b/i.test(body)) return false;
+  // WITH … INSERT / UPDATE / DELETE are writes.
+  if (/^WITH\b/i.test(body) && /\)\s*(INSERT|UPDATE|DELETE)\b/i.test(body)) return false;
+  return true;
+}
 const DISGUISED_NULL_STRINGS = [...STRICT_NULL_STRINGS, ...AMBIGUOUS_NULL_STRINGS];
 const STRICT_NULL_SQL_LIST = STRICT_NULL_STRINGS.map((s) => escapeSqlLiteral(s)).join(', ');
 const AMBIGUOUS_NULL_SQL_LIST = AMBIGUOUS_NULL_STRINGS.map((s) => escapeSqlLiteral(s)).join(', ');
@@ -215,6 +233,8 @@ export function isPlausibleTypoPair(canonical: string, variant: string, canonCou
   const a = canonical.trim().toLowerCase();
   const b = variant.trim().toLowerCase();
   if (!a || !b || a === b) return false;
+  // "Darkness - lights unlit" vs "Darkness - lights lit": alike in spelling, opposite in meaning. Never a typo.
+  if (areSemanticallyDistinctLabels(canonical, variant)) return false;
   if (canonCount < 4 * Math.max(1, variantCount)) return false;
 
   const tokA = a.split(/[\s\-_/.,()]+/).filter(Boolean);
@@ -755,6 +775,7 @@ export async function auditTableHealth(workspaceId: string, table: TableSchema, 
              SUM(CASE WHEN LOWER(TRIM(CAST(${qc} AS VARCHAR))) IN (${STRICT_NULL_SQL_LIST}) THEN 1 ELSE 0 END) AS ph_cnt,
              SUM(CASE WHEN LOWER(TRIM(CAST(${qc} AS VARCHAR))) IN (${AMBIGUOUS_NULL_SQL_LIST}) THEN 1 ELSE 0 END) AS amb_cnt,
              string_agg(DISTINCT CASE WHEN LOWER(TRIM(CAST(${qc} AS VARCHAR))) IN (${AMBIGUOUS_NULL_SQL_LIST}) THEN TRIM(CAST(${qc} AS VARCHAR)) END, '|') AS amb_vals,
+             mode(LOWER(TRIM(CAST(${qc} AS VARCHAR)))) AS top_val,
              SUM(CASE WHEN CAST(${qc} AS VARCHAR) <> TRIM(CAST(${qc} AS VARCHAR)) OR regexp_matches(CAST(${qc} AS VARCHAR), '  +|[\\t\\r\\n\\x00-\\x1F]') OR contains(CAST(${qc} AS VARCHAR), chr(160)) THEN 1 ELSE 0 END) AS ws_cnt,
              SUM(CASE WHEN regexp_matches(TRIM(CAST(${qc} AS VARCHAR)), '^[\\$€£¥₹+]?-?[0-9,]+(\\.[0-9]+)?%?$') THEN 1 ELSE 0 END) AS num_like_cnt,
              SUM(CASE WHEN regexp_matches(TRIM(CAST(${qc} AS VARCHAR)), '[\\$€£¥₹%,]') AND regexp_matches(TRIM(CAST(${qc} AS VARCHAR)), '^[\\$€£¥₹+]?-?[0-9,]+(\\.[0-9]+)?%?$') THEN 1 ELSE 0 END) AS currency_like_cnt,
@@ -770,6 +791,10 @@ export async function auditTableHealth(workspaceId: string, table: TableSchema, 
           const phCnt = Number(tr?.ph_cnt ?? 0);
           const ambCnt = Number(tr?.amb_cnt ?? 0);
           const ambVals = String(tr?.amb_vals || '').split('|').filter(Boolean).slice(0, 6);
+          // "None" in carriageway_hazards (98% of rows) means "no hazard": a value that is the column's most common
+          // answer, or a quarter of it, is a real category, not a missing-data placeholder. Never flag it.
+          const topVal = String(tr?.top_val ?? '');
+          const ambIsCategory = ambCnt > 0 && (AMBIGUOUS_NULL_STRINGS.includes(topVal) || ambCnt / nonNull >= 0.25);
           const wsCnt = Number(tr?.ws_cnt ?? 0);
           const numLike = Number(tr?.num_like_cnt ?? 0);
           const currLike = Number(tr?.currency_like_cnt ?? 0);
@@ -802,7 +827,25 @@ export async function auditTableHealth(workspaceId: string, table: TableSchema, 
           }
 
           // Context-dependent placeholders: shown for review, never auto-fixed
-          if (ambCnt > 0) {
+          if (ambCnt > 0 && ambIsCategory) {
+            // Information only: no fix is attached, so it can never be applied by one click or "fix all".
+            findings.push({
+              id: newId('anom'),
+              tableName: table.name,
+              columnName: col.name,
+              category: 'missing',
+              detector: 'ambiguous_null_tokens',
+              severity: 'low',
+              title: `${ambVals.map((v) => `"${v}"`).join(', ')} in "${col.name}" looks like a real category (${roundPct(ambCnt, totalRows)}% of rows) — kept as is`,
+              detail: `It is the most common value or a large share of the column, so it most likely means something (e.g. "None" = no hazard), not missing data. Change it only if you know it means "missing".`,
+              affectedRows: ambCnt,
+              affectedPct: roundPct(ambCnt, totalRows),
+              autoSafe: false,
+              sampleValues: ambVals,
+              recommendedAction: `No change: "${col.name}" keeps ${ambVals.map((v) => `"${v}"`).join(', ')} as a real category`
+            });
+          }
+          if (ambCnt > 0 && !ambIsCategory) {
             findings.push({
               id: newId('anom'),
               tableName: table.name,
@@ -817,7 +860,8 @@ export async function auditTableHealth(workspaceId: string, table: TableSchema, 
               autoSafe: false,
               sampleValues: ambVals,
               recommendedAction: `Review: convert ${ambVals.map((v) => `"${v}"`).join(', ')} in "${col.name}" to NULL only if they mean missing`,
-              recommendedOp: { type: 'normalize_nulls', table: table.name, column: col.name, includeAmbiguous: true }
+              // Convert exactly the listed values, nothing broader.
+              recommendedOp: { type: 'normalize_nulls', table: table.name, column: col.name, includeAmbiguous: true, onlyValues: ambVals }
             });
           }
 
@@ -1304,6 +1348,18 @@ export async function runWorkspaceHealthAudit(workspaceId: string, tableName?: s
     if (t.name.endsWith('_quarantine')) continue;
     reports.push(await auditTableHealth(workspaceId, t));
   }
+  // Stable finding ids: the same issue keeps the same id from one audit to the next. Ids used to be random, so
+  // "apply selected fixes" (which re-audits, then matches the ids the user picked) silently applied nothing.
+  for (const r of reports) {
+    const used = new Map<string, number>();
+    for (const f of r.findings) {
+      const basis = [r.tableName, f.columnName || '', f.detector || '', f.category || '', JSON.stringify(f.recommendedOp || {})].join('|');
+      const h = crypto.createHash('sha1').update(basis).digest('hex').slice(0, 16);
+      const n = used.get(h) || 0;
+      used.set(h, n + 1);
+      f.id = n === 0 ? `anom_${h}` : `anom_${h}_${n}`;
+    }
+  }
 
   const totalRows = reports.reduce((acc, r) => acc + r.rowCount, 0);
   const totalFindings = reports.reduce((acc, r) => acc + r.summary.totalFindings, 0);
@@ -1390,7 +1446,7 @@ export type WonderPrepOp =
       quarantine?: boolean;
     }
   // --- Missing & Imputation ---
-  | { type: 'normalize_nulls'; table: string; column?: string; replaceWith?: string; includeAmbiguous?: boolean }
+  | { type: 'normalize_nulls'; table: string; column?: string; replaceWith?: string; includeAmbiguous?: boolean; onlyValues?: string[] }
   | { type: 'fill_null'; table: string; column: string; fillValue: string }
   | {
       type: 'impute_null';
@@ -1477,8 +1533,25 @@ export type WonderPrepOp =
       column: string;
       operator: 'equals' | 'not_equals' | 'contains' | 'not_contains' | 'gt' | 'lt' | 'in' | 'not_in' | 'is_null' | 'not_null';
       value: string | string[];
+      /**
+       * Explicit NULL handling. SQL comparisons are never true for NULL, so without this an exclusion filter
+       * ("not X") silently dropped every empty row. 'keep' keeps NULL rows, 'drop' removes them.
+       * Absent = legacy behaviour, so steps saved before this field existed replay exactly as before.
+       */
+      nulls?: 'keep' | 'drop';
     }
   | { type: 'sort_table'; table: string; column: string; direction: 'ASC' | 'DESC' }
+  | {
+      /** Group many labels into categories in a NEW column (e.g. 15 vehicle types -> Car/Bike/Bus/Van/...). */
+      type: 'group_values';
+      table: string;
+      column: string;
+      newColumn: string;
+      /** group label -> source values (each value in exactly one group) */
+      groups: Record<string, string[]>;
+      /** values not listed: keep their own label (default), become NULL, or get this label */
+      otherwise?: 'keep' | 'null' | { label: string };
+    }
   | {
       type: 'group_by';
       table: string;
@@ -1505,7 +1578,13 @@ export type WonderPrepOp =
       outputTable: string;
     }
   | { type: 'append_tables'; tables: string[]; outputTable: string }
-  | { type: 'custom_sql'; sql: string; table?: string };
+  | {
+      type: 'custom_sql';
+      sql: string;
+      table?: string;
+      /** For a query (SELECT/WITH): save its result as this table. Without it a query is refused (it changes nothing). */
+      outputTable?: string;
+    };
 
 export interface BuiltPrepSql {
   sql: string;
@@ -1529,7 +1608,7 @@ const ROW_WISE_OPS = new Set([
   'handle_outliers', 'fix_negatives', 'clean_text', 'trim', 'text_case', 'replace_value', 'map_values', 'regex_replace',
   'regex_extract', 'cast_numeric', 'cast_int', 'cast_text', 'cast_date', 'smart_cast_date', 'cast_boolean', 'drop_columns',
   'duplicate_column', 'split_column', 'merge_columns', 'round_column', 'extract_date_part', 'scale_column', 'bin_column',
-  'calculated_column', 'conditional_column', 'filter_rows'
+  'calculated_column', 'conditional_column', 'filter_rows', 'group_values'
 ]);
 
 export async function buildWonderPrepSql(
@@ -1654,7 +1733,13 @@ async function buildWonderPrepSqlUnordered(
         if (/VARCHAR|TEXT|STRING/i.test(c.type)) {
           const fallback = op.replaceWith !== undefined ? escapeSqlLiteral(op.replaceWith) : 'NULL';
           replacements.push(
-            `CASE WHEN LOWER(TRIM(COALESCE(CAST(${qc} AS VARCHAR), ''))) IN (${op.includeAmbiguous ? DISGUISED_NULL_SQL_LIST : STRICT_NULL_SQL_LIST}) THEN ${fallback} ELSE ${qc} END AS ${qc}`
+            `CASE WHEN LOWER(TRIM(COALESCE(CAST(${qc} AS VARCHAR), ''))) IN (${
+              op.includeAmbiguous
+                ? op.onlyValues && op.onlyValues.length > 0
+                  ? [STRICT_NULL_SQL_LIST, ...op.onlyValues.map((v) => escapeSqlLiteral(v.trim().toLowerCase()))].join(', ')
+                  : DISGUISED_NULL_SQL_LIST
+                : STRICT_NULL_SQL_LIST
+            }) THEN ${fallback} ELSE ${qc} END AS ${qc}`
           );
         } else if (!op.column) {
           // Table-wide clean-up never touches numbers or dates: 999999 can be a real amount and 1970-01-01 a real
@@ -2299,6 +2384,41 @@ async function buildWonderPrepSqlUnordered(
       };
     }
 
+    case 'group_values': {
+      const sc = quoteIdent(op.column);
+      const out = String(op.newColumn || '').trim();
+      if (!out) throw new Error('Group Values needs a name for the new column.');
+      const entries = Object.entries(op.groups || {}).filter(([label, vals]) => String(label).trim() && Array.isArray(vals) && vals.length > 0);
+      if (entries.length === 0) throw new Error('Group Values needs at least one group with values.');
+      const seen = new Map<string, string>();
+      for (const [label, vals] of entries) {
+        for (const v of vals) {
+          const prev = seen.get(String(v));
+          if (prev !== undefined && prev !== label) throw new Error(`"${v}" is in two groups ("${prev}" and "${label}"). Each value must belong to one group.`);
+          seen.set(String(v), label);
+        }
+      }
+      const whens = entries
+        .map(([label, vals]) => `WHEN CAST(${sc} AS VARCHAR) IN (${vals.map((v) => escapeSqlLiteral(String(v))).join(', ')}) THEN ${escapeSqlLiteral(String(label).trim())}`)
+        .join(' ');
+      const other =
+        op.otherwise === 'null' ? 'NULL' : typeof op.otherwise === 'object' && op.otherwise?.label !== undefined ? escapeSqlLiteral(op.otherwise.label) : `CAST(${sc} AS VARCHAR)`;
+      const expr = `CASE ${whens} ELSE ${other} END`;
+      const cols = (await profileTable(workspaceId, op.table)).columns.map((c) => c.name);
+      if (!cols.includes(op.column)) throw new Error(`Column "${op.column}" not found in "${op.table}".`);
+      // Same name as an existing column (including the source itself) = replace its values in place.
+      // A new column is placed right after its source column, where the user is looking, not at the far end.
+      const select = cols.includes(out)
+        ? `SELECT * EXCLUDE (_wt_ord) REPLACE (${expr} AS ${quoteIdent(out)})`
+        : `SELECT ${cols.map((c) => (c === op.column ? `${quoteIdent(c)}, ${expr} AS ${quoteIdent(out)}` : quoteIdent(c))).join(', ')}`;
+      // Self-contained row order: an explicit column list cannot pass through the generic _wt_ord wrapper.
+      return {
+        sql: `CREATE OR REPLACE TABLE ${targetRef(op.table)} AS ${select} FROM (SELECT *, ROW_NUMBER() OVER () AS _wt_ord FROM ${srcRef(op.table)}) ORDER BY _wt_ord`,
+        sourceTable: op.table,
+        targetTable: op.table
+      };
+    }
+
     case 'promote_headers': {
       const st = srcRef(op.table);
       const firstRowRes = await runRawSql(workspaceId, `SELECT * FROM ${st} LIMIT 1`);
@@ -2364,6 +2484,8 @@ async function buildWonderPrepSqlUnordered(
       } else {
         cond = `CAST(${c} AS VARCHAR) = ${escapeSqlLiteral(op.value)}`;
       }
+      if (op.nulls === 'keep' && op.operator !== 'is_null' && op.operator !== 'not_null') cond = `(${cond}) OR ${c} IS NULL`;
+      else if (op.nulls === 'drop' && op.operator !== 'is_null' && op.operator !== 'not_null') cond = `(${cond}) AND ${c} IS NOT NULL`;
       return {
         sql: `CREATE OR REPLACE TABLE ${targetRef(op.table)} AS SELECT * FROM ${srcRef(op.table)} WHERE ${cond}`,
         sourceTable: op.table,
@@ -2526,6 +2648,14 @@ async function buildWonderPrepSqlUnordered(
         throw new Error('Custom SQL steps cannot be dry-run safely. Apply them directly: every applied step is snapshotted and can be undone.');
       }
       if (!op.sql || !String(op.sql).trim()) throw new Error('Custom SQL is empty.');
+      if (op.outputTable && isQueryOnlySql(op.sql)) {
+        const out = sanitizeTableName(op.outputTable);
+        return {
+          sql: `CREATE OR REPLACE TABLE main.${quoteIdent(out)} AS ${String(op.sql).trim().replace(/;+\s*$/, '')}`,
+          sourceTable: op.table,
+          targetTable: out
+        };
+      }
       return {
         sql: op.sql,
         sourceTable: op.table,

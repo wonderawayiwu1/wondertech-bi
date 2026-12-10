@@ -34,6 +34,8 @@ import type { TableSchema, CleaningSuggestion, QueryResult, PrepStep, CloudConne
 import { apiFetch } from '../api';
 import { swalConfirm, swalPrompt, swalDualPrompt, swalToast } from '../lib/swal';
 import { WonderPrepStudio } from '../components/WonderPrepStudio';
+import { ColumnFilterMenu } from '../components/ColumnFilterMenu';
+import { GroupValuesDialog } from '../components/GroupValuesDialog';
 
 interface DataSourcesPageProps {
   workspaceId: string;
@@ -82,6 +84,7 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
   const [appendTables, setAppendTables] = useState<string[]>([]);
   const [appendOutputName, setAppendOutputName] = useState('appended_master');
   const [customPrepSql, setCustomPrepSql] = useState('');
+  const [customPrepOutput, setCustomPrepOutput] = useState('');
   const [benchRows, setBenchRows] = useState(1000000);
   const [benchBusy, setBenchBusy] = useState(false);
 
@@ -93,8 +96,14 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
 
   const [selectedCol, setSelectedCol] = useState<string>('');
   const [colMenuOpen, setColMenuOpen] = useState<string | null>(null);
-  const [colMenuSearch, setColMenuSearch] = useState('');
-  const [colMenuSelectedVals, setColMenuSelectedVals] = useState<string[]>([]);
+  const [groupValuesCol, setGroupValuesCol] = useState<string | null>(null);
+  // Column to bring into view (and flash) once the grid shows it, e.g. the result of Group Values.
+  const [revealCol, setRevealCol] = useState<{ col: string; nonce: number } | null>(null);
+  // previewNonce of the grid data currently shown, so a reveal waits for the refreshed rows.
+  const [loadedNonce, setLoadedNonce] = useState(0);
+  const [colMenuAnchor, setColMenuAnchor] = useState<{ top: number; bottom: number; left: number; right: number } | null>(null);
+  // Bumped after every transform so the grid reloads the current table from page 1.
+  const [previewNonce, setPreviewNonce] = useState(0);
 
   const [groupByOpen, setGroupByOpen] = useState(false);
   const [groupByCfg, setGroupByCfg] = useState({
@@ -200,8 +209,9 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
       setHistoryState(res.history);
       setStatusMsg(`Undid back to: ${res.restored.label}`);
       swalToast(`Restored: ${res.restored.label}`, 'info');
-      await loadAll();
+      // Show the restored rows first; the side panels (profiling, suggestions) can take seconds on big tables.
       refreshPreviewNow(res.restored.table || selectedTable);
+      await loadAll();
     } catch (err) {
       swalToast(err instanceof Error ? err.message : 'Nothing to undo', 'warning');
     }
@@ -216,8 +226,9 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
       setHistoryState(res.history);
       setStatusMsg(`Redid forward to: ${res.restored.label}`);
       swalToast(`Moved forward to: ${res.restored.label}`, 'info');
-      await loadAll();
+      // Show the restored rows first; the side panels (profiling, suggestions) can take seconds on big tables.
       refreshPreviewNow(res.restored.table || selectedTable);
+      await loadAll();
     } catch (err) {
       swalToast(err instanceof Error ? err.message : 'Nothing to redo', 'warning');
     }
@@ -232,8 +243,9 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
       setHistoryState(res.history);
       setStatusMsg(`Time-traveled to step #${index + 1}: ${res.restored.label}`);
       swalToast(`Restored step: ${res.restored.label}`, 'success');
-      await loadAll();
+      // Show the restored rows first; the side panels (profiling, suggestions) can take seconds on big tables.
       refreshPreviewNow(res.restored.table || selectedTable);
+      await loadAll();
     } catch (err) {
       swalToast(err instanceof Error ? err.message : 'Restore failed', 'error');
     }
@@ -284,15 +296,44 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
       return;
     }
     const off = Math.max(0, (previewPage - 1) * previewPageSize);
+    const nonceAtFetch = previewNonce;
     apiFetch<QueryResult>(
       `/api/v1/workspaces/${workspaceId}/tables/${encodeURIComponent(selectedTable)}/preview?limit=${previewPageSize}&offset=${off}`
     )
-      .then(setPreview)
+      .then((res) => {
+        setPreview(res);
+        setLoadedNonce(nonceAtFetch);
+      })
       .catch((err) => {
         setPreview(null);
         setStatusMsg(`Preview failed: ${err instanceof Error ? err.message : String(err)}`);
       });
-  }, [workspaceId, selectedTable, tables.length, previewPage, previewPageSize]);
+  }, [workspaceId, selectedTable, tables.length, previewPage, previewPageSize, previewNonce]);
+
+  useEffect(() => {
+    if (!revealCol || loadedNonce < revealCol.nonce || !preview?.columns.some((c) => c.name === revealCol.col)) return;
+    const col = revealCol.col;
+    setSelectedCol(col);
+    const t = setTimeout(() => {
+      const th = document.querySelector(`th[data-col="${CSS.escape(col)}"]`) as HTMLElement | null;
+      if (th) {
+        th.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+        th.classList.add('wt-col-flash');
+        setTimeout(() => th.classList.remove('wt-col-flash'), 2600);
+      }
+      setRevealCol(null);
+    }, 120);
+    return () => clearTimeout(t);
+  }, [preview, revealCol, loadedNonce]);
+
+  // Never sit past the last page: a filter, undo, or a table switch can shrink the row count under the pager
+  // (that showed "Showing 51–25 of 25 rows" over an empty grid).
+  useEffect(() => {
+    if (!preview) return;
+    const total = Number(preview.totalSourceRows ?? preview.rowCount ?? 0);
+    const lastPage = Math.max(1, Math.ceil(total / previewPageSize));
+    if (previewPage > lastPage) setPreviewPage(lastPage);
+  }, [preview, previewPage, previewPageSize]);
 
   const handleFiles = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
@@ -305,12 +346,13 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
       for (const f of Array.from(fileList)) {
         fd.append('files', f);
       }
-      const res = await apiFetch<{ tablesCreated: TableSchema[] }>(
+      const res = await apiFetch<{ tablesCreated: TableSchema[]; warnings?: string[] }>(
         `/api/v1/workspaces/${workspaceId}/upload?mode=${uploadMode}${uploadMode === 'append' ? `&targetTable=${encodeURIComponent(appendTargetName)}` : ''}`,
         { method: 'POST', body: fd }
       );
       setStatusMsg(
-        `Loaded ${res.tablesCreated.length} table(s) (${res.tablesCreated.reduce((a, b) => a + b.rowCount, 0).toLocaleString()} total rows) into DuckDB!`
+        `Loaded ${res.tablesCreated.length} table(s) (${res.tablesCreated.reduce((a, b) => a + b.rowCount, 0).toLocaleString()} total rows) into DuckDB.` +
+          (res.warnings?.length ? ` WARNING: ${res.warnings.join(' ')}` : '')
       );
       await loadAll();
       if (res.tablesCreated[0]) setSelectedTable(res.tablesCreated[0].name);
@@ -321,7 +363,7 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
     }
   };
 
-  const applyPrep = async (payload: Record<string, unknown>, label: string) => {
+  const applyPrep = async (payload: Record<string, unknown>, label: string, opts?: { revealColumn?: string }) => {
     setStatusMsg(`Running ${label}...`);
     try {
       await apiFetch(`/api/v1/workspaces/${workspaceId}/prep`, {
@@ -329,7 +371,6 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
         body: JSON.stringify({ ...payload, _label: label })
       });
       setStatusMsg(`Applied: ${label}`);
-      await loadAll();
       const targetTbl =
         payload.type === 'rename_table' && typeof payload.newName === 'string'
           ? payload.newName
@@ -338,10 +379,17 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
         setSelectedTable(payload.newName);
       }
       if (targetTbl && payload.type !== 'drop_table') {
-        apiFetch<QueryResult>(`/api/v1/workspaces/${workspaceId}/tables/${encodeURIComponent(targetTbl)}/preview?limit=100`)
-          .then(setPreview)
-          .catch(() => {});
+        // Show the transformed table right away, from page 1 at the chosen page size. (Before, the grid waited for
+        // every side panel to reload — cleaning suggestions can take seconds — and then loaded 100 rows while the
+        // pager still showed the old page.)
+        setPreviewPage(1);
+        setPreviewNonce((n) => {
+          // Bring the changed column into view as soon as the refreshed grid arrives (not after every side panel reloads).
+          if (opts?.revealColumn) setRevealCol({ col: opts.revealColumn, nonce: n + 1 });
+          return n + 1;
+        });
       }
+      await loadAll();
     } catch (err) {
       setStatusMsg(`Transform failed: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -397,8 +445,13 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
   const runAutoCleanAll = async () => {
     let ok = 0;
     const failed: string[] = [];
-    for (const s of suggestions) {
-      setStatusMsg(`Cleaning ${ok + failed.length + 1}/${suggestions.length}: ${s.actionDescription}…`);
+    // Only auto-safe fixes run unattended. Review items ("None" may be a real answer, typo merges, outliers…) can
+    // change meaning; running them blindly turned every "None" hazard into NULL and merged "lights unlit" into
+    // "lights lit". They stay listed for a one-by-one, confirmed decision.
+    const safe = suggestions.filter((x) => x.autoSafe !== false);
+    const review = suggestions.length - safe.length;
+    for (const s of safe) {
+      setStatusMsg(`Cleaning ${ok + failed.length + 1}/${safe.length}: ${s.actionDescription}…`);
       try {
         await apiFetch(`/api/v1/workspaces/${workspaceId}/prep`, {
           method: 'POST',
@@ -410,9 +463,9 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
       }
     }
     setStatusMsg(
-      failed.length
+      (failed.length
         ? `Cleaned ${ok} issue(s); ${failed.length} failed — ${failed.join(' | ')}`
-        : `Auto-cleaned ${ok} data quality issue(s)!`
+        : `Auto-cleaned ${ok} safe data quality issue(s).`) + (review > 0 ? ` ${review} item(s) need your review and were not changed.` : '')
     );
     await loadAll().catch(() => undefined);
   };
@@ -807,7 +860,21 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
                     </div>
                     <button
                       type="button"
-                      onClick={() => applyPrep({ type: 'custom_sql', sql: s.sql }, s.actionDescription)}
+                      onClick={async () => {
+                        if (s.autoSafe === false) {
+                          const ok = await swalConfirm(
+                            'Review this change',
+                            `${s.issue}
+
+Action: ${s.actionDescription}
+
+This is not an automatic fix: it can change the meaning of your data. Apply it only if you are sure. It can be undone with Undo.`,
+                            { confirmText: 'Apply this change' }
+                          );
+                          if (!ok) return;
+                        }
+                        applyPrep({ type: 'custom_sql', sql: s.sql }, s.actionDescription);
+                      }}
                       className="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shrink-0 cursor-pointer"
                     >
                       Fix
@@ -965,10 +1032,30 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
                 placeholder={`e.g. CREATE OR REPLACE TABLE "${selectedTable || 'my_table'}" AS SELECT DISTINCT * FROM "${selectedTable || 'my_table'}"`}
                 className="w-full px-2.5 py-1.5 rounded-lg text-xs font-mono bg-slate-100 dark:bg-slate-950 border border-slate-300 dark:border-slate-700"
               />
+              {/^\s*\(*\s*(SELECT|WITH|VALUES|FROM)\b/i.test(customPrepSql) && (
+                <div className="space-y-1.5 rounded-lg bg-amber-50 dark:bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-900 dark:text-amber-200">
+                  <p>
+                    This is a query: it reads data but changes no table. Give its result a table name to keep it, or write
+                    UPDATE / ALTER TABLE … ADD COLUMN / CREATE OR REPLACE TABLE … AS SELECT to change a table. To group
+                    values into categories, use the column menu → Group Values.
+                  </p>
+                  <input
+                    value={customPrepOutput}
+                    onChange={(e) => setCustomPrepOutput(e.target.value)}
+                    placeholder="Save result as table, e.g. casualties_by_vehicle_group"
+                    className="w-full px-2 py-1 rounded-md bg-white dark:bg-slate-950 border border-amber-300 dark:border-amber-500/40 text-[11px] font-mono text-slate-800 dark:text-slate-100"
+                  />
+                </div>
+              )}
               <button
                 type="button"
                 disabled={!customPrepSql.trim()}
-                onClick={() => applyPrep({ type: 'custom_sql', sql: customPrepSql.trim() }, 'Custom SQL Transform')}
+                onClick={() =>
+                  applyPrep(
+                    { type: 'custom_sql', sql: customPrepSql.trim(), ...(customPrepOutput.trim() ? { outputTable: customPrepOutput.trim() } : {}) },
+                    customPrepOutput.trim() ? `Save query result as "${customPrepOutput.trim()}"` : 'Custom SQL Transform'
+                  )
+                }
                 className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold disabled:opacity-40 cursor-pointer"
               >
                 Run Custom SQL Transform
@@ -1529,17 +1616,23 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
                 </div>
               </div>
 
+              {groupValuesCol && activeSchema && (
+                <GroupValuesDialog
+                  workspaceId={workspaceId}
+                  table={activeSchema.name}
+                  column={groupValuesCol}
+                  onClose={() => setGroupValuesCol(null)}
+                  onApply={(payload, label) => {
+                    void applyPrep(payload, label, { revealColumn: String(payload.newColumn || '') });
+                  }}
+                />
+              )}
+
               {/* Interactive Power BI-Style Power Query Editor & Live Grid */}
               {preview && (() => {
                 const activeCol = selectedCol && activeSchema.columns.some((c) => c.name === selectedCol)
                   ? selectedCol
                   : activeSchema.columns[0]?.name || '';
-                const openColVals = colMenuOpen
-                  ? [...new Set(preview.rows.map((r) => String(r[colMenuOpen] ?? '(Blank)')))].sort()
-                  : [];
-                const filteredMenuVals = colMenuSearch.trim()
-                  ? openColVals.filter((v) => v.toLowerCase().includes(colMenuSearch.toLowerCase()))
-                  : openColVals;
 
                 return (
                   <div className="rounded-2xl border border-slate-200/90 dark:border-slate-800 bg-white dark:bg-slate-900/90 p-4 space-y-3 shadow-2xs">
@@ -2141,6 +2234,7 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
                               return (
                                 <th
                                   key={col.name}
+                                  data-col={col.name}
                                   onClick={() => setSelectedCol(col.name)}
                                   className={`px-3 py-2 border-b border-r border-slate-200 dark:border-slate-700 whitespace-nowrap cursor-pointer select-none transition relative ${
                                     isSelected
@@ -2161,14 +2255,9 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
                                       onClick={(e) => {
                                         e.stopPropagation();
                                         setSelectedCol(col.name);
-                                        if (colMenuOpen === col.name) {
-                                          setColMenuOpen(null);
-                                        } else {
-                                          const vals = [...new Set(preview.rows.map((r) => String(r[col.name] ?? '(Blank)')))].sort();
-                                          setColMenuSelectedVals(vals);
-                                          setColMenuSearch('');
-                                          setColMenuOpen(col.name);
-                                        }
+                                        const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                                        setColMenuAnchor({ top: r.top, bottom: r.bottom, left: r.left, right: r.right });
+                                        setColMenuOpen(colMenuOpen === col.name ? null : col.name);
                                       }}
                                       className="p-0.5 rounded hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-500 cursor-pointer"
                                     >
@@ -2188,103 +2277,17 @@ export const DataSourcesPage: React.FC<DataSourcesPageProps> = ({ workspaceId })
                                     </div>
                                   )}
 
-                                  {/* Power BI Column Filter & Sort Dropdown Popover */}
+                                  {/* Sort & Filter menu: values, counts and search come from the whole table (DuckDB) */}
                                   {colMenuOpen === col.name && (
-                                    <div
-                                      onClick={(e) => e.stopPropagation()}
-                                      className="absolute left-0 top-full mt-1 w-60 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 shadow-2xl p-2.5 z-30 text-left font-normal space-y-2"
-                                    >
-                                      <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-1.5">
-                                        <span className="text-[11px] font-bold text-slate-800 dark:text-white truncate">{col.name}</span>
-                                        <button type="button" onClick={() => setColMenuOpen(null)} className="text-slate-400 hover:text-slate-700 cursor-pointer">
-                                          <X className="w-3.5 h-3.5" />
-                                        </button>
-                                      </div>
-                                      <div className="grid grid-cols-2 gap-1 text-[11px]">
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            setColMenuOpen(null);
-                                            applyPrep({ type: 'sort_table', table: activeSchema.name, column: col.name, direction: 'ASC' }, `Sort ${col.name} ASC`);
-                                          }}
-                                          className="px-2 py-1 rounded-lg bg-slate-50 dark:bg-slate-800 hover:bg-indigo-50 text-slate-700 dark:text-slate-200 font-semibold cursor-pointer"
-                                        >
-                                          ↑ Sort A→Z
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() => {
-                                            setColMenuOpen(null);
-                                            applyPrep({ type: 'sort_table', table: activeSchema.name, column: col.name, direction: 'DESC' }, `Sort ${col.name} DESC`);
-                                          }}
-                                          className="px-2 py-1 rounded-lg bg-slate-50 dark:bg-slate-800 hover:bg-indigo-50 text-slate-700 dark:text-slate-200 font-semibold cursor-pointer"
-                                        >
-                                          ↓ Sort Z→A
-                                        </button>
-                                      </div>
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          setColMenuOpen(null);
-                                          applyPrep({ type: 'remove_empty_rows', table: activeSchema.name, column: col.name }, `Remove empty in ${col.name}`);
-                                        }}
-                                        className="w-full text-left px-2 py-1 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-600 dark:text-slate-300 cursor-pointer"
-                                      >
-                                        <Filter className="w-3 h-3 inline mr-1 text-indigo-500" /> Remove Empty / NULLs
-                                      </button>
-                                      <input
-                                        value={colMenuSearch}
-                                        onChange={(e) => setColMenuSearch(e.target.value)}
-                                        placeholder="Search values..."
-                                        className="w-full px-2 py-1 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 text-[11px]"
-                                      />
-                                      <div className="max-h-32 overflow-y-auto space-y-1 text-[11px]">
-                                        {filteredMenuVals.slice(0, 40).map((val) => {
-                                          const checked = colMenuSelectedVals.includes(val);
-                                          return (
-                                            <label key={val} className="flex items-center gap-1.5 px-1 py-0.5 rounded hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer">
-                                              <input
-                                                type="checkbox"
-                                                checked={checked}
-                                                onChange={(e) =>
-                                                  setColMenuSelectedVals((prev) =>
-                                                    e.target.checked ? [...prev, val] : prev.filter((x) => x !== val)
-                                                  )
-                                                }
-                                                className="accent-indigo-600"
-                                              />
-                                              <span className="truncate">{val}</span>
-                                            </label>
-                                          );
-                                        })}
-                                      </div>
-                                      <div className="flex items-center justify-between gap-1.5 pt-1 border-t border-slate-100 dark:border-slate-800">
-                                        <button
-                                          type="button"
-                                          onClick={() => setColMenuSelectedVals(colMenuSelectedVals.length === openColVals.length ? [] : openColVals)}
-                                          className="text-[10.5px] font-semibold text-indigo-600 cursor-pointer"
-                                        >
-                                          {colMenuSelectedVals.length === openColVals.length ? 'Clear All' : 'Select All'}
-                                        </button>
-                                        <button
-                                          type="button"
-                                          disabled={colMenuSelectedVals.length === 0}
-                                          onClick={() => {
-                                            const vals = colMenuSelectedVals.filter((v) => v !== '(Blank)');
-                                            setColMenuOpen(null);
-                                            if (vals.length > 0) {
-                                              applyPrep(
-                                                { type: 'filter_rows', table: activeSchema.name, column: col.name, operator: 'in', value: vals },
-                                                `Filter ${col.name} (${vals.length} values)`
-                                              );
-                                            }
-                                          }}
-                                          className="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-semibold disabled:opacity-40 cursor-pointer"
-                                        >
-                                          Apply Filter
-                                        </button>
-                                      </div>
-                                    </div>
+                                    <ColumnFilterMenu
+                                      workspaceId={workspaceId}
+                                      table={activeSchema.name}
+                                      column={col.name}
+                                      onClose={() => setColMenuOpen(null)}
+                                      onApply={(payload, label) => applyPrep(payload, label)}
+                                      anchorRect={colMenuAnchor}
+                                      onGroupValues={() => setGroupValuesCol(col.name)}
+                                    />
                                   )}
                                 </th>
                               );

@@ -1404,7 +1404,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                     {isKpiCard ? (
                       <div className="relative z-10 flex flex-col items-center text-center mb-3 pt-1">
                         {/* Subtle Hover-Reveal Action Controls pinned top-right so header stays dead-center */}
-                        <div style={readOnly ? { display: 'none' } : undefined} className="absolute -top-1.5 -right-1.5 flex items-center gap-1 opacity-30 group-hover/card:opacity-100 focus-within:opacity-100 transition-opacity duration-200 no-print">
+                        <div className="absolute -top-1.5 -right-1.5 flex items-center gap-1 opacity-30 group-hover/card:opacity-100 focus-within:opacity-100 transition-opacity duration-200 no-print">
                           <GripVertical className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 cursor-grab mr-0.5" />
                           <button
                             type="button"
@@ -1494,7 +1494,7 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                         </div>
 
                         {/* Subtle Hover-Reveal Action Controls */}
-                        <div style={readOnly ? { display: 'none' } : undefined} className="flex items-center gap-1 shrink-0 opacity-30 group-hover/card:opacity-100 focus-within:opacity-100 transition-opacity duration-200 no-print">
+                        <div className="flex items-center gap-1 shrink-0 opacity-30 group-hover/card:opacity-100 focus-within:opacity-100 transition-opacity duration-200 no-print">
                           <GripVertical className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 cursor-grab mr-0.5" />
                           <button
                             type="button"
@@ -1544,8 +1544,17 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                             onChange={(e) => updateCardFormat(card.id, { chartType: e.target.value as ChartType })}
                             className="w-full px-2 py-1 rounded-lg bg-white dark:bg-slate-900 border border-[#D8E0EA] dark:border-slate-700"
                           >
-                            {(['bar', 'bar_horizontal', 'bar_stacked', 'line', 'area', 'combo', 'donut', 'pie', 'treemap', 'map', 'decomp_tree', 'small_multiples', 'kpi', 'multi_kpi', 'cards', 'table'] as ChartType[]).map((ct) => (
-                              <option key={ct} value={ct}>{ct}</option>
+                            {([
+                              'bar', 'bar_horizontal', 'bar_stacked', 'bar_stacked_100',
+                              'line', 'area', 'area_stacked', 'combo',
+                              'donut', 'pie', 'treemap', 'sunburst', 'funnel',
+                              'scatter', 'bubble', 'heatmap', 'boxplot', 'radar', 'sankey',
+                              'gauge', 'bullet',
+                              'kpi', 'multi_kpi', 'cards',
+                              'map', 'decomp_tree', 'key_influencers', 'small_multiples',
+                              'table', 'pivot'
+                            ] as ChartType[]).map((ct) => (
+                              <option key={ct} value={ct}>{ct.replace(/_/g, ' ')}</option>
                             ))}
                           </select>
                         </label>
@@ -1954,7 +1963,16 @@ export const DashboardPage: React.FC<DashboardPageProps> = ({
                       title="Switch visual type"
                       className="px-2.5 py-1.5 rounded-xl bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer focus:outline-none focus:border-indigo-400"
                     >
-                      {(['bar', 'bar_horizontal', 'bar_stacked', 'line', 'area', 'combo', 'donut', 'pie', 'treemap', 'map', 'decomp_tree', 'small_multiples', 'kpi', 'multi_kpi', 'cards', 'table'] as ChartType[]).map((ct) => (
+                      {([
+                        'bar', 'bar_horizontal', 'bar_stacked', 'bar_stacked_100',
+                        'line', 'area', 'area_stacked', 'combo',
+                        'donut', 'pie', 'treemap', 'sunburst', 'funnel',
+                        'scatter', 'bubble', 'heatmap', 'boxplot', 'radar', 'sankey',
+                        'gauge', 'bullet',
+                        'kpi', 'multi_kpi', 'cards',
+                        'map', 'decomp_tree', 'key_influencers', 'small_multiples',
+                        'table', 'pivot'
+                      ] as ChartType[]).map((ct) => (
                         <option key={ct} value={ct}>{ct.replace(/_/g, ' ')}</option>
                       ))}
                     </select>

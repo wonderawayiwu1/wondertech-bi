@@ -736,16 +736,27 @@ export const WonderBotSidecar: React.FC<WonderBotSidecarProps> = ({
               el.style.height = 'auto';
               el.style.height = `${Math.min(el.scrollHeight, 140)}px`;
             }}
-            onKeyDown={(e) =>
-              handleChatComposerKeyDown(e, {
+            onKeyDown={(e) => {
+              const result = handleChatComposerKeyDown(e, {
                 value: input,
                 busy,
                 onSubmit: () => {
                   sendPrompt();
                   if (textareaRef.current) textareaRef.current.style.height = 'auto';
                 }
-              })
-            }
+              });
+              // Explicitly insert a newline at the cursor for Shift+Enter (reliable across browsers)
+              if (result === 'newline' && textareaRef.current) {
+                const el = textareaRef.current;
+                const start = el.selectionStart ?? 0;
+                const end = el.selectionEnd ?? 0;
+                setInput(`${input.slice(0, start)}\n${input.slice(end)}`);
+                el.selectionStart = start + 1;
+                el.selectionEnd = start + 1;
+                el.style.height = 'auto';
+                el.style.height = `${Math.min(el.scrollHeight, 140)}px`;
+              }
+            }}
             placeholder={webMode ? 'Search live web... (Shift+Enter for new line)' : 'Ask a question or transform data (@ to mention · Shift+Enter for new line)...'}
             className="flex-1 text-xs bg-transparent text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none resize-none max-h-[140px] leading-relaxed py-0.5"
           />

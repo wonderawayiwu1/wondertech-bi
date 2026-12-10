@@ -10,6 +10,7 @@
  *   computed from the serial with pure UTC arithmetic, so the server's timezone can never shift a date;
  * - text, booleans (TRUE/FALSE) and error codes (#DIV/0!) are kept as before.
  */
+import fs from 'node:fs/promises';
 import * as XLSXNamespace from 'xlsx';
 // The ESM build's named exports are complete (its `default` object lacks `version`); fall back to `default` for CJS interop.
 const XLSX = typeof XLSXNamespace.read === 'function' ? XLSXNamespace : (XLSXNamespace as unknown as { default: typeof XLSXNamespace }).default;
@@ -112,4 +113,9 @@ export function spreadsheetToCsvSheets(buffer: Buffer): { sheets: { sheetName: s
     if (csv.trim()) out.push({ sheetName, csv });
   }
   return { sheets: out, totalSheets: wb.SheetNames.length };
+}
+
+export async function spreadsheetToCsvSheetsFile(filePath: string): Promise<{ sheets: { sheetName: string; csv: string }[]; totalSheets: number }> {
+  const buffer = await fs.readFile(filePath);
+  return spreadsheetToCsvSheets(buffer);
 }

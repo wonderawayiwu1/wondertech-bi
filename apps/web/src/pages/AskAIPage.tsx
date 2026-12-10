@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   MessageSquareText,
   Send,
@@ -40,6 +40,7 @@ const STARTER_PROMPTS = [
 
 export const AskAIPage: React.FC<AskAIPageProps> = ({ workspaceId, darkMode }) => {
   const [question, setQuestion] = useState('');
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const [entries, setEntries] = useState<QAEntry[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
@@ -171,6 +172,7 @@ export const AskAIPage: React.FC<AskAIPageProps> = ({ workspaceId, darkMode }) =
       >
         <div className="flex items-end gap-2">
           <textarea
+            ref={textareaRef}
             rows={2}
             value={question}
             onChange={(e) => {
@@ -179,13 +181,23 @@ export const AskAIPage: React.FC<AskAIPageProps> = ({ workspaceId, darkMode }) =
               el.style.height = 'auto';
               el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
             }}
-            onKeyDown={(e) =>
-              handleChatComposerKeyDown(e, {
+            onKeyDown={(e) => {
+              const result = handleChatComposerKeyDown(e, {
                 value: question,
                 busy: loading,
                 onSubmit: () => ask()
-              })
-            }
+              });
+              if (result === 'newline' && textareaRef.current) {
+                const el = textareaRef.current;
+                const start = el.selectionStart ?? 0;
+                const end = el.selectionEnd ?? 0;
+                setQuestion(`${question.slice(0, start)}\n${question.slice(end)}`);
+                el.selectionStart = start + 1;
+                el.selectionEnd = start + 1;
+                el.style.height = 'auto';
+                el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
+              }
+            }}
             placeholder="Ask anything about your data... (Enter to send, Shift+Enter for a new line)"
             className="flex-1 px-4 py-3 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-sm focus:outline-none focus:border-blue-500 resize-none max-h-[180px]"
           />

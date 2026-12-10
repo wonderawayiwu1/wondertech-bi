@@ -806,7 +806,64 @@ export async function detectJoinFanout(workspaceId: string, sql: string, model?:
   const findings: FanoutFinding[] = [];
   const tableInfo = (name: string) => mdl.tables.find((t) => t.name.toLowerCase() === name.toLowerCase());
   const FACT_ROLES = new Set(['order_fact', 'returns_fact', 'marketing_fact', 'inventory_snapshot']);
-  const isUnique = (table: string, column: string) => {
+  /**
+   * Keys of derived relations (CTEs and FROM sub-queries): `WITH max_year AS (SELECT MAX(year) AS yr ...)` is ONE row,
+   * so joining to it can never multiply anything; `SELECT month, SUM(x) ... GROUP BY month` is unique on month.
+   */
+  type Derived = { oneRow: boolean; keys: Set<string>; base?: string };
+  const derived = new Map<string, Derived>();
+  const AGG_RE = /"function_name":"(sum|avg|count|min|max|median|any_value|first|last|list|string_agg|mode|quantile_cont|quantile_disc|approx_count_distinct)"/i;
+  const describeSelect = (node: Record<string, unknown> | undefined): Derived | undefined => {
+    if (!node || node.type !== 'SELECT_NODE') return undefined;
+    const selectList = (node.select_list as Record<string, unknown>[]) || [];
+    const groups = (node.group_expressions as Record<string, unknown>[]) || [];
+    const outName = (e: Record<string, unknown>) =>
+      String(e.alias || (e.class === 'COLUMN_REF' ? (e.column_names as string[]).slice(-1)[0] : '')).toLowerCase();
+    if (groups.length === 0) {
+      if (AGG_RE.test(JSON.stringify(selectList))) return { oneRow: true, keys: new Set() };
+      const from = node.from_table as Record<string, unknown> | undefined;
+      return { oneRow: false, keys: new Set(), base: from?.type === 'BASE_TABLE' ? String(from.table_name) : undefined };
+    }
+    const keys = new Set<string>();
+    if (groups.length === 1) {
+      const g = groups[0];
+      // GROUP BY 1 -> the first output column; GROUP BY col -> the output column built from that column.
+      const pos = g.class === 'CONSTANT' ? Number((g.value as { value?: unknown })?.value) : NaN;
+      if (Number.isFinite(pos) && selectList[pos - 1]) keys.add(outName(selectList[pos - 1]));
+      else {
+        // Compare expressions without alias / source positions.
+        const shape = (e: Record<string, unknown>) => JSON.stringify({ ...e, alias: '' }).replace(/"query_location(_length)?":\d+,?/g, '');
+        for (const e of selectList) if (shape(e) === shape(g)) keys.add(outName(e));
+        if (g.class === 'COLUMN_REF') keys.add(String((g.column_names as string[]).slice(-1)[0]).toLowerCase());
+      }
+    }
+    return { oneRow: false, keys };
+  };
+  const collectDerived = (x: unknown): void => {
+    if (!x || typeof x !== 'object') return;
+    if (Array.isArray(x)) return x.forEach(collectDerived);
+    const o = x as Record<string, unknown>;
+    const cte = o.cte_map as { map?: { key: string; value: { query_node?: Record<string, unknown>; query?: { node?: Record<string, unknown> } } }[] } | undefined;
+    for (const m of cte?.map || []) {
+      const d = describeSelect(m.value.query_node || m.value.query?.node);
+      if (d) derived.set(m.key.toLowerCase(), d);
+    }
+    if (o.type === 'SUBQUERY' && o.alias) {
+      const d = describeSelect((o.subquery as { node?: Record<string, unknown> } | undefined)?.node);
+      if (d && !d.base) derived.set(String(o.alias).toLowerCase(), d);
+    }
+    for (const v of Object.values(o)) collectDerived(v);
+  };
+  collectDerived(ast);
+  /** A relation we can reason about: a model table, or a CTE / sub-query whose shape we understand. */
+  const isKnown = (table: string) => Boolean(tableInfo(table)) || (derived.has(table.toLowerCase()) && !derived.get(table.toLowerCase())!.base) || Boolean(derived.get(table.toLowerCase())?.base && tableInfo(derived.get(table.toLowerCase())!.base!));
+  const isUnique = (table: string, column: string): boolean => {
+    const d = derived.get(table.toLowerCase());
+    if (d && !tableInfo(table)) {
+      if (d.oneRow || d.keys.has(column.toLowerCase())) return true;
+      if (d.base) return isUnique(d.base, column);
+      return false;
+    }
     const t = tableInfo(table);
     if (!t) return false;
     if (FACT_ROLES.has(t.role)) return (t.grainKey || '').toLowerCase() === column.toLowerCase();
@@ -905,6 +962,8 @@ export async function detectJoinFanout(workspaceId: string, sql: string, model?:
         const ta = colTable(a);
         const tb = colTable(b);
         if (!ta || !tb || ta === tb) continue;
+        // Never claim inflation about a relation whose shape is unknown (that was a false alarm, not a finding).
+        if (!isKnown(ta) || !isKnown(tb)) continue;
         const ua = isUnique(ta, a[a.length - 1]);
         const ub = isUnique(tb, b[b.length - 1]);
         if (!ua && !ub) findings.push({ kind: 'many_to_many', detail: `${ta}.${a[a.length - 1]} = ${tb}.${b[b.length - 1]} is many-to-many (neither key is unique): totals are inflated.` });

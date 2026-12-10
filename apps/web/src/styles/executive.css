@@ -281,6 +281,15 @@
   background: rgba(99, 102, 241, 0.15);
 }
 
+/* Briefly highlights a grid column that an action just created or changed. */
+@keyframes wtColFlash {
+  0%, 100% { box-shadow: inset 0 0 0 0 rgba(79, 70, 229, 0); background-color: transparent; }
+  20%, 60% { box-shadow: inset 0 0 0 2px rgba(79, 70, 229, 0.9); background-color: rgba(129, 140, 248, 0.25); }
+}
+.wt-col-flash {
+  animation: wtColFlash 2.4s ease-in-out;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .wt-fade-up,
   .wt-scale-in,
@@ -288,6 +297,7 @@
   .wt-glow-badge,
   .wt-ping,
   .wt-skeleton,
+  .wt-col-flash,
   .wt-icon-float,
   .wt-ambient-drift,
   .wt-glow-card:hover::after,

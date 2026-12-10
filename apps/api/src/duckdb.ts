@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spreadsheetToCsvSheets } from './spreadsheetReader.js';
+import { spreadsheetToCsvSheetsFile } from './spreadsheetReader.js';
 import { DuckDBInstance, StatementType, type DuckDBConnection } from '@duckdb/node-api';
 import type {
   ColumnProfile,
@@ -364,7 +364,7 @@ export async function runRawSql(
 
   if (!options?.allowWrite) assertReadOnlySql(trimmed);
 
-  const maxRows = options?.maxRows ?? 5000;
+  const maxRows = options?.maxRows ?? 100_000;
   return withConnection(workspaceId, async (conn) => {
     const rlsActive = Boolean(options?.rls && options.rls.length > 0);
     if (rlsActive && options?.allowWrite) throw new Error('Row-level security queries are read-only.');
@@ -446,7 +446,7 @@ export async function listTables(workspaceId: string): Promise<string[]> {
 // ============================================================================
 
 const NON_MEASURE_NAME =
-  /(^id$|_id$|^id_|^s_?no$|^sn$|^sr_?no$|^serial|_no$|^no$|uuid|guid|_key$|_code$|code_|zip|postal_?code|postcode|prefix|lat$|latitude|^lat_|_lat_|lng|lon$|longitude|^long$|phone|year|month|^day|week|quarter|_num$|number|sequential|sequence|seq$|index|rank|order_item_id|item_id|version|age_group|name_lenght|name_length|description_lenght|description_length|photos_qty)/i;
+  /(^id$|_id$|^id_|^s_?no$|^sn$|^sr_?no$|^serial|_no$|^no$|uuid|guid|_key$|_code$|code_|zip|postal_?code|postcode|prefix|lat$|latitude|^lat_|_lat_|lng|lon$|longitude|^long$|phone|year|month|^day|week|quarter|_num$|(^|_)number$|_number_|limit|grade|tier|band|zone|sequential|sequence|seq$|index|rank|order_item_id|item_id|version|age_group|name_lenght|name_length|description_lenght|description_length|photos_qty)/i;
 const MEASURE_HINT =
   /(revenue|sales|amount|price|value|total|cost|profit|margin|qty|quantity|units|freight|payment|spend|income|budget|fee|tax|discount|weight|volume|score|rating|count)/i;
 const NUMERIC_TYPE = /(INT|DOUBLE|FLOAT|DECIMAL|NUMERIC|REAL|HUGEINT|BIGINT)/i;
@@ -473,6 +473,9 @@ function classifySemanticType(colName: string, duckType: string, distinctCount: 
   if (/(^id$|_id$|uuid|guid|_key$)/.test(lowerName)) return 'id';
   if (NUMERIC_TYPE.test(upper)) {
     if (/(zip|postal|prefix|_code$|phone)/.test(lowerName)) return 'id';
+    // Numeric attributes are categories, not measures: summing speed limits, years or grades is meaningless
+    // ("Total Speed Limit"). Low-cardinality numbers with such names are grouped by, never added up.
+    if (distinctCount <= 30 && /(limit|class|grade|tier|band|zone|(^|_)year$|(^|_)month$|weekday|(^|_)hour$|rank|(^|_)lat|(^|_)lon)/.test(lowerName)) return 'categorical';
     return 'numeric';
   }
   if (rowCount > 0 && distinctCount >= rowCount * 0.95 && rowCount > 50) return 'id';
@@ -629,7 +632,7 @@ export async function ingestUploadedFiles(
   files: IngestFileSpec[],
   mode: 'separate' | 'append',
   targetTableName?: string
-): Promise<{ tablesCreated: TableSchema[]; mode: string }> {
+): Promise<{ tablesCreated: TableSchema[]; mode: string; warnings?: string[] }> {
   const preparedPaths: { path: string; ext: string; name: string; delim?: string }[] = [];
   const tempFiles: string[] = [];
   const createdNames: string[] = [];
@@ -642,7 +645,7 @@ export async function ingestUploadedFiles(
 
     if (ext === '.xlsx' || ext === '.xls' || ext === '.xlsb' || ext === '.ods' || ext === '.fods') {
       // Patched SheetJS; numbers in full and ISO dates from stored values (see spreadsheetReader.ts).
-      const { sheets, totalSheets } = spreadsheetToCsvSheets(fs.readFileSync(f.tempPath));
+      const { sheets, totalSheets } = await spreadsheetToCsvSheetsFile(f.tempPath);
       for (const { sheetName, csv: csvText } of sheets) {
         const outCsv = path.join(getUploadsDir(), `${newId('sheet')}.csv`);
         fs.writeFileSync(outCsv, csvText, 'utf-8');
@@ -764,38 +767,97 @@ export async function ingestUploadedFiles(
     if (n > 0) p.name = `${p.name}_${n + 1}`;
   }
 
-  const readerExpr = (p: { path: string; ext: string; delim?: string }): string => {
+  /**
+   * CSV/TSV reader. Accuracy rules:
+   * - quote/escape are always the RFC 4180 double quote. DuckDB's sniffer only looks at the first rows; a file whose
+   *   first quoted field appears later (e.g. "Kingston upon Hull, City of" on line 62,312) was otherwise read with
+   *   no quote character and every such row broke.
+   * - 'strict': no row may be skipped. 'full': strict, with types inferred from the whole file (a late "N/A" in a
+   *   numeric column no longer fails the load). 'lenient': last resort; bad rows are skipped but recorded in
+   *   reject_errors and reported to the user. Rows are never dropped silently.
+   */
+  type CsvMode = 'strict' | 'full' | 'lenient';
+  const readerExpr = (p: { path: string; ext: string; delim?: string }, mode: CsvMode = 'strict'): string => {
     const ep = escapeSqlPath(p.path);
     if (p.ext === '.parquet' || p.ext === '.pq') return `read_parquet('${ep}', union_by_name=true)`;
     if (p.ext === '.json' || p.ext === '.ndjson' || p.ext === '.jsonl') return `read_json_auto('${ep}', ignore_errors=true)`;
-    // For large CSV/TSV files (> 25 MB, e.g. 10M-200M rows), avoid scanning the whole file twice with sample_size=-1
     let sampleSize = '-1';
     try {
-      if (fs.existsSync(p.path) && fs.statSync(p.path).size > 25 * 1024 * 1024) {
-        sampleSize = '20480';
-      }
+      if (mode !== 'full' && fs.existsSync(p.path) && fs.statSync(p.path).size > 25 * 1024 * 1024) sampleSize = '20480';
     } catch {
       sampleSize = '20480';
     }
-    if (p.ext === '.tsv' || p.delim === '\t') return `read_csv('${ep}', delim='\t', header=true, sample_size=${sampleSize}, ignore_errors=true, normalize_names=true)`;
-    if (p.delim) return `read_csv('${ep}', delim='${p.delim}', header=true, sample_size=${sampleSize}, ignore_errors=true, normalize_names=true)`;
-    return `read_csv('${ep}', header=true, sample_size=${sampleSize}, ignore_errors=true, normalize_names=true)`;
+    const delim = p.ext === '.tsv' || p.delim === '\t' ? `delim='\\t', ` : p.delim ? `delim='${p.delim}', ` : '';
+    const tolerance = mode === 'lenient' ? 'ignore_errors=true, store_rejects=true' : 'ignore_errors=false';
+    return `read_csv('${ep}', ${delim}header=true, quote='"', escape='"', sample_size=${sampleSize}, ${tolerance}, normalize_names=true)`;
   };
+  const isCsvLike = (p: { ext: string }) => !['.parquet', '.pq', '.json', '.ndjson', '.jsonl'].includes(p.ext);
 
+  const warnings: string[] = [];
   try {
     if (preparedPaths.length > 0) {
       await withConnection(workspaceId, async (conn) => {
+        // Strict first, then strict with whole-file type inference, then lenient with a reported reject count.
+        const loadWithFallback = async (label: string, build: (mode: CsvMode) => string, csv: boolean) => {
+          const modes: CsvMode[] = csv ? ['strict', 'full', 'lenient'] : ['strict'];
+          let lastErr: unknown;
+          // Ingestion is a write path — add the same timeout guard used for read queries so a hung
+          // SheetJS parse / read_csv load cannot pin the HTTP request forever. Large Excel files
+          // need more time than read queries, so the default here is 5 minutes.
+          const ingestTimeoutMs = Number(process.env.QUERY_TIMEOUT_MS || 300_000);
+          const runWithTimeout = async (sql: string): Promise<void> => {
+            if (ingestTimeoutMs <= 0) { await conn.run(sql); return; }
+            let timedOut = false;
+            const timer = setTimeout(() => {
+              timedOut = true;
+              try { conn.interrupt(); } catch { /* ignore */ }
+            }, ingestTimeoutMs);
+            try {
+              await conn.run(sql);
+            } finally {
+              clearTimeout(timer);
+            }
+            if (timedOut) throw new Error(`Ingestion timed out after ${Math.round(ingestTimeoutMs / 1000)}s and was cancelled.`);
+          };
+          for (const m of modes) {
+            try {
+              await runWithTimeout(build(m));
+              if (m === 'lenient') {
+                let rejected = 0;
+                try {
+                  const r = await conn.runAndReadAll('SELECT COUNT(*) AS n FROM reject_errors');
+                  rejected = Number((r.getRowObjects()[0] as { n?: unknown })?.n ?? 0);
+                } catch {
+                  rejected = -1;
+                }
+                warnings.push(
+                  rejected > 0
+                    ? `${label}: ${rejected.toLocaleString()} malformed row(s) could not be parsed and were skipped. Check the file (unbalanced quotes or a wrong column count) before relying on totals.`
+                    : `${label}: the file needed lenient parsing; review row counts before relying on totals.`
+                );
+              }
+              return;
+            } catch (err) {
+              lastErr = err;
+            }
+          }
+          throw lastErr;
+        };
         if (mode === 'append') {
           const tblName = sanitizeTableName(targetTableName || preparedPaths[0].name || 'merged_dataset');
-          const selects = preparedPaths.map(
-            (p) => `SELECT *, '${p.name.replace(/'/g, "''")}' AS _source_file FROM ${readerExpr(p)}`
+          await loadWithFallback(
+            tblName,
+            (m) =>
+              `CREATE OR REPLACE TABLE ${quoteIdent(tblName)} AS ${preparedPaths
+                .map((p) => `SELECT *, '${p.name.replace(/'/g, "''")}' AS _source_file FROM ${readerExpr(p, m)}`)
+                .join('\nUNION ALL BY NAME\n')}`,
+            preparedPaths.some(isCsvLike)
           );
-          await conn.run(`CREATE OR REPLACE TABLE ${quoteIdent(tblName)} AS ${selects.join('\nUNION ALL BY NAME\n')}`);
           createdNames.push(tblName);
         } else {
           for (const p of preparedPaths) {
             const tblName = files.length === 1 && targetTableName ? sanitizeTableName(targetTableName) : p.name;
-            await conn.run(`CREATE OR REPLACE TABLE ${quoteIdent(tblName)} AS SELECT * FROM ${readerExpr(p)}`);
+            await loadWithFallback(tblName, (m) => `CREATE OR REPLACE TABLE ${quoteIdent(tblName)} AS SELECT * FROM ${readerExpr(p, m)}`, isCsvLike(p));
             createdNames.push(tblName);
           }
         }
@@ -813,7 +875,7 @@ export async function ingestUploadedFiles(
   }
 
   const schemas = await getAllTableSchemas(workspaceId);
-  return { tablesCreated: schemas.filter((s) => createdNames.includes(s.name)), mode };
+  return { tablesCreated: schemas.filter((s) => createdNames.includes(s.name)), mode, ...(warnings.length ? { warnings } : {}) };
 }
 
 /**
@@ -914,9 +976,10 @@ export async function attachLocalBigDataFile(
   } else if (ext === '.json' || ext === '.ndjson' || ext === '.jsonl') {
     readerSql = `read_json_auto('${ep}', ignore_errors=true)`;
   } else if (ext === '.tsv') {
-    readerSql = `read_csv('${ep}', delim='\t', header=true, sample_size=20480, ignore_errors=true, normalize_names=true)`;
+    readerSql = `read_csv('${ep}', delim='\t', header=true, quote='"', escape='"', sample_size=20480, ignore_errors=true, normalize_names=true)`;
   } else {
-    readerSql = `read_csv('${ep}', header=true, sample_size=20480, ignore_errors=true, normalize_names=true)`;
+    // Standard quoting always: the sniffer samples only the first rows, so a quoted field later in the file broke rows.
+    readerSql = `read_csv('${ep}', header=true, quote='"', escape='"', sample_size=20480, ignore_errors=true, normalize_names=true)`;
   }
 
   const defaultBase = path.basename(cleanPath, ext).replace(/[*?[\]]+/g, '') || 'big_dataset';

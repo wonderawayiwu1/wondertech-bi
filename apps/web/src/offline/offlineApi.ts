@@ -7,6 +7,7 @@
  */
 import type { Dashboard, QueryResult, SavedQuestion } from '@wondertech/shared';
 import { computeOfflineRows, type ActiveFilter, type OfflineDashboardBundle } from './offlineEngine';
+import { offlineSqlAvailable, runOfflineSql, warmOfflineSql } from './offlineSql';
 
 // Held on a global, not a module variable: the build may instantiate this module more than once
 // (it replaces src/api.ts for the pages and is imported directly by the entry); all copies must see one bundle.
@@ -15,6 +16,8 @@ const store = globalThis as unknown as Record<string, OfflineDashboardBundle | u
 
 export function configureOfflineBundle(b: OfflineDashboardBundle): void {
   store[KEY] = b;
+  // Load the embedded query engine in the background so the first filter responds at once.
+  warmOfflineSql(b.sqlData);
 }
 
 const OFFLINE_MSG = 'This action needs the live WonderTech BI app; it is not available in the offline report.';
@@ -53,19 +56,36 @@ function questionsFor(b: OfflineDashboardBundle): SavedQuestion[] {
   return out;
 }
 
-function queryResult(b: OfflineDashboardBundle, sql: string, filters: { column: string; values: string[] }[]): QueryResult {
+type QueryFilter = { column: string; values: string[]; table?: string };
+
+async function queryResult(b: OfflineDashboardBundle, sql: string, filters: QueryFilter[]): Promise<QueryResult> {
   const card = Object.values(b.cardData).find((c) => c.sql === sql);
   if (!card) throw new Error('This visual was not included in the offline export.');
-  const active: ActiveFilter[] = (filters || []).filter((f) => f.values?.[0] != null && f.values[0] !== 'ALL').map((f) => [f.column, f.values[0]]);
-  const { rows, note } = computeOfflineRows(b, card, active);
-  return {
+  const activeFilters = (filters || []).filter((f) => f.values?.length > 0 && f.values[0] != null && f.values[0] !== 'ALL');
+  const columnsOf = (rows: Record<string, unknown>[]) =>
+    card.columns.length > 0 ? card.columns : Object.keys(rows[0] || {}).map((name) => ({ name, type: typeof rows[0]?.[name] === 'number' ? 'DOUBLE' : 'VARCHAR' }));
+  const result = (rows: Record<string, unknown>[], columns = columnsOf(rows), note?: string): QueryResult => ({
     sql,
-    columns: card.columns.length > 0 ? card.columns : Object.keys(rows[0] || {}).map((name) => ({ name, type: typeof rows[0]?.[name] === 'number' ? 'DOUBLE' : 'VARCHAR' })),
+    columns,
     rows,
     rowCount: rows.length,
     executionMs: 0,
     warnings: note ? [note] : undefined
-  };
+  });
+  // No filter: the exact rows the live app returned at export time.
+  if (activeFilters.length === 0) return result(card.rows || []);
+  // Filters: run the card's real SQL with the app's own filter rewrite in the embedded DuckDB (exact, any combination).
+  if (offlineSqlAvailable(b.sqlData)) {
+    try {
+      const out = await runOfflineSql(b.sqlData!, sql, activeFilters, card.columns.map((c) => c.name));
+      return result(out.rows, card.columns.length > 0 ? card.columns : out.columns);
+    } catch (err) {
+      console.warn('[offline report] exact query failed, using pre-computed slices:', err);
+    }
+  }
+  const active: ActiveFilter[] = activeFilters.map((f) => [f.column, f.values[0]]);
+  const { rows, note } = computeOfflineRows(b, card, active);
+  return result(rows, columnsOf(rows), note);
 }
 
 export async function apiFetch<T = unknown>(path: string, options: RequestInit = {}): Promise<T> {
@@ -80,8 +100,8 @@ export async function apiFetch<T = unknown>(path: string, options: RequestInit =
     return { dashboard: d, questions: questionsFor(bundle), slicerValues: bundle.slicerOptions || {} } as T;
   }
   if (method === 'POST' && /^\/api\/v1\/workspaces\/[^/]+\/query\/sql$/.test(url)) {
-    const body = JSON.parse(String(options.body || '{}')) as { sql: string; filters?: { column: string; values: string[] }[] };
-    return queryResult(bundle, body.sql, body.filters || []) as T;
+    const body = JSON.parse(String(options.body || '{}')) as { sql: string; filters?: QueryFilter[] };
+    return (await queryResult(bundle, body.sql, body.filters || [])) as T;
   }
   console.warn(`[offline report] ${method} ${url}: ${OFFLINE_MSG}`);
   throw new Error(OFFLINE_MSG);

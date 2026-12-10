@@ -1,3 +1,4 @@
+import { areSemanticallyDistinctLabels } from './labelSemantics.js';
 import type {
   ColumnStandardizationReport,
   StandardizationClassification,
@@ -336,6 +337,7 @@ export function normalizeValuesForComparison(
       let best: { ck: string; score: number } | null = null;
       for (const ck of canonicalKeys) {
         if (!ck || protectedSet.has(ck)) continue;
+        if (areSemanticallyDistinctLabels(nk, ck)) continue;
         const dist = levenshteinDistance(nk, ck);
         if (dist === 1) {
           const jw = jaroWinklerSimilarity(nk, ck);
@@ -498,6 +500,8 @@ export async function analyzeColumnStandardization(
       for (const canon of allCanonicals) {
         const cnk = normKey(canon);
         if (!cnk || cnk === nk || /\d/.test(canon)) continue;
+        // Spelled alike but opposite in meaning ("lights unlit" / "lights lit"): never a typo candidate.
+        if (areSemanticallyDistinctLabels(raw, canon)) continue;
         // Never merge into another protected entity if raw looks like a different multi-word region
         if (protectedSet.has(cnk) && nk.includes(' ') && cnk.includes(' ')) continue;
 
@@ -559,9 +563,18 @@ export async function applyColumnStandardization(
   tableName: string,
   columnName: string,
   mappings: { originalValue: string; canonicalValue: string }[],
-  options: { preserveRawColumn?: boolean } = {}
+  options: { preserveRawColumn?: boolean; allowDistinctMerge?: boolean } = {}
 ): Promise<{ ok: boolean; tableName: string; columnName: string; updatedRows: number; mappedValues: number; preservedColumn?: string }> {
   const cleanMappings = mappings.filter((m) => m.originalValue !== undefined && m.canonicalValue !== undefined && m.originalValue !== m.canonicalValue);
+  // Refuse merges of labels that mean different things, even when hand-approved, unless explicitly forced.
+  const opposite = cleanMappings.filter((m) => areSemanticallyDistinctLabels(String(m.originalValue), String(m.canonicalValue)));
+  if (opposite.length > 0 && !options.allowDistinctMerge) {
+    const err = new Error(
+      `Refused: ${opposite.map((m) => `"${m.originalValue}" → "${m.canonicalValue}"`).join(', ')} would merge labels with different meanings (a negation or opposite word). Use Group Values to combine categories into a new column instead.`
+    ) as Error & { statusCode?: number };
+    err.statusCode = 400;
+    throw err;
+  }
   if (cleanMappings.length === 0) {
     return { ok: true, tableName, columnName, updatedRows: 0, mappedValues: 0 };
   }

@@ -1,12 +1,12 @@
 {
   "workspaceRoot": "c:\\Ai_Data_Analysis",
-  "systemState": "stale",
-  "statusLabel": "49 stale diagnostic(s) detected",
-  "updatedAtMs": 1796728937060,
-  "totalEditorDiagnostics": 49,
+  "systemState": "ready",
+  "statusLabel": "Diagnostics current",
+  "updatedAtMs": 1796869995012,
+  "totalEditorDiagnostics": 0,
   "confirmedErrorCount": 0,
-  "potentialFalsePositiveCount": 49,
-  "staleCount": 49,
+  "potentialFalsePositiveCount": 0,
+  "staleCount": 0,
   "conflictCount": 0,
   "serverHealth": [
     {
@@ -17,1828 +17,256 @@
       "binaryPath": "node_modules/typescript",
       "workspaceConfigured": true,
       "restartCount": 0,
-      "lastCheckedAtMs": 1796727733512
+      "lastCheckedAtMs": 1796865812734
     }
   ],
-  "classifiedDiagnostics": [
-    {
-      "id": "marker-0-phpForge-5",
-      "raw": {
-        "id": "marker-0-phpForge-5",
-        "owner": "phpForge",
-        "source": "PHP Forge",
-        "code": "unresolved-include",
-        "severity": "info",
-        "message": "Included file not found: dirname(__DIR__) . '/core/Autoload.php'",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 5,
-        "column": 1,
-        "endLine": 5,
-        "endColumn": 48,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-1-phpForge-28",
-      "raw": {
-        "id": "marker-1-phpForge-28",
-        "owner": "phpForge",
-        "source": "PHP Forge",
-        "code": "undefined-class",
-        "severity": "error",
-        "message": "Class StandingsCalculator does not exist",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 28,
-        "column": 9,
-        "endLine": 28,
-        "endColumn": 28,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-2-phpForge-44",
-      "raw": {
-        "id": "marker-2-phpForge-44",
-        "owner": "phpForge",
-        "source": "PHP Forge",
-        "code": "undefined-class",
-        "severity": "error",
-        "message": "Class StandingsCalculator does not exist",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 44,
-        "column": 8,
-        "endLine": 44,
-        "endColumn": 27,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-3-phpForge-47",
-      "raw": {
-        "id": "marker-3-phpForge-47",
-        "owner": "phpForge",
-        "source": "PHP Forge",
-        "code": "undefined-class",
-        "severity": "error",
-        "message": "Class StandingsCalculator does not exist",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 47,
-        "column": 10,
-        "endLine": 47,
-        "endColumn": 29,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-4-phpForge-52",
-      "raw": {
-        "id": "marker-4-phpForge-52",
-        "owner": "phpForge",
-        "source": "PHP Forge",
-        "code": "undefined-class",
-        "severity": "error",
-        "message": "Class FixtureGenerator does not exist",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 52,
-        "column": 7,
-        "endLine": 52,
-        "endColumn": 23,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-5-phpForge-57",
-      "raw": {
-        "id": "marker-5-phpForge-57",
-        "owner": "phpForge",
-        "source": "PHP Forge",
-        "code": "undefined-class",
-        "severity": "error",
-        "message": "Class FixtureGenerator does not exist",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 57,
-        "column": 10,
-        "endLine": 57,
-        "endColumn": 26,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-6-phpForge-65",
-      "raw": {
-        "id": "marker-6-phpForge-65",
-        "owner": "phpForge",
-        "source": "PHP Forge",
-        "code": "undefined-class",
-        "severity": "error",
-        "message": "Class FixtureGenerator does not exist",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 65,
-        "column": 8,
-        "endLine": 65,
-        "endColumn": 24,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-7-phpForge-76",
-      "raw": {
-        "id": "marker-7-phpForge-76",
-        "owner": "phpForge",
-        "source": "PHP Forge",
-        "code": "undefined-class",
-        "severity": "error",
-        "message": "Class FixtureGenerator does not exist",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 76,
-        "column": 7,
-        "endLine": 76,
-        "endColumn": 23,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-8-phpForge-84",
-      "raw": {
-        "id": "marker-8-phpForge-84",
-        "owner": "phpForge",
-        "source": "PHP Forge",
-        "code": "undefined-class",
-        "severity": "error",
-        "message": "Class FixtureGenerator does not exist",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 84,
-        "column": 12,
-        "endLine": 84,
-        "endColumn": 28,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-9-phpForge-88",
-      "raw": {
-        "id": "marker-9-phpForge-88",
-        "owner": "phpForge",
-        "source": "PHP Forge",
-        "code": "undefined-class",
-        "severity": "error",
-        "message": "Class FixtureGenerator does not exist",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 88,
-        "column": 11,
-        "endLine": 88,
-        "endColumn": 27,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-10-phpForge-93",
-      "raw": {
-        "id": "marker-10-phpForge-93",
-        "owner": "phpForge",
-        "source": "PHP Forge",
-        "code": "undefined-class",
-        "severity": "error",
-        "message": "Class ChallengeService does not exist",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 93,
-        "column": 7,
-        "endLine": 93,
-        "endColumn": 23,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-11-phpForge-95",
-      "raw": {
-        "id": "marker-11-phpForge-95",
-        "owner": "phpForge",
-        "source": "PHP Forge",
-        "code": "undefined-class",
-        "severity": "error",
-        "message": "Class ChallengeService does not exist",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 95,
-        "column": 8,
-        "endLine": 95,
-        "endColumn": 24,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-12-phpForge-97",
-      "raw": {
-        "id": "marker-12-phpForge-97",
-        "owner": "phpForge",
-        "source": "PHP Forge",
-        "code": "undefined-class",
-        "severity": "error",
-        "message": "Class ChallengeService does not exist",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 97,
-        "column": 8,
-        "endLine": 97,
-        "endColumn": 24,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-13-phpForge-99",
-      "raw": {
-        "id": "marker-13-phpForge-99",
-        "owner": "phpForge",
-        "source": "PHP Forge",
-        "code": "undefined-class",
-        "severity": "error",
-        "message": "Class ChallengeService does not exist",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 99,
-        "column": 9,
-        "endLine": 99,
-        "endColumn": 25,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-14-phpForge-101",
-      "raw": {
-        "id": "marker-14-phpForge-101",
-        "owner": "phpForge",
-        "source": "PHP Forge",
-        "code": "undefined-class",
-        "severity": "error",
-        "message": "Class ChallengeService does not exist",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 101,
-        "column": 7,
-        "endLine": 101,
-        "endColumn": 23,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-15-phpForge-103",
-      "raw": {
-        "id": "marker-15-phpForge-103",
-        "owner": "phpForge",
-        "source": "PHP Forge",
-        "code": "undefined-class",
-        "severity": "error",
-        "message": "Class ChallengeService does not exist",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 103,
-        "column": 13,
-        "endLine": 103,
-        "endColumn": 29,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-16-phpForge-104",
-      "raw": {
-        "id": "marker-16-phpForge-104",
-        "owner": "phpForge",
-        "source": "PHP Forge",
-        "code": "undefined-class",
-        "severity": "error",
-        "message": "Class ChallengeService does not exist",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 104,
-        "column": 14,
-        "endLine": 104,
-        "endColumn": 30,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-17-phpForge-105",
-      "raw": {
-        "id": "marker-17-phpForge-105",
-        "owner": "phpForge",
-        "source": "PHP Forge",
-        "code": "undefined-class",
-        "severity": "error",
-        "message": "Class ChallengeService does not exist",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 105,
-        "column": 13,
-        "endLine": 105,
-        "endColumn": 29,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-18-phpForge-109",
-      "raw": {
-        "id": "marker-18-phpForge-109",
-        "owner": "phpForge",
-        "source": "PHP Forge",
-        "code": "undefined-class",
-        "severity": "error",
-        "message": "Class RatingService does not exist",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 109,
-        "column": 14,
-        "endLine": 109,
-        "endColumn": 27,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-19-phpForge-111",
-      "raw": {
-        "id": "marker-19-phpForge-111",
-        "owner": "phpForge",
-        "source": "PHP Forge",
-        "code": "undefined-class",
-        "severity": "error",
-        "message": "Class RatingService does not exist",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 111,
-        "column": 14,
-        "endLine": 111,
-        "endColumn": 27,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-20-phpForge-115",
-      "raw": {
-        "id": "marker-20-phpForge-115",
-        "owner": "phpForge",
-        "source": "PHP Forge",
-        "code": "undefined-class",
-        "severity": "error",
-        "message": "Class RatingService does not exist",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 115,
-        "column": 13,
-        "endLine": 115,
-        "endColumn": 26,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-21-phpForge-116",
-      "raw": {
-        "id": "marker-21-phpForge-116",
-        "owner": "phpForge",
-        "source": "PHP Forge",
-        "code": "undefined-class",
-        "severity": "error",
-        "message": "Class RatingService does not exist",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 116,
-        "column": 13,
-        "endLine": 116,
-        "endColumn": 26,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-22-phpForge-119",
-      "raw": {
-        "id": "marker-22-phpForge-119",
-        "owner": "phpForge",
-        "source": "PHP Forge",
-        "code": "undefined-class",
-        "severity": "error",
-        "message": "Class FixtureGenerator does not exist",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 119,
-        "column": 10,
-        "endLine": 119,
-        "endColumn": 26,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-23-phpForge-130",
-      "raw": {
-        "id": "marker-23-phpForge-130",
-        "owner": "phpForge",
-        "source": "PHP Forge",
-        "code": "undefined-class",
-        "severity": "error",
-        "message": "Class FormatRegistry does not exist",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 130,
-        "column": 8,
-        "endLine": 130,
-        "endColumn": 22,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-24-phpForge-132",
-      "raw": {
-        "id": "marker-24-phpForge-132",
-        "owner": "phpForge",
-        "source": "PHP Forge",
-        "code": "undefined-class",
-        "severity": "error",
-        "message": "Class FormatRegistry does not exist",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 132,
-        "column": 11,
-        "endLine": 132,
-        "endColumn": 25,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-25-_generated_diagnostic_collection_name_#1-28",
-      "raw": {
-        "id": "marker-25-_generated_diagnostic_collection_name_#1-28",
-        "owner": "_generated_diagnostic_collection_name_#1",
-        "source": "intelephense",
-        "code": "P1009",
-        "severity": "error",
-        "message": "Undefined type 'StandingsCalculator'.",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 28,
-        "column": 9,
-        "endLine": 28,
-        "endColumn": 28,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-26-_generated_diagnostic_collection_name_#1-44",
-      "raw": {
-        "id": "marker-26-_generated_diagnostic_collection_name_#1-44",
-        "owner": "_generated_diagnostic_collection_name_#1",
-        "source": "intelephense",
-        "code": "P1009",
-        "severity": "error",
-        "message": "Undefined type 'StandingsCalculator'.",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 44,
-        "column": 8,
-        "endLine": 44,
-        "endColumn": 27,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-27-_generated_diagnostic_collection_name_#1-47",
-      "raw": {
-        "id": "marker-27-_generated_diagnostic_collection_name_#1-47",
-        "owner": "_generated_diagnostic_collection_name_#1",
-        "source": "intelephense",
-        "code": "P1009",
-        "severity": "error",
-        "message": "Undefined type 'StandingsCalculator'.",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 47,
-        "column": 10,
-        "endLine": 47,
-        "endColumn": 29,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-28-_generated_diagnostic_collection_name_#1-52",
-      "raw": {
-        "id": "marker-28-_generated_diagnostic_collection_name_#1-52",
-        "owner": "_generated_diagnostic_collection_name_#1",
-        "source": "intelephense",
-        "code": "P1009",
-        "severity": "error",
-        "message": "Undefined type 'FixtureGenerator'.",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 52,
-        "column": 7,
-        "endLine": 52,
-        "endColumn": 23,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-29-_generated_diagnostic_collection_name_#1-57",
-      "raw": {
-        "id": "marker-29-_generated_diagnostic_collection_name_#1-57",
-        "owner": "_generated_diagnostic_collection_name_#1",
-        "source": "intelephense",
-        "code": "P1009",
-        "severity": "error",
-        "message": "Undefined type 'FixtureGenerator'.",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 57,
-        "column": 10,
-        "endLine": 57,
-        "endColumn": 26,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-30-_generated_diagnostic_collection_name_#1-65",
-      "raw": {
-        "id": "marker-30-_generated_diagnostic_collection_name_#1-65",
-        "owner": "_generated_diagnostic_collection_name_#1",
-        "source": "intelephense",
-        "code": "P1009",
-        "severity": "error",
-        "message": "Undefined type 'FixtureGenerator'.",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 65,
-        "column": 8,
-        "endLine": 65,
-        "endColumn": 24,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-31-_generated_diagnostic_collection_name_#1-76",
-      "raw": {
-        "id": "marker-31-_generated_diagnostic_collection_name_#1-76",
-        "owner": "_generated_diagnostic_collection_name_#1",
-        "source": "intelephense",
-        "code": "P1009",
-        "severity": "error",
-        "message": "Undefined type 'FixtureGenerator'.",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 76,
-        "column": 7,
-        "endLine": 76,
-        "endColumn": 23,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-32-_generated_diagnostic_collection_name_#1-84",
-      "raw": {
-        "id": "marker-32-_generated_diagnostic_collection_name_#1-84",
-        "owner": "_generated_diagnostic_collection_name_#1",
-        "source": "intelephense",
-        "code": "P1009",
-        "severity": "error",
-        "message": "Undefined type 'FixtureGenerator'.",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 84,
-        "column": 12,
-        "endLine": 84,
-        "endColumn": 28,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-33-_generated_diagnostic_collection_name_#1-88",
-      "raw": {
-        "id": "marker-33-_generated_diagnostic_collection_name_#1-88",
-        "owner": "_generated_diagnostic_collection_name_#1",
-        "source": "intelephense",
-        "code": "P1009",
-        "severity": "error",
-        "message": "Undefined type 'FixtureGenerator'.",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 88,
-        "column": 11,
-        "endLine": 88,
-        "endColumn": 27,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-34-_generated_diagnostic_collection_name_#1-93",
-      "raw": {
-        "id": "marker-34-_generated_diagnostic_collection_name_#1-93",
-        "owner": "_generated_diagnostic_collection_name_#1",
-        "source": "intelephense",
-        "code": "P1009",
-        "severity": "error",
-        "message": "Undefined type 'ChallengeService'.",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 93,
-        "column": 7,
-        "endLine": 93,
-        "endColumn": 23,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-35-_generated_diagnostic_collection_name_#1-95",
-      "raw": {
-        "id": "marker-35-_generated_diagnostic_collection_name_#1-95",
-        "owner": "_generated_diagnostic_collection_name_#1",
-        "source": "intelephense",
-        "code": "P1009",
-        "severity": "error",
-        "message": "Undefined type 'ChallengeService'.",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 95,
-        "column": 8,
-        "endLine": 95,
-        "endColumn": 24,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-36-_generated_diagnostic_collection_name_#1-97",
-      "raw": {
-        "id": "marker-36-_generated_diagnostic_collection_name_#1-97",
-        "owner": "_generated_diagnostic_collection_name_#1",
-        "source": "intelephense",
-        "code": "P1009",
-        "severity": "error",
-        "message": "Undefined type 'ChallengeService'.",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 97,
-        "column": 8,
-        "endLine": 97,
-        "endColumn": 24,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-37-_generated_diagnostic_collection_name_#1-99",
-      "raw": {
-        "id": "marker-37-_generated_diagnostic_collection_name_#1-99",
-        "owner": "_generated_diagnostic_collection_name_#1",
-        "source": "intelephense",
-        "code": "P1009",
-        "severity": "error",
-        "message": "Undefined type 'ChallengeService'.",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 99,
-        "column": 9,
-        "endLine": 99,
-        "endColumn": 25,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-38-_generated_diagnostic_collection_name_#1-101",
-      "raw": {
-        "id": "marker-38-_generated_diagnostic_collection_name_#1-101",
-        "owner": "_generated_diagnostic_collection_name_#1",
-        "source": "intelephense",
-        "code": "P1009",
-        "severity": "error",
-        "message": "Undefined type 'ChallengeService'.",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 101,
-        "column": 7,
-        "endLine": 101,
-        "endColumn": 23,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-39-_generated_diagnostic_collection_name_#1-103",
-      "raw": {
-        "id": "marker-39-_generated_diagnostic_collection_name_#1-103",
-        "owner": "_generated_diagnostic_collection_name_#1",
-        "source": "intelephense",
-        "code": "P1009",
-        "severity": "error",
-        "message": "Undefined type 'ChallengeService'.",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 103,
-        "column": 13,
-        "endLine": 103,
-        "endColumn": 29,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-40-_generated_diagnostic_collection_name_#1-104",
-      "raw": {
-        "id": "marker-40-_generated_diagnostic_collection_name_#1-104",
-        "owner": "_generated_diagnostic_collection_name_#1",
-        "source": "intelephense",
-        "code": "P1009",
-        "severity": "error",
-        "message": "Undefined type 'ChallengeService'.",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 104,
-        "column": 14,
-        "endLine": 104,
-        "endColumn": 30,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-41-_generated_diagnostic_collection_name_#1-105",
-      "raw": {
-        "id": "marker-41-_generated_diagnostic_collection_name_#1-105",
-        "owner": "_generated_diagnostic_collection_name_#1",
-        "source": "intelephense",
-        "code": "P1009",
-        "severity": "error",
-        "message": "Undefined type 'ChallengeService'.",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 105,
-        "column": 13,
-        "endLine": 105,
-        "endColumn": 29,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-42-_generated_diagnostic_collection_name_#1-109",
-      "raw": {
-        "id": "marker-42-_generated_diagnostic_collection_name_#1-109",
-        "owner": "_generated_diagnostic_collection_name_#1",
-        "source": "intelephense",
-        "code": "P1009",
-        "severity": "error",
-        "message": "Undefined type 'RatingService'.",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 109,
-        "column": 14,
-        "endLine": 109,
-        "endColumn": 27,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-43-_generated_diagnostic_collection_name_#1-111",
-      "raw": {
-        "id": "marker-43-_generated_diagnostic_collection_name_#1-111",
-        "owner": "_generated_diagnostic_collection_name_#1",
-        "source": "intelephense",
-        "code": "P1009",
-        "severity": "error",
-        "message": "Undefined type 'RatingService'.",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 111,
-        "column": 14,
-        "endLine": 111,
-        "endColumn": 27,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-44-_generated_diagnostic_collection_name_#1-115",
-      "raw": {
-        "id": "marker-44-_generated_diagnostic_collection_name_#1-115",
-        "owner": "_generated_diagnostic_collection_name_#1",
-        "source": "intelephense",
-        "code": "P1009",
-        "severity": "error",
-        "message": "Undefined type 'RatingService'.",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 115,
-        "column": 13,
-        "endLine": 115,
-        "endColumn": 26,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-45-_generated_diagnostic_collection_name_#1-116",
-      "raw": {
-        "id": "marker-45-_generated_diagnostic_collection_name_#1-116",
-        "owner": "_generated_diagnostic_collection_name_#1",
-        "source": "intelephense",
-        "code": "P1009",
-        "severity": "error",
-        "message": "Undefined type 'RatingService'.",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 116,
-        "column": 13,
-        "endLine": 116,
-        "endColumn": 26,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-46-_generated_diagnostic_collection_name_#1-119",
-      "raw": {
-        "id": "marker-46-_generated_diagnostic_collection_name_#1-119",
-        "owner": "_generated_diagnostic_collection_name_#1",
-        "source": "intelephense",
-        "code": "P1009",
-        "severity": "error",
-        "message": "Undefined type 'FixtureGenerator'.",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 119,
-        "column": 10,
-        "endLine": 119,
-        "endColumn": 26,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-47-_generated_diagnostic_collection_name_#1-130",
-      "raw": {
-        "id": "marker-47-_generated_diagnostic_collection_name_#1-130",
-        "owner": "_generated_diagnostic_collection_name_#1",
-        "source": "intelephense",
-        "code": "P1009",
-        "severity": "error",
-        "message": "Undefined type 'FormatRegistry'.",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 130,
-        "column": 8,
-        "endLine": 130,
-        "endColumn": 22,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    },
-    {
-      "id": "marker-48-_generated_diagnostic_collection_name_#1-132",
-      "raw": {
-        "id": "marker-48-_generated_diagnostic_collection_name_#1-132",
-        "owner": "_generated_diagnostic_collection_name_#1",
-        "source": "intelephense",
-        "code": "P1009",
-        "severity": "error",
-        "message": "Undefined type 'FormatRegistry'.",
-        "file": "c:/wamp64/www/tourneys-app/backend/tests/run.php",
-        "line": 132,
-        "column": 11,
-        "endLine": 132,
-        "endColumn": 25,
-        "modelVersionId": 1,
-        "currentDocumentVersion": 1,
-        "inActiveWorkspace": false,
-        "timestamp": 1796727836219,
-        "fileExists": true
-      },
-      "classification": "potentially_stale",
-      "confidence": "stale",
-      "verificationStatus": "stale",
-      "projectId": "c:\\Ai_Data_Analysis",
-      "timestampMs": 1796727836219,
-      "supportingEvidence": [
-        "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\"."
-      ],
-      "explanation": "Diagnostic belongs to a file outside the active workspace \"c:\\Ai_Data_Analysis\".",
-      "suggestedFix": "Purge stale markers and refresh document synchronization with the language server.",
-      "safeActions": [
-        "purge_stale_markers",
-        "refresh_document_sync"
-      ]
-    }
-  ],
+  "classifiedDiagnostics": [],
   "conflicts": [],
   "recentEvents": [
     {
-      "eventId": "kdre-ev-12-1796728937008",
-      "sequence": 12,
-      "timestampMs": 1796728937008,
+      "eventId": "kdre-ev-86-1796869955218",
+      "sequence": 86,
+      "timestampMs": 1796869955218,
       "type": "config_scanned",
       "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
       "severity": "success"
     },
     {
-      "eventId": "kdre-ev-11-1796727836233",
-      "sequence": 11,
-      "timestampMs": 1796727836233,
-      "type": "diagnostics_classified",
-      "message": "Classified 49 diagnostic(s) (0 compiler-confirmed, 49 stale)",
-      "severity": "info"
-    },
-    {
-      "eventId": "kdre-ev-10-1796727820697",
-      "sequence": 10,
-      "timestampMs": 1796727820697,
-      "type": "diagnostics_classified",
-      "message": "Classified 25 diagnostic(s) (0 compiler-confirmed, 25 stale)",
-      "severity": "info"
-    },
-    {
-      "eventId": "kdre-ev-9-1796727815921",
-      "sequence": 9,
-      "timestampMs": 1796727815921,
-      "type": "diagnostics_classified",
-      "message": "Classified 56 diagnostic(s) (0 compiler-confirmed, 56 stale)",
-      "severity": "info"
-    },
-    {
-      "eventId": "kdre-ev-8-1796727733519",
-      "sequence": 8,
-      "timestampMs": 1796727733519,
-      "type": "diagnostics_classified",
-      "message": "Classified 0 diagnostic(s) (0 compiler-confirmed, 0 stale)",
-      "severity": "info"
-    },
-    {
-      "eventId": "kdre-ev-7-1796727733515",
-      "sequence": 7,
-      "timestampMs": 1796727733515,
-      "type": "server_health_updated",
-      "message": "Probed 1 language service(s)",
-      "severity": "success"
-    },
-    {
-      "eventId": "kdre-ev-6-1796727733511",
-      "sequence": 6,
-      "timestampMs": 1796727733511,
-      "type": "dependencies_checked",
-      "message": "Dependency resolution paths verified healthy",
-      "severity": "success"
-    },
-    {
-      "eventId": "kdre-ev-5-1796727733501",
-      "sequence": 5,
-      "timestampMs": 1796727733501,
+      "eventId": "kdre-ev-85-1796869954829",
+      "sequence": 85,
+      "timestampMs": 1796869954829,
       "type": "config_scanned",
       "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
       "severity": "success"
     },
     {
-      "eventId": "kdre-ev-4-1796727716882",
-      "sequence": 4,
-      "timestampMs": 1796727716882,
-      "type": "diagnostics_classified",
-      "message": "Classified 0 diagnostic(s) (0 compiler-confirmed, 0 stale)",
-      "severity": "info"
-    },
-    {
-      "eventId": "kdre-ev-3-1796727716863",
-      "sequence": 3,
-      "timestampMs": 1796727716863,
-      "type": "server_health_updated",
-      "message": "Probed 2 language service(s)",
-      "severity": "warning"
-    },
-    {
-      "eventId": "kdre-ev-2-1796727711799",
-      "sequence": 2,
-      "timestampMs": 1796727711799,
-      "type": "dependencies_checked",
-      "message": "Dependency resolution paths verified healthy",
+      "eventId": "kdre-ev-84-1796869954514",
+      "sequence": 84,
+      "timestampMs": 1796869954514,
+      "type": "config_scanned",
+      "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
       "severity": "success"
     },
     {
-      "eventId": "kdre-ev-1-1796727711795",
-      "sequence": 1,
-      "timestampMs": 1796727711795,
+      "eventId": "kdre-ev-83-1796869954326",
+      "sequence": 83,
+      "timestampMs": 1796869954326,
       "type": "config_scanned",
-      "message": "Scanned 2 config file(s); detected JavaScript, PHP",
+      "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
+      "severity": "success"
+    },
+    {
+      "eventId": "kdre-ev-82-1796869954184",
+      "sequence": 82,
+      "timestampMs": 1796869954184,
+      "type": "config_scanned",
+      "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
+      "severity": "success"
+    },
+    {
+      "eventId": "kdre-ev-81-1796869954046",
+      "sequence": 81,
+      "timestampMs": 1796869954046,
+      "type": "config_scanned",
+      "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
+      "severity": "success"
+    },
+    {
+      "eventId": "kdre-ev-80-1796869953597",
+      "sequence": 80,
+      "timestampMs": 1796869953597,
+      "type": "config_scanned",
+      "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
+      "severity": "success"
+    },
+    {
+      "eventId": "kdre-ev-79-1796869953266",
+      "sequence": 79,
+      "timestampMs": 1796869953266,
+      "type": "config_scanned",
+      "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
+      "severity": "success"
+    },
+    {
+      "eventId": "kdre-ev-78-1796869952934",
+      "sequence": 78,
+      "timestampMs": 1796869952934,
+      "type": "config_scanned",
+      "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
+      "severity": "success"
+    },
+    {
+      "eventId": "kdre-ev-77-1796869952750",
+      "sequence": 77,
+      "timestampMs": 1796869952750,
+      "type": "config_scanned",
+      "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
+      "severity": "success"
+    },
+    {
+      "eventId": "kdre-ev-76-1796869952234",
+      "sequence": 76,
+      "timestampMs": 1796869952234,
+      "type": "config_scanned",
+      "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
+      "severity": "success"
+    },
+    {
+      "eventId": "kdre-ev-75-1796869952091",
+      "sequence": 75,
+      "timestampMs": 1796869952091,
+      "type": "config_scanned",
+      "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
+      "severity": "success"
+    },
+    {
+      "eventId": "kdre-ev-74-1796869951579",
+      "sequence": 74,
+      "timestampMs": 1796869951579,
+      "type": "config_scanned",
+      "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
+      "severity": "success"
+    },
+    {
+      "eventId": "kdre-ev-73-1796869950472",
+      "sequence": 73,
+      "timestampMs": 1796869950472,
+      "type": "config_scanned",
+      "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
+      "severity": "success"
+    },
+    {
+      "eventId": "kdre-ev-72-1796869949388",
+      "sequence": 72,
+      "timestampMs": 1796869949388,
+      "type": "config_scanned",
+      "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
+      "severity": "success"
+    },
+    {
+      "eventId": "kdre-ev-71-1796869948905",
+      "sequence": 71,
+      "timestampMs": 1796869948905,
+      "type": "config_scanned",
+      "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
+      "severity": "success"
+    },
+    {
+      "eventId": "kdre-ev-70-1796869948626",
+      "sequence": 70,
+      "timestampMs": 1796869948626,
+      "type": "config_scanned",
+      "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
+      "severity": "success"
+    },
+    {
+      "eventId": "kdre-ev-69-1796869947765",
+      "sequence": 69,
+      "timestampMs": 1796869947765,
+      "type": "config_scanned",
+      "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
+      "severity": "success"
+    },
+    {
+      "eventId": "kdre-ev-68-1796869946496",
+      "sequence": 68,
+      "timestampMs": 1796869946496,
+      "type": "config_scanned",
+      "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
+      "severity": "success"
+    },
+    {
+      "eventId": "kdre-ev-67-1796869945540",
+      "sequence": 67,
+      "timestampMs": 1796869945540,
+      "type": "config_scanned",
+      "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
+      "severity": "success"
+    },
+    {
+      "eventId": "kdre-ev-66-1796869945048",
+      "sequence": 66,
+      "timestampMs": 1796869945048,
+      "type": "config_scanned",
+      "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
+      "severity": "success"
+    },
+    {
+      "eventId": "kdre-ev-65-1796869944400",
+      "sequence": 65,
+      "timestampMs": 1796869944400,
+      "type": "config_scanned",
+      "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
+      "severity": "success"
+    },
+    {
+      "eventId": "kdre-ev-64-1796869944012",
+      "sequence": 64,
+      "timestampMs": 1796869944012,
+      "type": "config_scanned",
+      "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
+      "severity": "success"
+    },
+    {
+      "eventId": "kdre-ev-63-1796869943239",
+      "sequence": 63,
+      "timestampMs": 1796869943239,
+      "type": "config_scanned",
+      "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
+      "severity": "success"
+    },
+    {
+      "eventId": "kdre-ev-62-1796869943057",
+      "sequence": 62,
+      "timestampMs": 1796869943057,
+      "type": "config_scanned",
+      "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
+      "severity": "success"
+    },
+    {
+      "eventId": "kdre-ev-61-1796869942477",
+      "sequence": 61,
+      "timestampMs": 1796869942477,
+      "type": "config_scanned",
+      "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
+      "severity": "success"
+    },
+    {
+      "eventId": "kdre-ev-60-1796869941690",
+      "sequence": 60,
+      "timestampMs": 1796869941690,
+      "type": "config_scanned",
+      "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
+      "severity": "success"
+    },
+    {
+      "eventId": "kdre-ev-59-1796869940676",
+      "sequence": 59,
+      "timestampMs": 1796869940676,
+      "type": "config_scanned",
+      "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
+      "severity": "success"
+    },
+    {
+      "eventId": "kdre-ev-58-1796869940289",
+      "sequence": 58,
+      "timestampMs": 1796869940289,
+      "type": "config_scanned",
+      "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
+      "severity": "success"
+    },
+    {
+      "eventId": "kdre-ev-57-1796869939601",
+      "sequence": 57,
+      "timestampMs": 1796869939601,
+      "type": "config_scanned",
+      "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
       "severity": "success"
     }
   ],
   "projectConfig": {
     "workspaceRoot": "c:\\Ai_Data_Analysis",
-    "scannedAtMs": 1796728937060,
+    "scannedAtMs": 1796869995011,
     "detectedLanguages": [
       "JavaScript",
       "TypeScript"
@@ -1918,7 +346,7 @@
   },
   "dependencyHealth": {
     "workspaceRoot": "c:\\Ai_Data_Analysis",
-    "checkedAtMs": 1796727733508,
+    "checkedAtMs": 1796865812731,
     "nodeModulesPresent": true,
     "hasTypesPackages": true,
     "pnpmWorkspaceDetected": false,

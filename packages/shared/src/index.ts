@@ -423,6 +423,7 @@ export type ChartType =
   | 'sunburst'
   | 'funnel'
   | 'scatter'
+  | 'bubble'
   | 'heatmap'
   | 'boxplot'
   | 'radar'
@@ -2084,3 +2085,4 @@ export interface SavedChatInsight {
 }
 
 export * from './visualSystem.js';
+export * from './dashboardFilters.js';
