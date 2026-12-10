@@ -96,6 +96,59 @@ function normalizeSheetForCsv(ws: Sheet, date1904: boolean): void {
   });
 }
 
+const isBlankCell = (cell: Cell | undefined): boolean =>
+  !cell || cell.v === undefined || cell.v === null || (typeof cell.v === 'string' && cell.v.trim() === '');
+
+/**
+ * Shrink the sheet's range to the cells that hold a value.
+ *
+ * Excel's recorded used range (`!ref`) also covers cells that were only formatted, resized or cleared, so a
+ * sheet with data in A:H can report A:AN. Exporting that range invented one empty "columnNN" per phantom
+ * column (and empty rows at the bottom). Only the outer edges are trimmed: an empty row or column INSIDE the
+ * data is part of the sheet's layout and is kept exactly as it is.
+ */
+function trimToUsedCells(ws: Sheet): boolean {
+  let minR = Infinity, maxR = -1, minC = Infinity, maxC = -1;
+  const dense = (ws as unknown as { '!data'?: (Cell | undefined)[][] })['!data'];
+  const visit = (cell: Cell | undefined, r: number, c: number) => {
+    if (isBlankCell(cell)) return;
+    if (r < minR) minR = r;
+    if (r > maxR) maxR = r;
+    if (c < minC) minC = c;
+    if (c > maxC) maxC = c;
+  };
+  if (Array.isArray(dense)) {
+    dense.forEach((row, r) => row?.forEach((cell, c) => visit(cell, r, c)));
+  } else {
+    for (const key of Object.keys(ws)) {
+      if (key[0] === '!') continue;
+      const { r, c } = XLSX.utils.decode_cell(key);
+      visit(ws[key] as Cell, r, c);
+    }
+  }
+  if (maxR < 0) return false;
+  // A column with no header and no value in any row (a spacer between blocks) is not a column of the data:
+  // remove it, shifting the cells on its right, so it does not become an empty "columnN".
+  if (Array.isArray(dense)) {
+    const emptyCols: number[] = [];
+    for (let c = minC; c <= maxC; c++) {
+      let used = false;
+      for (let r = minR; r <= maxR && !used; r++) used = !isBlankCell(dense[r]?.[c]);
+      if (!used) emptyCols.push(c);
+    }
+    if (emptyCols.length) {
+      for (let r = minR; r <= maxR; r++) {
+        const row = dense[r];
+        if (!row) continue;
+        for (let i = emptyCols.length - 1; i >= 0; i--) if (emptyCols[i] < row.length) row.splice(emptyCols[i], 1);
+      }
+      maxC -= emptyCols.length;
+    }
+  }
+  ws['!ref'] = XLSX.utils.encode_range({ s: { r: minR, c: minC }, e: { r: maxR, c: maxC } });
+  return true;
+}
+
 /**
  * Parse a spreadsheet buffer into one CSV text per non-empty sheet, in workbook order.
  * `totalSheets` counts every sheet, empty ones included (upload table naming depends on it).
@@ -108,6 +161,7 @@ export function spreadsheetToCsvSheets(buffer: Buffer): { sheets: { sheetName: s
   for (const sheetName of wb.SheetNames) {
     const ws = wb.Sheets[sheetName];
     if (!ws) continue;
+    if (!trimToUsedCells(ws)) continue;
     normalizeSheetForCsv(ws, date1904);
     const csv = XLSX.utils.sheet_to_csv(ws);
     if (csv.trim()) out.push({ sheetName, csv });
