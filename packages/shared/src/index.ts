@@ -2086,3 +2086,4 @@ export interface SavedChatInsight {
 
 export * from './visualSystem.js';
 export * from './dashboardFilters.js';
+export * from './heatmapMatrix.js';

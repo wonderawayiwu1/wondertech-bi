@@ -1,3 +1,4 @@
+import { buildHeatmapSpec, HEATMAP_INLINE_JS } from './heatmapSpec.js';
 import { buildOfflineSqlData, offlineSqlEngineTags } from './offlineSqlExport.js';
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -2288,7 +2289,8 @@ export async function generateSingleQueryHtml(
     executionMs: input.executionMs ?? 0,
     stats,
     palette,
-    printMode: Boolean(input.printMode)
+    printMode: Boolean(input.printMode),
+    heatmap: input.chartConfig?.chartType === 'heatmap' ? buildHeatmapSpec(input.rows.slice(0, 5000), input.columns, input.chartConfig) : undefined
   };
 
   const plainJson = JSON.stringify(payloadObj).replace(/<\/script/gi, '<\\/script');
@@ -2349,6 +2351,7 @@ export async function generateSingleQueryHtml(
   <div id="root"></div>
   <script>${echartsJs}</script>
   <script>
+    ${HEATMAP_INLINE_JS}
     const ENCRYPTED = ${encrypted ? JSON.stringify(encrypted) : 'null'};
     const RAW_DATA = ${encrypted ? 'null' : plainJson};
 
@@ -2490,19 +2493,10 @@ export async function generateSingleQueryHtml(
         if (ct === 'pie' || ct === 'donut') {
           const yf = yFields[0] || data.columns[1]?.name;
           option.series = [{ type:'pie', radius: ct === 'donut' ? ['45%','72%'] : '70%', data: data.rows.map(r => ({ name: String(r[xField] ?? ''), value: Number(r[yf] ?? 0) })) }];
-        } else if (ct === 'heatmap') {
-          const yCat = cfg.seriesField || data.columns[1]?.name || xField;
-          const xs = [], ys = [], seenX = {}, seenY = {};
-          data.rows.forEach(function(r){ var xv = String(r[xField] ?? ''), yv = String(r[yCat] ?? ''); if (!seenX[xv]) { seenX[xv] = true; xs.push(xv); } if (!seenY[yv]) { seenY[yv] = true; ys.push(yv); } });
-          const pts = data.rows.map(r => [xs.indexOf(String(r[xField] ?? '')), ys.indexOf(String(r[yCat] ?? '')), Number(r[yFields[0] ?? ''] ?? 0)]);
-          const maxV = Math.max.apply(Math, pts.map(p => p[2]).concat([1]));
-          const minV = Math.min.apply(Math, pts.map(p => p[2]).concat([0]));
-          const stops = minV < 0 ? ['#2166ac','#67a9cf','#f7f7f7','#ef8a62','#b2182b'] : ['#e5f5f9','#99d8c9','#2ca25f','#00441b'];
-          option.grid = { left: 100, right: 30, top: 20, bottom: 62 };
-          option.xAxis = { type:'category', data: xs, axisLabel: { fontSize: 10 } };
-          option.yAxis = { type:'category', data: ys, inverse: true, axisLabel: { fontSize: 10 } };
-          option.visualMap = { min: minV, max: maxV, calculable: true, orient: 'horizontal', left: 'center', bottom: 10, textStyle: { fontSize: 10 }, inRange: { color: stops }, seriesIndex: 0 };
-          option.series = [{ type: 'heatmap', data: pts, label: { show: true, fontSize: 9, color: '#ffffff' }, itemStyle: { borderWidth: 1, borderColor: '#ffffff' } }];
+        } else if (ct === 'heatmap' && data.heatmap) {
+          // Same matrix model as the app (pre-computed on the server, see heatmapSpec.ts).
+          option = Object.assign(option, wtHeatmapOption(data.heatmap, '#64748b', '#ffffff'));
+          delete option.legend;
         } else if (ct === 'bubble') {
           const xNumCol = (cfg.xField || data.columns[0]?.name);
           const yNumCol = (yFields[0] || data.columns[1]?.name);
@@ -2512,7 +2506,7 @@ export async function generateSingleQueryHtml(
           option.grid = { left: 60, right: 24, top: 24, bottom: 38 };
           option.xAxis = { type:'value', name: xNumCol, axisLabel: { fontSize: 10 } };
           option.yAxis = { type:'value', name: yNumCol, axisLabel: { fontSize: 10 } };
-          option.series = [{ type:'scatter', symbolSize: (d:any) => Math.max(10, Math.min(40, Math.sqrt(Math.abs(d[2] ?? 10)) * 2)), itemStyle: { opacity: 0.85 }, data: pts.map(p => ({ value: p, name: p[3] })) }];
+          option.series = [{ type:'scatter', symbolSize: (d) => Math.max(10, Math.min(40, Math.sqrt(Math.abs(d[2] ?? 10)) * 2)), itemStyle: { opacity: 0.85 }, data: pts.map(p => ({ value: p, name: p[3] })) }];
         } else if (ct === 'bar_horizontal') {
           option.grid = { left: 140, right: 30, top: 20, bottom: 40 };
           option.xAxis = { type:'value' };
@@ -2551,6 +2545,7 @@ export async function generateSingleQueryHtml(
 </body>
 </html>`;
 
+  assertExportScriptsRun(html);
   return {
     filename: `${safeSlug(input.title)}_report.html`,
     html

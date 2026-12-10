@@ -1,3 +1,4 @@
+import { buildHeatmapSpec, HEATMAP_INLINE_JS } from './heatmapSpec.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -300,7 +301,8 @@ function buildHtmlDocument(
       xField: c.xField,
       yFields: c.yFields,
       columns: c.columns,
-      rows: c.rows.slice(0, HTML_CHART_ROWS)
+      rows: c.rows.slice(0, HTML_CHART_ROWS),
+      heatmap: c.chartType === 'heatmap' ? buildHeatmapSpec(c.rows.slice(0, HTML_CHART_ROWS), c.columns, { xField: c.xField, yFields: c.yFields }) : undefined
     }))
   }).replace(/<\//g, '<\\/');
 
@@ -398,6 +400,7 @@ function buildHtmlDocument(
   </main>
   ${echartsScript}
   <script>
+    ${HEATMAP_INLINE_JS}
     (function(){
       var DATA = ${payload};
       if (!window.echarts) return;
@@ -414,29 +417,10 @@ function buildHtmlDocument(
         if (card.chartType === 'pie' || card.chartType === 'donut') {
           var yf = card.yFields[0] || (card.columns[1] && card.columns[1].name);
           opt.series = [{ type: 'pie', radius: card.chartType === 'donut' ? ['44%','70%'] : '68%', data: card.rows.map(function(r){ return { name: String(r[card.xField] ?? ''), value: Number(r[yf] ?? 0) }; }) }];
-        } else if (card.chartType === 'heatmap') {
-          var yCat = card.seriesField || (card.columns[1] && card.columns[1].name) || card.xField;
-          var xs = [];
-          var ys = [];
-          var seenX = {};
-          var seenY = {};
-          card.rows.forEach(function(r){
-            var xv = String(r[card.xField] ?? '');
-            var yv = String(r[yCat] ?? '');
-            if (!seenX[xv]) { seenX[xv] = true; xs.push(xv); }
-            if (!seenY[yv]) { seenY[yv] = true; ys.push(yv); }
-          });
-          var pts = card.rows.map(function(r){
-            return [xs.indexOf(String(r[card.xField] ?? '')), ys.indexOf(String(r[yCat] ?? '')), Number(r[card.yFields[0] ?? ''] ?? 0)];
-          });
-          var maxV = Math.max.apply(Math, pts.map(function(p){ return p[2]; }).concat([1]));
-          var minV = Math.min.apply(Math, pts.map(function(p){ return p[2]; }).concat([0]));
-          var stops = minV < 0 ? ['#2166ac','#67a9cf','#f7f7f7','#ef8a62','#b2182b'] : ['#e5f5f9','#99d8c9','#2ca25f','#00441b'];
-          opt.grid = { left: 100, right: 30, top: 20, bottom: 62 };
-          opt.xAxis = { type: 'category', data: xs, axisLabel: { color: DATA.subTextColor, fontSize: 10 } };
-          opt.yAxis = { type: 'category', data: ys, axisLabel: { color: DATA.subTextColor, fontSize: 10 }, inverse: true };
-          opt.visualMap = { min: minV, max: maxV, calculable: true, orient: 'horizontal', left: 'center', bottom: 10, textStyle: { color: DATA.subTextColor, fontSize: 10 }, inRange: { color: stops }, seriesIndex: 0 };
-          opt.series = [{ type: 'heatmap', data: pts, label: { show: true, fontSize: 9, color: '#ffffff' }, itemStyle: { borderWidth: 1, borderColor: '#ffffff' } }];
+        } else if (card.chartType === 'heatmap' && card.heatmap) {
+          // Same matrix model as the app (pre-computed on the server, see heatmapSpec.ts).
+          opt = Object.assign(opt, wtHeatmapOption(card.heatmap, DATA.subTextColor, '#ffffff'));
+          delete opt.legend;
         } else if (card.chartType === 'bubble') {
           var xNum = card.xField || (card.columns[0] && card.columns[0].name);
           var yNum = card.yFields[0] || (card.columns[1] && card.columns[1].name);

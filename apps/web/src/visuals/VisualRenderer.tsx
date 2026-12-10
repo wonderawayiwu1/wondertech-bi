@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { buildHeatmapMatrix, heatmapColor, heatmapColorScale, heatmapTextColor, HEATMAP_DIVERGING, HEATMAP_SEQUENTIAL } from '@wondertech/shared';
 import * as echarts from 'echarts';
 import {
   useReactTable,
@@ -131,9 +132,8 @@ export function computeDynamicVisualHeight(
       return Math.min(720, Math.max(300, Math.min(n, 16) * perRow + 84));
     }
     case 'heatmap': {
-      const yField = config.seriesField || columns[1]?.name;
-      const distinctY = yField ? new Set(rows.map((r) => String(r[yField] ?? ''))).size : 6;
-      return Math.min(600, Math.max(320, distinctY * 44 + 120));
+      const rowsInMatrix = buildHeatmapMatrix(rows, columns, config).ys.length;
+      return Math.min(640, Math.max(300, rowsInMatrix * 40 + 130));
     }
     case 'treemap':
     case 'sunburst':
@@ -1193,121 +1193,100 @@ const EChartVisual: React.FC<EChartVisualProps> = ({
       };
     }
 
-    // Heatmap / Tableau Highlight Table — professional grade (Power BI / Tableau style)
+    // Heatmap matrix (risk matrix / region x year / model x task): row x column grid, sequential colour ramp,
+    // thin grid lines, a value in every cell with contrast-aware text, slim colour bar. See heatmapMatrix.ts.
     if (config.chartType === 'heatmap') {
-      const yCatField = config.seriesField || columns[1]?.name || xField;
-      const xs = Array.from(new Set(displayRows.map((r) => String(r[xField] ?? ''))));
-      const ys = Array.from(new Set(displayRows.map((r) => String(r[yCatField] ?? ''))));
-      const pts = displayRows.map((r) => [
-        xs.indexOf(String(r[xField] ?? '')),
-        ys.indexOf(String(r[yCatField] ?? '')),
-        toNum(r[primaryY])
-      ]);
-      const vals = pts.map((p) => p[2]);
-      const minVal = Math.min(...vals, 0);
-      const maxVal = Math.max(...vals, 1);
-      const midVal = (minVal + maxVal) / 2;
-      // Diverging color scale: blue (low) → white (mid) → red (high), like Tableau / Power BI
-      const hasNegatives = minVal < 0;
-      const gradientStops = hasNegatives
-        ? [
-            { offset: 0, color: '#2166ac' },   // deep blue (low)
-            { offset: 0.45, color: '#67a9cf' },
-            { offset: 0.5, color: '#f7f7f7' }, // white (mid / zero)
-            { offset: 0.55, color: '#ef8a62' },
-            { offset: 1, color: '#b2182b' }    // deep red (high)
-          ]
-        : [
-            { offset: 0, color: '#e5f5f9' },   // light blue (low)
-            { offset: 0.33, color: '#99d8c9' },
-            { offset: 0.66, color: '#2ca25f' },
-            { offset: 1, color: '#00441b' }    // deep green (high)
-          ];
-      // Cell background color from value (for highlight-table fallback styling)
-      const cellColor = (v: number) => {
-        const t = hasNegatives ? (v - minVal) / (maxVal - minVal) : (v - minVal) / (maxVal - minVal);
-        const clamped = Math.max(0, Math.min(1, t));
-        if (hasNegatives) {
-          if (clamped <= 0.5) {
-            const c = clamped / 0.5;
-            return `rgb(${Math.round(33 + (103 - 33) * c)},${Math.round(102 + (169 - 102) * c)},${Math.round(172 + (207 - 172) * c)})`;
-          }
-          const c = (clamped - 0.5) / 0.5;
-          return `rgb(${Math.round(247 + (178 - 247) * c)},${Math.round(247 + (29 - 247) * c)},${Math.round(247 + (43 - 247) * c)})`;
-        }
-        return `rgb(${Math.round(229 + (0 - 229) * clamped)},${Math.round(245 + (68 - 245) * clamped)},${Math.round(249 + (27 - 249) * clamped)})`;
-      };
-      const textColorFor = (v: number) => {
-        const t = hasNegatives ? (v - minVal) / (maxVal - minVal) : (v - minVal) / (maxVal - minVal);
-        const clamped = Math.max(0, Math.min(1, t));
-        // Use dark text on light backgrounds, light text on dark backgrounds (WCAG contrast)
-        const brightness = hasNegatives
-          ? clamped <= 0.5
-            ? 1 - clamped * 0.6
-            : clamped * 0.6
-          : 1 - clamped * 0.7;
-        return brightness > 0.55 ? '#1a1a1a' : '#ffffff';
-      };
+      const m = buildHeatmapMatrix(displayRows, columns, config);
+      const ramp = m.min < 0 && m.max > 0 ? HEATMAP_DIVERGING : HEATMAP_SEQUENTIAL;
+      const lo = m.min < 0 && m.max > 0 ? -Math.max(Math.abs(m.min), Math.abs(m.max)) : m.min;
+      const hi = m.min < 0 && m.max > 0 ? Math.max(Math.abs(m.min), Math.abs(m.max)) : m.max;
+      // Colour position (square root when the data is heavily skewed); the 4th value of each cell drives the colour.
+      const scale = heatmapColorScale(m.cells.map((c) => c[2]));
+      const fmt = inferFieldFormat(m.measure, config);
+      const fmtVal = (v: number) => formatMetricValue(v, fmt, config.currencySymbol);
+      // Short cell labels that keep the unit: $2.3K, 45%, 1.2M.
+      const compact = (v: number) => formatMetricValue(v, fmt === 'percent' || fmt === 'currency' ? fmt : 'compact', config.currencySymbol);
+      const W = box.w || 640;
+      const H = box.h || 360;
+      const narrow = W < 520;
+      const yLabelW = Math.min(narrow ? 92 : 170, Math.max(36, ...m.ys.map((y) => y.length * 6.4)) + 14);
+      const barW = narrow ? 0 : 64;
+      const plotW = Math.max(60, W - yLabelW - barW - 16);
+      const cellW = plotW / Math.max(1, m.xs.length);
+      const longestX = Math.max(1, ...m.xs.map((x) => x.length));
+      // Column labels: straight when they fit, else 45°/90° and capped in length ("…", full name in the tooltip),
+      // so long names never eat the matrix's height on small screens.
+      const xLabelPx = Math.min(longestX * 6.4, narrow ? 64 : 120);
+      const rotate = longestX * 6.4 > cellW - 6 ? (xLabelPx * 0.7 > cellW * 2 ? 90 : 45) : 0;
+      const xLabelH = rotate === 0 ? 26 : rotate === 45 ? xLabelPx * 0.72 + 14 : xLabelPx + 12;
+      const bottom = xLabelH + (narrow ? 44 : 8) + (m.colTitle ? 18 : 0);
+      const plotH = Math.max(40, H - 14 - bottom);
+      const cellH = plotH / Math.max(1, m.ys.length);
+      // Labels only when they fit in the cell; the tooltip always has the exact value.
+      const sample = compact(hi);
+      const labelFont = Math.max(9, Math.min(13, cellH * 0.42, (cellW - 6) / Math.max(3, sample.length) * 1.6));
+      const showLabels = config.showLabels !== false && cellW >= 26 && cellH >= 16;
+      const gridLine = darkMode ? '#0f172a' : '#ffffff';
+      const titleOf = (t: string) => t.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
       return {
         tooltip: {
           ...baseTooltip,
-          position: 'top',
+          confine: true,
           formatter: (p: { value: number[] }) =>
-            `${xs[p.value[0]]} × ${ys[p.value[1]]}<br/><strong>${formatMetricValue(p.value[2], config.numberFormat, config.currencySymbol)}</strong>`
+            `${m.rowTitle ? `${titleOf(m.rowTitle)}: ` : ''}<strong>${m.ys[p.value[1]]}</strong><br/>${m.colTitle ? `${titleOf(m.colTitle)}: ` : ''}<strong>${m.xs[p.value[0]]}</strong><br/>${titleOf(m.measure)}: <strong>${fmtVal(p.value[2])}</strong>`
         },
-        grid: { left: 110, right: 40, top: 18, bottom: 62 },
+        grid: { left: yLabelW, right: barW + 8, top: 10, bottom, containLabel: false },
         xAxis: {
           type: 'category',
-          data: xs,
-          axisLabel: { color: txt, fontSize: 11, interval: 0, rotate: 0 },
-          axisTick: { alignWithLabel: true },
-          axisLine: { show: false }
+          data: m.xs,
+          name: m.colTitle ? titleOf(m.colTitle) : undefined,
+          nameLocation: 'middle',
+          nameGap: xLabelH + 4,
+          nameTextStyle: { color: subTxt, fontSize: 11, fontWeight: 600 },
+          axisLabel: { color: txt, fontSize: narrow ? 10 : 11, interval: 0, rotate, hideOverlap: false, ...(rotate ? { width: xLabelPx, overflow: 'truncate', ellipsis: '…' } : {}) },
+          axisTick: { show: false },
+          axisLine: { show: false },
+          splitArea: { show: false }
         },
         yAxis: {
           type: 'category',
-          data: ys,
-          axisLabel: { color: txt, fontSize: 11, interval: 0 },
-          axisTick: { alignWithLabel: true },
+          data: m.ys,
+          inverse: true,
+          axisLabel: { color: txt, fontSize: 11, interval: 0, width: yLabelW - 12, overflow: 'truncate' },
+          axisTick: { show: false },
           axisLine: { show: false },
-          inverse: true
+          splitArea: { show: false }
         },
         visualMap: {
-          min: minVal,
-          max: maxVal,
-          calculable: true,
-          orient: 'horizontal',
-          left: 'center',
-          bottom: 10,
-          textStyle: { color: txt, fontSize: 10 },
-          inRange: { color: gradientStops.map((s) => s.color) },
-          pieces: hasNegatives
-            ? [
-                { min: midVal, max: maxVal, color: '#b2182b' },
-                { min: minVal, max: midVal, color: '#2166ac' }
-              ]
-            : undefined,
+          type: 'continuous',
+          min: scale.t(lo),
+          max: scale.t(hi),
+          dimension: 3,
+          calculable: false,
+          realtime: false,
+          inRange: { color: ramp },
+          orient: narrow ? 'horizontal' : 'vertical',
+          ...(narrow ? { left: 'center', bottom: 4, itemWidth: 12, itemHeight: Math.min(220, W - 80) } : { right: 6, top: 'middle', itemWidth: 12, itemHeight: Math.max(60, Math.min(plotH - 30, 260)) }),
+          text: [compact(hi), compact(lo)],
+          textGap: 6,
+          textStyle: { color: subTxt, fontSize: 10 },
           seriesIndex: 0
         },
         series: [
           {
             type: 'heatmap',
-            data: pts,
+            data: m.cells.map(([x, y, v]) => {
+              const bg = heatmapColor(scale.t(v), scale.t(lo), scale.t(hi), ramp);
+              return { value: [x, y, v, scale.t(v)], label: { color: heatmapTextColor(bg) } };
+            }),
             label: {
-              show: true,
-              fontSize: 10,
-              fontWeight: 'bold',
-              formatter: (p: { value: number[] }) => formatMetricValue(p.value[2], config.numberFormat, config.currencySymbol),
-              color: (p: { value: number[] }) => textColorFor(p.value[2])
+              show: showLabels,
+              fontSize: labelFont,
+              fontWeight: 600,
+              formatter: (p: { value: number[] }) => compact(p.value[2])
             },
-            itemStyle: {
-              borderWidth: 1,
-              borderColor: '#ffffff',
-              borderType: 'solid'
-            },
-            emphasis: {
-              itemStyle: { borderWidth: 2, borderColor: '#3b82f6' },
-              label: { show: true, fontSize: 11, fontWeight: 'bold' }
-            }
+            itemStyle: { borderWidth: 1, borderColor: gridLine },
+            emphasis: { itemStyle: { borderWidth: 2, borderColor: darkMode ? '#f8fafc' : '#0f172a', shadowBlur: 8, shadowColor: 'rgba(0,0,0,0.25)' } }
           }
         ]
       };
