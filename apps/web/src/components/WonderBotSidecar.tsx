@@ -32,6 +32,7 @@ import type {
 } from '@wondertech/shared';
 import { apiFetch } from '../api';
 import { stripMarkdown } from '../lib/text';
+import { MarkdownView } from './MarkdownView';
 import { handleChatComposerKeyDown } from '../lib/chatKeyboard';
 
 export interface CanvasDrivePayload {
@@ -67,17 +68,9 @@ export function isDashboardBrief(text: string): boolean {
   return text.length > 220 || /\b(dashboard|kpis?)\b/i.test(text) || (text.match(/(^|\s)\d\.\s/g) || []).length >= 2;
 }
 
+/** Assistant replies are markdown (headings, lists, bold, code): render them, never show raw * and #. */
 function renderFormattedText(raw: string): React.ReactNode {
-  const parts = raw.split(/(\*\*[^*]+\*\*)/g);
-  return parts.map((p, idx) =>
-    p.startsWith('**') && p.endsWith('**') ? (
-      <strong key={idx} className="font-bold text-[#22242B] dark:text-white">
-        {p.slice(2, -2)}
-      </strong>
-    ) : (
-      <span key={idx}>{p}</span>
-    )
-  );
+  return <MarkdownView text={raw} compact />;
 }
 
 export const WonderBotSidecar: React.FC<WonderBotSidecarProps> = ({
@@ -492,7 +485,7 @@ export const WonderBotSidecar: React.FC<WonderBotSidecarProps> = ({
             {turns.map((t) =>
               t.role === 'user' ? (
                 <div key={t.id} className="flex justify-end wt-fade-up">
-                  <div className="max-w-[86%] px-4 py-2.5 rounded-2xl rounded-br-md bg-gradient-to-r from-indigo-600 to-blue-600 text-white text-[12.5px] font-medium shadow-sm shadow-indigo-500/20 leading-relaxed">
+                  <div className="max-w-[86%] px-4 py-2.5 rounded-2xl rounded-br-md bg-gradient-to-r from-indigo-600 to-blue-600 text-white text-[12.5px] font-medium shadow-sm shadow-indigo-500/20 leading-relaxed whitespace-pre-wrap break-words">
                     {t.text}
                   </div>
                 </div>

@@ -17,6 +17,7 @@ import { LiveAuditWorkbench } from '../components/LiveAuditWorkbench';
 import { SmartEnrichmentWorkbench } from '../components/SmartEnrichmentWorkbench';
 import { QueryExportShareBar } from '../components/QueryExportShareBar';
 import { stripMarkdown } from '../lib/text';
+import { MarkdownView } from '../components/MarkdownView';
 
 export interface SavedBotVisual {
   id: string;
@@ -239,9 +240,7 @@ export const WonderBotCanvasPage: React.FC<WonderBotCanvasPageProps> = ({
                 <div className="min-w-0">
                   <div className="text-sm md:text-base font-extrabold text-[#22242B] dark:text-white">{stripMarkdown(v.title)}</div>
                   {v.insight && (
-                    <p className="text-xs text-[#696E7B] dark:text-slate-400 mt-0.5 leading-relaxed">
-                      {stripMarkdown(v.insight)}
-                    </p>
+                    <MarkdownView text={v.insight} compact className="text-xs text-[#696E7B] dark:text-slate-400 mt-0.5" />
                   )}
                 </div>
 

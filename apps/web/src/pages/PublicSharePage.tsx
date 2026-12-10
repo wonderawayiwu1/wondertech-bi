@@ -4,6 +4,7 @@ import type { BrandingSettings, Dashboard, SavedQuestion, QueryResult } from '@w
 import { VisualRenderer } from '../visuals/VisualRenderer';
 import { ExecutiveBriefPanel } from '../components/executive/ExecutiveIntelligence';
 import { briefForDashboard } from '../components/executive/richText';
+import { MarkdownView } from '../components/MarkdownView';
 
 interface PublicSharePageProps {
   token: string;
@@ -176,9 +177,7 @@ export const PublicSharePage: React.FC<PublicSharePageProps> = ({ token }) => {
                   <Sparkles className="w-4 h-4" /> Executive Insight &amp; Detailed Summary
                 </div>
                 {q.aiInsight && (
-                  <p className="text-sm leading-relaxed text-slate-700 dark:text-slate-200 whitespace-pre-line">
-                    {q.aiInsight.replace(/\*\*/g, '')}
-                  </p>
+                  <MarkdownView text={q.aiInsight} className="text-sm text-slate-700 dark:text-slate-200" />
                 )}
                 {steps.length > 0 && (
                   <ul className="list-disc pl-5 text-xs text-slate-500 dark:text-slate-400 space-y-1 pt-1">

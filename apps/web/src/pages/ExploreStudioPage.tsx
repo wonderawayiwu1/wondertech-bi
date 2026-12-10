@@ -43,6 +43,7 @@ import { apiFetch } from '../api';
 import { VisualRenderer } from '../visuals/VisualRenderer';
 import { QueryExportShareBar } from '../components/QueryExportShareBar';
 import type { CanvasDrivePayload } from '../components/WonderBotSidecar';
+import { MarkdownView } from '../components/MarkdownView';
 
 interface ExploreStudioPageProps {
   workspaceId: string;
@@ -1373,7 +1374,7 @@ export const ExploreStudioPage: React.FC<ExploreStudioPageProps> = ({
             {explainResult && (
               <div className="space-y-3">
                 <div className="p-3 rounded-xl bg-[#EEF6FC] dark:bg-sky-500/10 border border-[#509EE3]/30 text-xs">
-                  {explainResult.summary}
+                  <MarkdownView text={explainResult.summary} compact />
                   {(explainResult.warnings || []).map((w) => (
                     <span key={w} role="note" className="block mt-1.5 text-[11.5px] text-amber-700 dark:text-amber-300">⚠ {w}</span>
                   ))}

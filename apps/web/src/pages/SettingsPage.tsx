@@ -22,6 +22,7 @@ import type {
   WebSearchResponse
 } from '@wondertech/shared';
 import { apiFetch } from '../api';
+import { MarkdownView } from '../components/MarkdownView';
 
 type DualId = 'groq' | 'nvidia';
 
@@ -538,7 +539,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({
                 </div>
                 {testSearchRes.answer && (
                   <div className="p-3 rounded-xl bg-blue-500/10 border border-blue-500/20 text-slate-700 dark:text-slate-200">
-                    {testSearchRes.answer}
+                    <MarkdownView text={testSearchRes.answer} compact />
                   </div>
                 )}
                 {testSearchRes.results.map((r, i) => (

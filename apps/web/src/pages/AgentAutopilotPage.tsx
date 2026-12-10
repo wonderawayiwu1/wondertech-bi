@@ -12,13 +12,17 @@ import {
   Play,
   Info,
   Trash2,
-  RotateCcw
+  RotateCcw,
+  FileText,
+  Loader2,
+  Save
 } from 'lucide-react';
 import type { AgentSession, Dashboard, ChartType } from '@wondertech/shared';
 import { apiFetch } from '../api';
 import { swalConfirm, swalToast } from '../lib/swal';
 import { VisualRenderer } from '../visuals/VisualRenderer';
 import { GovernedAutopilotPanel } from '../components/GovernedAutopilotPanel';
+import { MarkdownView, renderInline } from '../components/MarkdownView';
 
 interface AgentAutopilotPageProps {
   workspaceId: string;
@@ -59,6 +63,44 @@ export const AgentAutopilotPage: React.FC<AgentAutopilotPageProps> = ({
   const [autopilotMode, setAutopilotMode] = useState<'dashboard' | 'governed'>('dashboard');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [generating, setGenerating] = useState(false);
+  // Long markdown briefs read as a formatted document; "Edit" switches back to the raw text box.
+  const [briefView, setBriefView] = useState<'edit' | 'preview'>('edit');
+  const [generatedInfo, setGeneratedInfo] = useState<{ tables: number; questions: number; dashboards: number; provider: string; usedAI: boolean; note?: string; title: string } | null>(null);
+
+  // No brief from the client: profile every table and write a full problem statement (AI narrative when configured).
+  const generateProblemStatement = async () => {
+    if (brief.trim().length > 40 && !generatedInfo) {
+      const ok = await swalConfirm('Replace the current brief?', 'The generated problem statement will replace the text in the brief box.', { confirmText: 'Generate' });
+      if (!ok) return;
+    }
+    setGenerating(true);
+    setError('');
+    try {
+      const res = await apiFetch<{ statement: string; title: string; tables: number; questions: number; dashboards: number; provider: string; usedAI: boolean; note?: string }>(
+        `/api/v1/workspaces/${workspaceId}/agent/generate-problem-statement`,
+        { method: 'POST', body: JSON.stringify({}) }
+      );
+      setBrief(res.statement);
+      setGeneratedInfo(res);
+      setBriefView('preview');
+      if (res.title) setDashboardName(`${res.title} — Executive Intelligence Report`);
+      swalToast(`Problem statement ready: ${res.questions} questions, ${res.dashboards} dashboard pages`, 'success');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not generate a problem statement');
+    } finally {
+      setGenerating(false);
+    }
+  };
+
+  const saveProblemStatement = async () => {
+    try {
+      await apiFetch(`/api/v1/workspaces/${workspaceId}/problem-statement`, { method: 'PUT', body: JSON.stringify({ problemStatement: brief }) });
+      swalToast('Saved as this project\'s Problem Statement', 'success');
+    } catch (err) {
+      swalToast(err instanceof Error ? err.message : 'Could not save', 'error');
+    }
+  };
 
   // Load workspace-specific dynamic brief suggestions (grounded in real DuckDB tables + saved Problem Statement)
   // AND auto-restore the latest saved Autopilot session for this workspace.
@@ -333,8 +375,64 @@ export const AgentAutopilotPage: React.FC<AgentAutopilotPageProps> = ({
                 </span>
               )}
             </div>
+            <div className="mt-2 flex flex-wrap items-center gap-2 rounded-xl border border-violet-200 dark:border-violet-500/30 bg-violet-50/70 dark:bg-violet-500/10 px-3 py-2.5">
+              <FileText className="w-4 h-4 text-violet-600 dark:text-violet-300 shrink-0" />
+              <span className="text-[11px] text-violet-900 dark:text-violet-200 flex-1 min-w-[220px]">
+                <strong>No problem statement from the client?</strong> Generate a detailed one from your data: background, objectives, KPIs with formulas, every analysable question, predictions and dashboard pages.
+              </span>
+              <button
+                type="button"
+                onClick={generateProblemStatement}
+                disabled={generating || loadingSuggestions}
+                className="px-3 py-1.5 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {generating ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                {generating ? 'Profiling every table…' : 'Generate Problem Statement'}
+              </button>
+              {generatedInfo && (
+                <button
+                  type="button"
+                  onClick={saveProblemStatement}
+                  title="Save this text as the project's Problem Statement (My Projects)"
+                  className="px-3 py-1.5 rounded-lg border border-violet-300 dark:border-violet-500/40 text-violet-700 dark:text-violet-200 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer hover:bg-violet-100 dark:hover:bg-violet-500/20"
+                >
+                  <Save className="w-3.5 h-3.5" /> Save to Project
+                </button>
+              )}
+            </div>
+            {generatedInfo && (
+              <div className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                Generated from {generatedInfo.tables} table{generatedInfo.tables === 1 ? '' : 's'}: {generatedInfo.questions} questions, {generatedInfo.dashboards} dashboard pages · {generatedInfo.usedAI ? `narrative by ${generatedInfo.provider}` : 'built-in data profiler (no AI)'}. Edit anything below before running.
+                {generatedInfo.note ? ` ${generatedInfo.note}` : ''}
+              </div>
+            )}
+            {brief.trim().length > 0 && (
+              <div className="mt-2 inline-flex rounded-lg border border-[#D8E0EA] dark:border-slate-700 overflow-hidden text-[11px] font-bold">
+                {(['preview', 'edit'] as const).map((v) => (
+                  <button
+                    key={v}
+                    type="button"
+                    onClick={() => setBriefView(v)}
+                    className={`px-3 py-1 inline-flex items-center gap-1 cursor-pointer ${
+                      briefView === v ? 'bg-[#509EE3] text-white' : 'bg-white dark:bg-slate-900 text-[#4C5773] dark:text-slate-300 hover:bg-[#EEF6FC] dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    {v === 'preview' ? 'Preview' : 'Edit'}
+                  </button>
+                ))}
+              </div>
+            )}
+            {briefView === 'preview' && brief.trim() ? (
+              <div
+                className="mt-2 w-full max-h-[560px] overflow-y-auto p-4 rounded-xl bg-[#F9FBFC] dark:bg-slate-950 border border-[#D8E0EA] dark:border-slate-700 text-[13px] text-[#22242B] dark:text-slate-200"
+                onDoubleClick={() => setBriefView('edit')}
+                title="Double-click to edit"
+              >
+                <MarkdownView text={brief} />
+              </div>
+            ) : (
             <textarea
-              rows={4}
+              rows={brief.length > 600 ? 18 : 4}
               value={brief}
               onChange={(e) => setBrief(e.target.value)}
               placeholder={
@@ -344,6 +442,7 @@ export const AgentAutopilotPage: React.FC<AgentAutopilotPageProps> = ({
               }
               className="mt-2 w-full p-3.5 rounded-xl bg-[#F9FBFC] dark:bg-slate-950 border border-[#D8E0EA] dark:border-slate-700 text-sm text-[#22242B] dark:text-white focus:outline-none focus:border-[#509EE3]"
             />
+            )}
             <div className="mt-2.5 flex flex-wrap items-center gap-2">
               {loadingSuggestions ? (
                 <span className="text-[11px] text-[#696E7B] dark:text-slate-400">
@@ -810,11 +909,11 @@ export const AgentAutopilotPage: React.FC<AgentAutopilotPageProps> = ({
           {session.executiveSummary && (
             <div className="p-4 rounded-xl bg-[#F9FBFC] dark:bg-slate-950 border border-[#E8EDF3] dark:border-slate-800 space-y-2">
               <div className="text-xs font-bold uppercase text-[#509EE3]">Grounded Executive Summary</div>
-              <p className="text-sm text-[#22242B] dark:text-slate-200">{session.executiveSummary}</p>
+              <MarkdownView text={session.executiveSummary} className="text-sm text-[#22242B] dark:text-slate-200" />
               {session.recommendations && (
-                <ul className="pt-2 space-y-1 text-xs text-[#4C5773] dark:text-slate-300">
+                <ul className="pt-2 space-y-1 text-xs text-[#4C5773] dark:text-slate-300 list-disc pl-4">
                   {session.recommendations.map((r, i) => (
-                    <li key={i}>• {r}</li>
+                    <li key={i}>{renderInline(r, `rec${i}`)}</li>
                   ))}
                 </ul>
               )}

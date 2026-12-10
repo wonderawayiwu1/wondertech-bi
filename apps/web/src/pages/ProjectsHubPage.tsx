@@ -16,6 +16,7 @@ import {
 import type { Workspace, User } from '@wondertech/shared';
 import { apiFetch } from '../api';
 import { swalConfirm, swalToast } from '../lib/swal';
+import { stripMarkdown } from '../lib/text';
 
 interface ProjectsHubPageProps {
   workspaces: Workspace[];
@@ -203,7 +204,7 @@ export const ProjectsHubPage: React.FC<ProjectsHubPageProps> = ({
 
                 {/* Saved Problem Statement / Brief */}
                 <p className="text-[12.5px] text-slate-600 dark:text-slate-300 leading-relaxed line-clamp-3 min-h-[3.2rem]">
-                  {ws.problemStatement || ws.description || 'Fresh client project — upload files or connect a live database to begin analysis.'}
+                  {stripMarkdown(ws.problemStatement || ws.description || '') || 'Fresh client project — upload files or connect a live database to begin analysis.'}
                 </p>
 
                 {/* Live Saved Assets Pill Strip */}

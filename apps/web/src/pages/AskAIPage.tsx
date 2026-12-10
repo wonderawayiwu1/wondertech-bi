@@ -14,6 +14,7 @@ import type { AskAIResponse, ChartType, Dashboard, QueryResult, SavedQuestion } 
 import { apiFetch } from '../api';
 import { handleChatComposerKeyDown } from '../lib/chatKeyboard';
 import { VisualRenderer } from '../visuals/VisualRenderer';
+import { MarkdownView } from '../components/MarkdownView';
 
 interface AskAIPageProps {
   workspaceId: string;
@@ -287,8 +288,8 @@ export const AskAIPage: React.FC<AskAIPageProps> = ({ workspaceId, darkMode }) =
 
               {/* Grounded Interpretation Box */}
               <div className="p-3.5 rounded-xl bg-blue-500/10 border border-blue-500/25 text-xs md:text-sm text-slate-700 dark:text-slate-200 leading-relaxed">
-                <span className="font-bold text-cyan-400 mr-1.5">AI Interpretation:</span>
-                {entry.response.answer}
+                <div className="font-bold text-cyan-400 mb-1">AI Interpretation</div>
+                <MarkdownView text={entry.response.answer} compact />
               </div>
 
               {/* 3 Interactive Tabs: Visual / Data Table / Verified SQL */}
