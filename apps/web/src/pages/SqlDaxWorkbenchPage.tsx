@@ -746,6 +746,16 @@ export const SqlDaxWorkbenchPage: React.FC<SqlDaxWorkbenchPageProps> = ({
                     workspaceId={workspaceId}
                     title={mode === 'dax' ? 'DAX Query Report' : 'SQL Query Report'}
                     sql={result.sql || sqlCode}
+                    tableSql={mode === 'dax' ? compiledSql || result.sql || '' : sqlCode}
+                    onTableSaved={(name) => {
+                      apiFetch<{ tables: TableSchema[]; measures: CalculatedMeasure[] }>(`/api/v1/workspaces/${workspaceId}/model`)
+                        .then((res) => {
+                          setTables(res.tables || []);
+                          setMeasures(res.measures || []);
+                          setExpandedTables((prev) => ({ ...prev, [name]: true }));
+                        })
+                        .catch(() => undefined);
+                    }}
                     result={result}
                     chartConfig={{
                       chartType: resultTab === 'grid' ? 'table' : chartType,

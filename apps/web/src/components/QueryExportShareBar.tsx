@@ -9,11 +9,12 @@ import {
   Check,
   X,
   Loader2,
-  Lock
+  Lock,
+  TableProperties
 } from 'lucide-react';
 import type { ChartConfig, QueryResult, ShareLink } from '@wondertech/shared';
 import { apiFetch, getToken } from '../api';
-import { swalToast } from '../lib/swal';
+import { swalConfirm, swalInfo, swalPrompt, swalToast } from '../lib/swal';
 
 interface QueryExportShareBarProps {
   workspaceId: string;
@@ -23,6 +24,18 @@ interface QueryExportShareBarProps {
   chartConfig: ChartConfig;
   insight?: string;
   thinkingSteps?: string[];
+  /** When set, shows "Save as Table": the full query (not the preview rows) becomes a workspace table. */
+  tableSql?: string;
+  /** Called after a table is created or replaced, so the page can reload its table list. */
+  onTableSaved?: (tableName: string) => void;
+}
+
+interface SavedTableResponse {
+  tableName: string;
+  replaced: boolean;
+  rowCount: number;
+  columns: { name: string; type: string }[];
+  relationships: string[];
 }
 
 export const QueryExportShareBar: React.FC<QueryExportShareBarProps> = ({
@@ -32,9 +45,55 @@ export const QueryExportShareBar: React.FC<QueryExportShareBarProps> = ({
   result,
   chartConfig,
   insight,
-  thinkingSteps
+  thinkingSteps,
+  tableSql,
+  onTableSaved
 }) => {
-  const [busy, setBusy] = useState<'html' | 'pdf' | 'xlsx' | 'share' | null>(null);
+  const [busy, setBusy] = useState<'html' | 'pdf' | 'xlsx' | 'share' | 'table' | null>(null);
+
+  const saveAsTable = async () => {
+    const name = await swalPrompt('Save query as a table', {
+      text: 'The full result of this query becomes a table you can use in dashboards, slicers, Autopilot and AI chat. You can undo it from Data Prep history.',
+      placeholder: 'e.g. finance_all_months',
+      confirmText: 'Save table'
+    });
+    if (!name || !name.trim()) return;
+    setBusy('table');
+    const send = (replace: boolean) =>
+      fetch(`/api/v1/workspaces/${workspaceId}/tables/from-query`, {
+        method: 'POST',
+        headers: authHeaders(),
+        body: JSON.stringify({ sql: tableSql, tableName: name.trim(), replace })
+      });
+    try {
+      let resp = await send(false);
+      if (resp.status === 409) {
+        const body = (await resp.json().catch(() => ({}))) as { tableName?: string };
+        const ok = await swalConfirm(
+          `Replace "${body.tableName || name}"?`,
+          'A table with this name already exists. Its current data is snapshotted first, so you can undo this from Data Prep history.',
+          { confirmText: 'Replace table', danger: true }
+        );
+        if (!ok) return;
+        resp = await send(true);
+      }
+      const data = (await resp.json().catch(() => ({}))) as SavedTableResponse & { error?: string };
+      if (!resp.ok) throw new Error(data.error || 'Could not save the table');
+      onTableSaved?.(data.tableName);
+      window.dispatchEvent(new CustomEvent('wt-tables-changed', { detail: { workspaceId, tableName: data.tableName } }));
+      await swalInfo(
+        `${data.replaced ? 'Replaced' : 'Created'} table "${data.tableName}"`,
+        `${data.rowCount.toLocaleString()} rows · ${data.columns.length} columns (${data.columns.map((c) => c.name).join(', ')}).` +
+          (data.relationships.length ? ` Linked: ${data.relationships.join('; ')}.` : '') +
+          ' Use it in new visuals, dashboards and Autopilot like any uploaded table.',
+        'success'
+      );
+    } catch (err) {
+      swalToast(err instanceof Error ? err.message : 'Could not save the table', 'error');
+    } finally {
+      setBusy(null);
+    }
+  };
   const [shareOpen, setShareOpen] = useState(false);
   const [shareTitle, setShareTitle] = useState(title);
   const [sharePassword, setSharePassword] = useState('');
@@ -202,6 +261,18 @@ export const QueryExportShareBar: React.FC<QueryExportShareBarProps> = ({
           <Share2 className="w-3 h-3" />
           Live URL
         </button>
+        {tableSql !== undefined && (
+          <button
+            type="button"
+            disabled={Boolean(busy) || !tableSql.trim()}
+            onClick={saveAsTable}
+            title="Save the full result of this query as a new table for dashboards, slicers and Autopilot"
+            className="px-2 py-1 rounded-lg border border-emerald-500/60 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-400 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+          >
+            {busy === 'table' ? <Loader2 className="w-3 h-3 animate-spin" /> : <TableProperties className="w-3 h-3" />}
+            Save as Table
+          </button>
+        )}
       </div>
 
       {/* Live Shareable URL Modal */}

@@ -208,6 +208,7 @@ import {
   inspectFindingRows,
   exportPrepRecipeSql,
   generateAdvancedCleaningSuggestions,
+  isQueryOnlySql,
   type WonderPrepOp
 } from './dataPrepEngine.js';
 import {
@@ -1782,6 +1783,62 @@ app.post('/api/v1/workspaces/:workspaceId/prep', { preHandler: requireRole(['adm
   }
   await revalidateWorkspaceRelationships(workspaceId).catch(() => undefined);
   return result;
+});
+
+// Save a query as a table: the result of a SELECT (e.g. stacking monthly sheets) becomes a real workspace table
+// that dashboards, slicers, Autopilot and AI chat can use. Runs as a recorded custom_sql step, so it is
+// snapshotted (undo / restore) and replayed with the rest of the prep recipe.
+app.post('/api/v1/workspaces/:workspaceId/tables/from-query', { preHandler: requireRole(['admin', 'editor']) }, async (request, reply) => {
+  const { workspaceId } = request.params as { workspaceId: string };
+  const body = (request.body || {}) as { sql?: string; tableName?: string; replace?: boolean };
+  const sql = String(body.sql || '').trim().replace(/;+\s*$/, '');
+  if (!sql) throw badRequest('Write a SELECT query first.');
+  if (!isQueryOnlySql(sql)) throw badRequest('Only a single SELECT / WITH query can be saved as a table.');
+  const tableName = sanitizeTableName(String(body.tableName || '').trim());
+  if (!tableName) throw badRequest('Give the new table a name.');
+  if (/^(dim_date|_wt_|s_\d)/i.test(tableName)) throw badRequest(`"${tableName}" is reserved. Pick another name.`);
+  const existing = await listTables(workspaceId);
+  const exists = existing.some((t) => t.toLowerCase() === tableName.toLowerCase());
+  if (exists && !body.replace) {
+    return reply.code(409).send({ error: `A table named "${tableName}" already exists.`, exists: true, tableName });
+  }
+  // A query that reads the table it replaces would read its own half-written output.
+  if (exists && new RegExp(`(^|[^A-Za-z0-9_])"?${tableName}"?([^A-Za-z0-9_]|$)`, 'i').test(sql)) {
+    throw badRequest(`The query reads "${tableName}" itself, so it cannot replace it. Save it under a new name.`);
+  }
+  const label = `${exists ? 'Replace' : 'Create'} table "${tableName}" from SQL query`;
+  const op = { type: 'custom_sql', sql, outputTable: tableName } as unknown as Parameters<typeof applyDataPrepTransform>[1];
+  await applyDataPrepTransform(workspaceId, op, label);
+  recordPrepStep(workspaceId, label, op as unknown as Record<string, unknown>, 'ok');
+  // Link the new table to the calendar (date -> dim_date.date_key) and to dimensions by key, like an upload.
+  const profile = await profileTable(workspaceId, tableName);
+  const linked: string[] = [];
+  if (existing.includes('dim_date')) {
+    const dateCol = profile.columns.find((c) => /^DATE$/i.test(c.type) && /date|day/i.test(c.name)) || profile.columns.find((c) => /^DATE$/i.test(c.type));
+    const already = store.data.relationships.some((r) => r.workspaceId === workspaceId && r.fromTable === tableName && r.toTable === 'dim_date');
+    if (dateCol && !already) {
+      const [checked] = await validateRelationships(workspaceId, [
+        { id: newId('rel'), workspaceId, fromTable: tableName, fromColumn: dateCol.name, toTable: 'dim_date', toColumn: 'date_key', cardinality: 'many-to-one', joinType: 'LEFT', isAutoDetected: true, active: true }
+      ]);
+      if (checked && checked.valid !== false) {
+        store.data.relationships.push(checked);
+        linked.push(`${tableName}.${dateCol.name} -> dim_date.date_key`);
+      }
+    }
+  }
+  for (const rel of await autoDetectRelationships(workspaceId).catch(() => [])) {
+    if (rel.fromTable !== tableName && rel.toTable !== tableName) continue;
+    const dup = store.data.relationships.some(
+      (e) => e.workspaceId === workspaceId && ((e.fromTable === rel.fromTable && e.fromColumn === rel.fromColumn && e.toTable === rel.toTable && e.toColumn === rel.toColumn) || (e.fromTable === rel.toTable && e.fromColumn === rel.toColumn && e.toTable === rel.fromTable && e.toColumn === rel.fromColumn))
+    );
+    if (!dup) {
+      store.data.relationships.push({ ...rel, workspaceId });
+      linked.push(`${rel.fromTable}.${rel.fromColumn} -> ${rel.toTable}.${rel.toColumn}`);
+    }
+  }
+  store.save();
+  await revalidateWorkspaceRelationships(workspaceId).catch(() => undefined);
+  return { tableName, replaced: exists, rowCount: profile.rowCount, columns: profile.columns.map((c) => ({ name: c.name, type: c.type })), relationships: linked };
 });
 
 // Power BI Time-Travel Snapshot History (Undo / Redo / Restore Any Step)
