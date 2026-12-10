@@ -322,12 +322,14 @@ try {
     check('Offline filter rewrite (shared with the app) gives CY Fatal = 7 for Agricultural vehicles', Number(Object.values((await runRawSql(wsAuto, offlineSql, { maxRows: 1 })).rows[0])[0]) === 7, offlineSql.slice(0, 120));
 
     // Opened the way users open it (file://): the engine must start and the KPI must actually change.
-    const { checkOfflineFileFilter } = await import('./lib/offlineFileCheck.mjs');
+    const { checkOfflineFileFilter, checkOfflineFileEdit } = await import('./lib/offlineFileCheck.mjs');
     const exportFile = path.join(TMP, 'road_export.html');
     fs.writeFileSync(exportFile, exp.html);
     const fileRes = await checkOfflineFileFilter({ htmlPath: exportFile, pageTab: '', slicerLabel: 'All Vehicle Type', value: 'Agricultural vehicle', kpiTitle: 'Total CY Casualties' });
     if (fileRes === null) console.log('  [SKIP] file:// browser check (Chrome not installed)');
     else check('Exported file opened via file:// filters KPIs (Total CY Casualties 195,737 -> 399 for Agricultural)', fileRes.origin === 'null' && /^195,737$/.test(fileRes.before || '') && fileRes.after === '399', JSON.stringify(fileRes));
+    const editRes = await checkOfflineFileEdit({ htmlPath: exportFile });
+    if (editRes !== null) check('Exported file (file://): changing a visual chart type works offline (no server needed)', editRes.changed === true && editRes.refused === false, JSON.stringify(editRes));
 
     check('Dashboard built; brief verdict uses the CY figures', /195,737/.test(JSON.stringify(built.dashboard.executiveBrief || {})) || /195,737/.test(built.dashboard.executiveSummary || ''), (built.dashboard.executiveBrief?.verdict || '').slice(0, 140));
   }

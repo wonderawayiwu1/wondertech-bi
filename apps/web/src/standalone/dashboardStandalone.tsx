@@ -7,9 +7,9 @@
  */
 import React, { useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Moon, Printer, Sun } from 'lucide-react';
+import { Moon, Printer, RotateCcw, Sun } from 'lucide-react';
 import { DashboardPage } from '../pages/DashboardPage';
-import { configureOfflineBundle } from '../offline/offlineApi';
+import { configureOfflineBundle, offlineHasEdits, resetOfflineEdits } from '../offline/offlineApi';
 import type { OfflineDashboardBundle } from '../offline/offlineEngine';
 import css from './dashboard.css?inline';
 
@@ -42,6 +42,13 @@ function installGeoShim(b: OfflineDashboardBundle): void {
 const OfflineReport: React.FC<{ bundle: OfflineDashboardBundle; initialDark: boolean; onTheme: (dark: boolean) => void }> = ({ bundle, initialDark, onTheme }) => {
   const [dark, setDark] = useState(initialDark);
   useEffect(() => onTheme(dark), [dark, onTheme]);
+  // Local edits (chart type, colours, sizes…) are remembered for this file; offer a way back to the export.
+  const [edited, setEdited] = useState(() => offlineHasEdits());
+  useEffect(() => {
+    const on = () => setEdited(true);
+    window.addEventListener('wt-offline-edited', on);
+    return () => window.removeEventListener('wt-offline-edited', on);
+  }, []);
   const d = bundle.dashboard;
   const brand = String(bundle.branding?.appName || 'WonderTech BI');
   const primary = String((bundle.branding as { primaryColor?: string })?.primaryColor || '#509EE3');
@@ -49,6 +56,19 @@ const OfflineReport: React.FC<{ bundle: OfflineDashboardBundle; initialDark: boo
 
   const toolbar = (
     <>
+      {edited && (
+        <button
+          type="button"
+          title="Undo every change made to this report on this computer and show it exactly as exported"
+          onClick={() => {
+            resetOfflineEdits();
+            window.location.reload();
+          }}
+          className="px-3 py-1.5 rounded-xl border border-amber-300/80 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-500/10 hover:bg-amber-100 dark:hover:bg-amber-500/20 text-[12px] font-semibold text-amber-800 dark:text-amber-200 inline-flex items-center gap-1.5 cursor-pointer transition-all"
+        >
+          <RotateCcw className="w-3.5 h-3.5" /> Reset changes
+        </button>
+      )}
       <button
         type="button"
         onClick={() => setDark((v) => !v)}
