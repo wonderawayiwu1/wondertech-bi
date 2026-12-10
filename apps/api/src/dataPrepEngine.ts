@@ -383,17 +383,23 @@ export async function auditTableHealth(workspaceId: string, table: TableSchema, 
       if (dupCnt > 0) {
         const pct = roundPct(dupCnt, totalRows);
         dims.uniqueness -= Math.min(45, Math.max(8, pct * 1.5));
+        // Without a transaction/order ID, two identical rows can be two real purchases (same shop, same price,
+        // same day). Removing them would undercount, so they are offered for review instead of pre-selected.
+        const hasIdColumn = table.columns.some((c) => CANDIDATE_KEY_RE.test(c.name) && !/^(row_?key|row_?id)$/i.test(c.name));
+        const looksLikeLog = !hasIdColumn && table.columns.some((c) => DATE_TYPE_RE.test(c.type)) && table.columns.some((c) => NUMERIC_TYPE_RE.test(c.type) && c.isMeasure);
         findings.push({
           id: newId('anom'),
           tableName: table.name,
           category: 'duplicates',
           detector: 'exact_row_duplicates',
-          severity: pct >= 5 ? 'high' : 'medium',
+          severity: looksLikeLog ? 'low' : pct >= 5 ? 'high' : 'medium',
           title: `${dupCnt.toLocaleString()} exact duplicate rows (${pct}%)`,
-          detail: `Identical rows across all ${table.columns.length} columns will inflate SUM/COUNT aggregations.`,
+          detail: looksLikeLog
+            ? `Identical rows across all ${table.columns.length} columns. This table has no transaction ID, so these may be genuine repeat purchases (same place, price and day). Remove them only if you know they were entered twice.`
+            : `Identical rows across all ${table.columns.length} columns will inflate SUM/COUNT aggregations.`,
           affectedRows: dupCnt,
           affectedPct: pct,
-          autoSafe: true,
+          autoSafe: !looksLikeLog,
           recommendedAction: `Remove ${dupCnt.toLocaleString()} exact duplicate rows`,
           recommendedOp: { type: 'dedupe', table: table.name },
           sql: `CREATE OR REPLACE TABLE ${qt} AS SELECT DISTINCT * FROM ${qt}`,
@@ -405,6 +411,82 @@ export async function auditTableHealth(workspaceId: string, table: TableSchema, 
               op: { type: 'dedupe', table: table.name, quarantine: true }
             }
           ]
+        });
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  // --- 1A-bis. Spreadsheet total lines ---
+  // A "Total" line typed under the data (no date, no labels, only the amount) is counted again in every SUM.
+  // Flag rows whose labels are all blank and whose amount equals the sum of the other rows.
+  if (!isVeryLarge && totalRows >= 5) {
+    const labelCols = table.columns.filter((c) => !NUMERIC_TYPE_RE.test(c.type) && c.nullPercent < 50 && !/comment|note|remark|description|memo/i.test(c.name));
+    const amountCols = table.columns.filter((c) => NUMERIC_TYPE_RE.test(c.type) && c.isMeasure && c.nullPercent < 100);
+    if (labelCols.length >= 1 && amountCols.length >= 1) {
+      try {
+        const blank = labelCols.map((c) => `${quoteIdent(c.name)} IS NULL`).join(' AND ');
+        const a = quoteIdent(amountCols[0].name);
+        const r = await runRawSql(
+          workspaceId,
+          `SELECT COUNT(*) FILTER (WHERE ${blank} AND ${a} IS NOT NULL) AS cand,
+                  COALESCE(SUM(TRY_CAST(${a} AS DOUBLE)) FILTER (WHERE ${blank}), 0) AS cand_sum,
+                  COALESCE(SUM(TRY_CAST(${a} AS DOUBLE)) FILTER (WHERE NOT (${blank})), 0) AS rest_sum
+           FROM ${qt}`
+        );
+        const cand = Number(r.rows[0]?.cand ?? 0);
+        const candSum = Number(r.rows[0]?.cand_sum ?? 0);
+        const restSum = Number(r.rows[0]?.rest_sum ?? 0);
+        const isGrandTotal = Math.abs(restSum) > 0 && Math.abs(candSum - restSum) <= Math.max(0.011, Math.abs(restSum) * 0.0005);
+        // Rows with an amount but no date and no labels at all cannot be a transaction: they are grand totals or
+        // subtotals typed into the sheet. Only flag when they are rare, so a sparsely filled table is not mistaken.
+        if (cand >= 1 && cand <= Math.max(3, Math.floor(totalRows * 0.02))) {
+          const labels = labelCols.map((c) => c.name).join(' / ');
+          findings.push({
+            id: newId('anom'),
+            tableName: table.name,
+            columnName: amountCols[0].name,
+            category: 'duplicates',
+            detector: 'spreadsheet_total_rows',
+            severity: 'high',
+            title: `${cand} spreadsheet total/subtotal line(s) counted as data in "${table.name}"`,
+            detail: isGrandTotal
+              ? `${cand === 1 ? 'A row has' : `${cand} rows have`} no ${labels} and "${amountCols[0].name}" = ${Math.round(candSum * 100) / 100}, exactly the sum of the other rows. Left in, it doubles this table's total.`
+              : `${cand === 1 ? 'A row has' : `${cand} rows have`} an amount (${Math.round(candSum * 100) / 100} in all) but no ${labels}: these are subtotal lines, not records. Left in, they inflate every total.`,
+            affectedRows: cand,
+            affectedPct: roundPct(cand, totalRows),
+            autoSafe: true,
+            recommendedAction: `Remove ${cand} total line(s) (rows with no ${labelCols.map((c) => c.name).join(', ')})`,
+            recommendedOp: { type: 'drop_null_rows', table: table.name, columns: labelCols.map((c) => c.name), match: 'all', quarantine: true }
+          });
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  // --- 1A-ter. Completely blank rows (empty spreadsheet lines between blocks) ---
+  if (!isVeryLarge && totalRows >= 2 && table.columns.length >= 2) {
+    try {
+      const allNull = table.columns.map((c) => `${quoteIdent(c.name)} IS NULL`).join(' AND ');
+      const r = await runRawSql(workspaceId, `SELECT COUNT(*) AS c FROM ${qt} WHERE ${allNull}`);
+      const blankCnt = Number(r.rows[0]?.c ?? 0);
+      if (blankCnt > 0 && blankCnt < totalRows) {
+        findings.push({
+          id: newId('anom'),
+          tableName: table.name,
+          category: 'missing',
+          detector: 'blank_rows',
+          severity: 'medium',
+          title: `${blankCnt.toLocaleString()} completely blank row(s)`,
+          detail: `Every column is empty on ${blankCnt === 1 ? 'this row' : 'these rows'} (empty lines in the source sheet). They add to row counts and averages but hold no data.`,
+          affectedRows: blankCnt,
+          affectedPct: roundPct(blankCnt, totalRows),
+          autoSafe: true,
+          recommendedAction: `Remove ${blankCnt.toLocaleString()} blank row(s)`,
+          recommendedOp: { type: 'drop_null_rows', table: table.name, columns: table.columns.map((c) => c.name), match: 'all' }
         });
       }
     } catch {
@@ -535,6 +617,29 @@ export async function auditTableHealth(workspaceId: string, table: TableSchema, 
       continue;
     }
 
+    // 2B-bis. Side notes beside the table: an unnamed spreadsheet column ("column8", "Unnamed: 7") that is
+    // almost entirely empty holds a few cells typed next to the data (a side sum, a label). It is not a field
+    // of the records: filling it with a median or 'Unknown' would invent values on every row.
+    if (col.nullPercent >= 90 && /^(column_?\d+|unnamed.*|field_?\d+|_?c\d+)$/i.test(col.name)) {
+      findings.push({
+        id: newId('anom'),
+        tableName: table.name,
+        columnName: col.name,
+        category: 'schema',
+        detector: 'side_notes_column',
+        severity: 'medium',
+        title: `"${col.name}" holds side notes, not data (${col.nullPercent}% empty)`,
+        detail: `This unnamed column has only ${(totalRows - col.nullCount).toLocaleString()} filled cell(s), e.g. ${col.sampleValues.slice(0, 3).map((v) => `"${String(v)}"`).join(', ')}: notes or side calculations typed beside the table.`,
+        affectedRows: totalRows - col.nullCount,
+        affectedPct: roundPct(totalRows - col.nullCount, totalRows),
+        autoSafe: true,
+        recommendedAction: `Drop side-notes column "${col.name}"`,
+        recommendedOp: { type: 'drop_column', table: table.name, column: col.name },
+        sql: `ALTER TABLE ${qt} DROP COLUMN ${qc}`
+      });
+      continue;
+    }
+
     // 2C. Zero-Variance / Constant Column
     if (totalRows >= 15 && col.distinctCount === 1 && col.nullPercent === 0) {
       findings.push({
@@ -561,6 +666,9 @@ export async function auditTableHealth(workspaceId: string, table: TableSchema, 
       dims.completeness -= Math.min(20, col.nullPercent * 0.25);
       const severity: 'high' | 'medium' | 'low' = col.nullPercent >= 20 ? 'high' : col.nullPercent >= 5 ? 'medium' : 'low';
       if (isNumeric) {
+        // A missing money amount is unknown, not "the median purchase": imputing it invents spending/revenue
+        // that is then summed into every total. For amounts the default is to leave them empty.
+        const moneyCol = NON_NEGATIVE_COL_RE.test(col.name) && col.isMeasure !== false;
         findings.push({
           id: newId('anom'),
           tableName: table.name,
@@ -569,19 +677,24 @@ export async function auditTableHealth(workspaceId: string, table: TableSchema, 
           detector: 'missing_numeric',
           severity,
           title: `${col.nullCount.toLocaleString()} missing numeric values (${col.nullPercent}%) in "${col.name}"`,
-          detail: `Missing numbers can skew averages or break downstream formulas.`,
+          detail: moneyCol
+            ? `Missing amounts are left empty so totals only add real values. Fill them only if you know the right figure.`
+            : `Missing numbers can skew averages or break downstream formulas.`,
           affectedRows: col.nullCount,
           affectedPct: col.nullPercent,
           autoSafe: false,
-          recommendedAction: `Impute NULLs in "${col.name}" with Median`,
-          recommendedOp: { type: 'impute_null', table: table.name, column: col.name, strategy: 'median' },
+          recommendedAction: moneyCol ? `Review missing amounts in "${col.name}" (left empty; not imputed)` : `Impute NULLs in "${col.name}" with Median`,
+          recommendedOp: moneyCol ? undefined : { type: 'impute_null', table: table.name, column: col.name, strategy: 'median' },
           alternativeFixes: [
+            ...(moneyCol ? [{ label: 'Impute with Median', description: `Fill NULLs with the median (adds estimated amounts to totals)`, autoSafe: false, op: { type: 'impute_null', table: table.name, column: col.name, strategy: 'median' } }] : []),
             { label: 'Impute with Mean', description: `Fill NULLs with column average`, autoSafe: false, op: { type: 'impute_null', table: table.name, column: col.name, strategy: 'mean' } },
             { label: 'Fill with 0', description: `Replace NULLs with numeric 0`, autoSafe: false, op: { type: 'impute_null', table: table.name, column: col.name, strategy: 'zero' } },
             { label: 'Drop Rows with NULL', description: `Remove rows where "${col.name}" is NULL`, autoSafe: false, op: { type: 'drop_null_rows', table: table.name, columns: [col.name], quarantine: true } }
           ]
         });
-      } else if (isVarchar) {
+      } else if (isVarchar && !/(^|_)(comments?|notes?|remarks?|memo|description|desc|details?|feedback|reason)(_|$)/i.test(col.name)) {
+        // Free-text notes are optional by nature: a blank comment means "no comment". Filling them with
+        // 'Unknown' or the most frequent comment invents text and breaks "rows with a comment" analysis.
         findings.push({
           id: newId('anom'),
           tableName: table.name,
@@ -673,7 +786,32 @@ export async function auditTableHealth(workspaceId: string, table: TableSchema, 
           }
 
           // Domain violations: Negative values in non-negative columns
-          if (negCnt > 0 && NON_NEGATIVE_COL_RE.test(col.name) && !/(profit|margin|delta|diff|change|net|balance|growth|variance)/i.test(col.name)) {
+          const isAmountCol = NON_NEGATIVE_COL_RE.test(col.name) && !/(profit|margin|delta|diff|change|net|balance|growth|variance)/i.test(col.name);
+          if (negCnt > 0 && isAmountCol && negCnt / n >= 0.5) {
+            // Sign convention, not bad data: most values are negative, so the column records money going OUT
+            // as negatives (bank/expense exports). Positive rows are refunds or credits. Nulling, clamping or
+            // dropping the negatives would delete the real amounts; flipping the sign keeps every value and
+            // makes refunds reduce the total, so sums, averages and price bands come out right.
+            const pct = roundPct(negCnt, totalRows);
+            findings.push({
+              id: newId('anom'),
+              tableName: table.name,
+              columnName: col.name,
+              category: 'outliers',
+              detector: 'negative_sign_convention',
+              severity: 'high',
+              title: `"${col.name}" records amounts as negatives (${pct}% of values)`,
+              detail: `${negCnt.toLocaleString()} of ${n.toLocaleString()} values are negative, so this column stores outflows (spending) with a minus sign${negCnt < n ? `; the ${(n - negCnt).toLocaleString()} positive value(s) are refunds or credits` : ''}. Totals are negative until the sign is flipped. Do not convert the negatives to NULL or 0: that deletes the real amounts.`,
+              affectedRows: n,
+              affectedPct: roundPct(n, totalRows),
+              autoSafe: true,
+              recommendedAction: `Flip the sign of "${col.name}" so spending is positive and refunds are negative`,
+              recommendedOp: { type: 'fix_negatives', table: table.name, column: col.name, mode: 'negate' },
+              alternativeFixes: [
+                { label: 'Convert to Positive (ABS)', description: `ABS("${col.name}"): refunds/credits are counted as spending too`, autoSafe: false, op: { type: 'fix_negatives', table: table.name, column: col.name, mode: 'abs' } }
+              ]
+            });
+          } else if (negCnt > 0 && isAmountCol) {
             const pct = roundPct(negCnt, totalRows);
             dims.validity -= Math.min(25, Math.max(6, pct * 1.5));
             findings.push({
@@ -691,6 +829,7 @@ export async function auditTableHealth(workspaceId: string, table: TableSchema, 
               recommendedAction: `Convert negative values in "${col.name}" to NULL (or ABS/0)`,
               recommendedOp: { type: 'fix_negatives', table: table.name, column: col.name, mode: 'null' },
               alternativeFixes: [
+                { label: 'Flip Sign (x -1)', description: `Multiply every value by -1 (use when the source records amounts as negatives)`, autoSafe: false, op: { type: 'fix_negatives', table: table.name, column: col.name, mode: 'negate' } },
                 { label: 'Convert to Positive (ABS)', description: `Flip sign using ABS("${col.name}")`, autoSafe: false, op: { type: 'fix_negatives', table: table.name, column: col.name, mode: 'abs' } },
                 { label: 'Clamp to 0', description: `Replace negative values with 0`, autoSafe: false, op: { type: 'fix_negatives', table: table.name, column: col.name, mode: 'zero' } },
                 { label: 'Remove & Quarantine Rows', description: `Delete rows with negative "${col.name}" into quarantine`, autoSafe: false, op: { type: 'fix_negatives', table: table.name, column: col.name, mode: 'remove', quarantine: true } }
@@ -733,7 +872,9 @@ export async function auditTableHealth(workspaceId: string, table: TableSchema, 
             iqr === 0 &&
             outlierCount / n <= 0.05 &&
             Number(st.max_v) - Number(st.min_v) > 10 * Math.max(1, Math.abs(med));
-          if (col.isMeasure && (iqr > 0 || constantIqrSpike) && outlierCount > 0 && outlierCount / n <= 0.15) {
+          // Amounts about to be sign-flipped are judged after the flip, not before.
+          const signFlipPending = isAmountCol && negCnt / n >= 0.5;
+          if (!signFlipPending && col.isMeasure && (iqr > 0 || constantIqrSpike) && outlierCount > 0 && outlierCount / n <= 0.15) {
             const pct = roundPct(outlierCount, totalRows);
             dims.accuracy -= Math.min(18, Math.max(4, pct * 1.2));
             const lowerFence = Math.round((q1 - 1.5 * iqr) * 100) / 100;
@@ -750,10 +891,18 @@ export async function auditTableHealth(workspaceId: string, table: TableSchema, 
               affectedRows: outlierCount,
               affectedPct: pct,
               autoSafe: false,
-              recommendedAction: `Cap / Winsorize outliers in "${col.name}" to IQR fences`,
-              recommendedOp: { type: 'cap_outliers', table: table.name, column: col.name, method: 'iqr', multiplier: 1.5 },
+              // A large purchase, rent payment or bulk order is a real amount: capping it silently changes every
+              // total. For money columns the default only flags; capping stays available as a deliberate choice.
+              recommendedAction: isAmountCol
+                ? `Flag outliers in "${col.name}" for review (amounts are kept; capping would change totals)`
+                : `Cap / Winsorize outliers in "${col.name}" to IQR fences`,
+              recommendedOp: isAmountCol
+                ? { type: 'flag_outliers', table: table.name, column: col.name, method: 'iqr', multiplier: 1.5 }
+                : { type: 'cap_outliers', table: table.name, column: col.name, method: 'iqr', multiplier: 1.5 },
               alternativeFixes: [
-                { label: 'Flag Outliers (Non-Destructive)', description: `Add "${col.name}_is_outlier" boolean column`, autoSafe: true, op: { type: 'flag_outliers', table: table.name, column: col.name, method: 'iqr', multiplier: 1.5 } },
+                isAmountCol
+                  ? { label: 'Cap / Winsorize to IQR Fences', description: `Replace extreme "${col.name}" values with the IQR fences (changes totals)`, autoSafe: false, op: { type: 'cap_outliers', table: table.name, column: col.name, method: 'iqr', multiplier: 1.5 } }
+                  : { label: 'Flag Outliers (Non-Destructive)', description: `Add "${col.name}_is_outlier" boolean column`, autoSafe: true, op: { type: 'flag_outliers', table: table.name, column: col.name, method: 'iqr', multiplier: 1.5 } },
                 { label: 'Replace Outliers with Median', description: `Replace extreme values with median (${Math.round(med * 100) / 100})`, autoSafe: false, op: { type: 'handle_outliers', table: table.name, column: col.name, method: 'iqr', action: 'median' } },
                 { label: 'Remove & Quarantine Outliers', description: `Move outlier rows to "${table.name}_quarantine"`, autoSafe: false, op: { type: 'handle_outliers', table: table.name, column: col.name, method: 'iqr', action: 'remove', quarantine: true } }
               ]
@@ -971,10 +1120,12 @@ export async function auditTableHealth(workspaceId: string, table: TableSchema, 
               detector: 'varchar_mixed_dates',
               severity: 'high',
               title: `"${col.name}" stores dates as text (${Math.round((dateLike / effectiveNonNull) * 100)}% parseable${unparseable > 0 ? `, ${unparseable} invalid` : ''})`,
-              detail: `Text dates prevent time-series grouping, forecasting, and chronological sorting. Multi-format parser handles ISO, US, EU, and month-name formats.`,
+              detail: `Text dates prevent time-series grouping, forecasting, and chronological sorting. Multi-format parser handles ISO, US, EU, and month-name formats.${unparseable > 0 ? ` ${unparseable} cell(s) that are not dates (e.g. "Multiple", "?????") become empty dates; their rows are kept.` : ''}`,
               affectedRows: nonNull,
               affectedPct: roundPct(nonNull, totalRows),
-              autoSafe: unparseable === 0,
+              // A stray note in one cell ("?????", "Multiple") turns the whole column into text, which breaks every
+              // date filter, calendar join and trend for the table. When almost every value is a date, parse it.
+              autoSafe: unparseable === 0 || unparseable / effectiveNonNull <= 0.02 || (unparseable <= 1 && effectiveNonNull >= 20),
               recommendedAction: `Smart-parse "${col.name}" to native DATE`,
               recommendedOp: { type: 'smart_cast_date', table: table.name, column: col.name, formatHint: 'auto' },
               alternativeFixes: [
@@ -1457,13 +1608,13 @@ export type WonderPrepOp =
       orderColumn?: string;
       groupByColumn?: string;
     }
-  | { type: 'drop_null_rows'; table: string; columns?: string[]; thresholdPct?: number; quarantine?: boolean }
+  | { type: 'drop_null_rows'; table: string; columns?: string[]; thresholdPct?: number; quarantine?: boolean; /** 'all': drop only rows where every listed column is NULL. Default 'any'. */ match?: 'any' | 'all' }
   | { type: 'remove_empty_rows'; table: string; column: string }
   // --- Outliers & Domain Violations ---
   | { type: 'flag_outliers'; table: string; column: string; method?: 'iqr' | 'zscore' | 'mad'; multiplier?: number; outputColumn?: string }
   | { type: 'cap_outliers'; table: string; column: string; method?: 'iqr' | 'percentile'; multiplier?: number; lowerPct?: number; upperPct?: number }
   | { type: 'handle_outliers'; table: string; column: string; method?: 'iqr' | 'mad'; action: 'remove' | 'nullify' | 'median'; multiplier?: number; quarantine?: boolean }
-  | { type: 'fix_negatives'; table: string; column: string; mode: 'abs' | 'zero' | 'null' | 'remove'; quarantine?: boolean }
+  | { type: 'fix_negatives'; table: string; column: string; mode: 'abs' | 'negate' | 'zero' | 'null' | 'remove'; quarantine?: boolean }
   // --- Text, Type & Category Standardization ---
   | {
       type: 'clean_text';
@@ -1655,16 +1806,20 @@ async function buildWonderPrepSqlUnordered(
     case 'dedupe': {
       const qt = targetRef(op.table);
       const st = srcRef(op.table);
+      // Partition by an explicit column list. `PARTITION BY COLUMNS(*)` is expanded by DuckDB into one
+      // ROW_NUMBER per column (partitioned by that column alone), so "_wt_rn = 1" kept only the first row
+      // per value of the first column (e.g. one purchase per date) and leaked _wt_rn_1.. columns.
+      const allCols = (await profileTable(workspaceId, op.table)).columns.map((c) => quoteIdent(c.name)).join(', ');
       let quarantineSql: string | undefined;
       if (op.quarantine && !overrideTargetTable) {
         const qTbl = `main.${quoteIdent(`${op.table}_quarantine`)}`;
-        quarantineSql = `CREATE OR REPLACE TABLE ${qTbl} AS SELECT *, 'exact_duplicate' AS _quarantine_reason FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY COLUMNS(*)) AS _wt_rn FROM ${st}) WHERE _wt_rn > 1`;
+        quarantineSql = `CREATE OR REPLACE TABLE ${qTbl} AS SELECT * EXCLUDE (_wt_rn), 'exact_duplicate' AS _quarantine_reason FROM (SELECT *, ROW_NUMBER() OVER (PARTITION BY ${allCols}) AS _wt_rn FROM ${st}) WHERE _wt_rn > 1`;
       }
       return {
         // Keep-first instead of SELECT DISTINCT: DISTINCT is a hash aggregate and returned rows in arbitrary order.
         sql: `CREATE OR REPLACE TABLE ${qt} AS
           WITH _wt_n AS (SELECT *, ROW_NUMBER() OVER () AS _wt_ord FROM ${st}),
-               _wt_r AS (SELECT *, ROW_NUMBER() OVER (PARTITION BY COLUMNS(* EXCLUDE (_wt_ord)) ORDER BY _wt_ord) AS _wt_rn FROM _wt_n)
+               _wt_r AS (SELECT *, ROW_NUMBER() OVER (PARTITION BY ${allCols} ORDER BY _wt_ord) AS _wt_rn FROM _wt_n)
           SELECT * EXCLUDE (_wt_ord, _wt_rn) FROM _wt_r WHERE _wt_rn = 1 ORDER BY _wt_ord`,
         quarantineSql,
         sourceTable: op.table,
@@ -1841,7 +1996,7 @@ async function buildWonderPrepSqlUnordered(
       const schema = await profileTable(workspaceId, op.table);
       let keepCond = '1=1';
       if (op.columns && op.columns.length > 0) {
-        keepCond = op.columns.map((c) => `${quoteIdent(c)} IS NOT NULL`).join(' AND ');
+        keepCond = op.columns.map((c) => `${quoteIdent(c)} IS NOT NULL`).join(op.match === 'all' ? ' OR ' : ' AND ');
       } else if (op.thresholdPct !== undefined) {
         const nullSum = schema.columns.map((c) => `CASE WHEN ${quoteIdent(c.name)} IS NULL THEN 1 ELSE 0 END`).join(' + ');
         const maxNulls = Math.floor((schema.columns.length * op.thresholdPct) / 100);
@@ -1974,7 +2129,9 @@ async function buildWonderPrepSqlUnordered(
       const expr =
         op.mode === 'abs'
           ? `ABS(TRY_CAST(${qc} AS DOUBLE))`
-          : op.mode === 'zero'
+          : op.mode === 'negate'
+            ? `-TRY_CAST(${qc} AS DOUBLE)`
+            : op.mode === 'zero'
             ? `CASE WHEN TRY_CAST(${qc} AS DOUBLE) < 0 THEN 0 ELSE TRY_CAST(${qc} AS DOUBLE) END`
             : `CASE WHEN TRY_CAST(${qc} AS DOUBLE) < 0 THEN NULL ELSE TRY_CAST(${qc} AS DOUBLE) END`;
       return {
@@ -2907,7 +3064,10 @@ export async function inspectFindingRows(
 
   switch (detector) {
     case 'exact_row_duplicates':
-      customSelectSql = `WITH _c AS (SELECT *, COUNT(*) OVER (PARTITION BY COLUMNS(*)) AS _dup_count FROM ${qt}) SELECT * FROM _c WHERE _dup_count > 1 LIMIT ${limit}`;
+      {
+        const allCols = (await profileTable(workspaceId, tableName)).columns.map((c) => quoteIdent(c.name)).join(', ');
+        customSelectSql = `WITH _c AS (SELECT *, COUNT(*) OVER (PARTITION BY ${allCols}) AS _dup_count FROM ${qt}) SELECT * FROM _c WHERE _dup_count > 1 LIMIT ${limit}`;
+      }
       note = 'Showing exact duplicate rows (with _dup_count showing how many times each identical row appears).';
       break;
 
@@ -2949,6 +3109,7 @@ export async function inspectFindingRows(
       break;
 
     case 'negative_domain_violation':
+    case 'negative_sign_convention':
       if (qc) {
         whereSql = `TRY_CAST(${qc} AS DOUBLE) < 0`;
         note = `Showing rows with negative values in "${columnName}".`;
@@ -3172,7 +3333,9 @@ export function describePrepOperation(
     case 'fix_negatives':
       return op.mode === 'remove'
         ? `Removed ${removed.toLocaleString()} row(s) with negative "${op.column}" values (${rowsBefore.toLocaleString()} → ${rowsAfter.toLocaleString()} rows).${qNote}`
-        : `Converted negative values in "${op.column}" to ${op.mode === 'abs' ? 'positive (ABS)' : op.mode === 'zero' ? '0' : 'NULL'} while keeping all ${rowsAfter.toLocaleString()} rows.`;
+        : op.mode === 'negate'
+          ? `Flipped the sign of every value in "${op.column}" (outflows recorded as negatives are now positive; refunds/credits are now negative) while keeping all ${rowsAfter.toLocaleString()} rows.`
+          : `Converted negative values in "${op.column}" to ${op.mode === 'abs' ? 'positive (ABS)' : op.mode === 'zero' ? '0' : 'NULL'} while keeping all ${rowsAfter.toLocaleString()} rows.`;
     case 'clean_text':
       return `Cleaned whitespace, control characters${op.caseMode && op.caseMode !== 'none' ? `, and standardized casing (${op.caseMode})` : ''} in "${op.column}" across ${rowsAfter.toLocaleString()} rows.`;
     case 'map_values':

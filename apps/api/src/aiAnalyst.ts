@@ -219,6 +219,9 @@ function isLLMActive(cfg: AISettings): boolean {
   return !!fb && fb !== 'none' && !!providerConfig(norm, fb);
 }
 
+/** NVIDIA model tried when the configured NVIDIA model fails, before switching to the fallback provider. */
+const NVIDIA_RESERVE_MODEL = 'nvidia/nemotron-3-ultra-550b-a55b';
+
 const PREFERRED_MODELS = [
   /gpt-oss-120b/i,
   /nemotron-3(\.5)?-super(-vl)?-120b/i,
@@ -284,7 +287,21 @@ async function callOpenAICompatible(
     const out = await callProviderOnce(primary, messages, expectJson);
     lastAnsweredBy = `${primary.provider} (${primary.model})`;
     return out;
-  } catch (err) {
+  } catch (firstErr) {
+    let err: unknown = firstErr;
+    // NVIDIA outages are often per-model (e.g. "content safety screening is temporarily unavailable"),
+    // so try NVIDIA's flagship Nemotron 3 Ultra before leaving NVIDIA for the fallback provider.
+    if (primary.provider === 'nvidia' && primary.model !== NVIDIA_RESERVE_MODEL) {
+      const reserve = { ...primary, model: NVIDIA_RESERVE_MODEL };
+      console.warn(`AI primary nvidia (${primary.model}) failed (${firstErr instanceof Error ? firstErr.message.slice(0, 160) : firstErr}); retrying with ${NVIDIA_RESERVE_MODEL}.`);
+      try {
+        const out = await callProviderOnce(reserve, messages, expectJson);
+        lastAnsweredBy = `nvidia (${NVIDIA_RESERVE_MODEL}) — ${primary.model} unavailable`;
+        return out;
+      } catch (reserveErr) {
+        err = reserveErr;
+      }
+    }
     if (!fallback) throw err;
     console.warn(`AI primary ${primary.provider} failed (${err instanceof Error ? err.message.slice(0, 160) : err}); using fallback ${fallback.provider}.`);
     try {
@@ -1104,7 +1121,15 @@ export async function approveStage1Cleaning(
   if (!session) throw new Error('Agent session not found');
 
   const notes = session.notes ? [...session.notes] : [];
-  for (const rule of session.cleaningPlan) {
+  // Every rule was written against the column names seen when the plan was made, so row/value fixes run
+  // first, column drops next, and renames (standardize_column_names) last; otherwise a rename such as
+  // "_cost" -> "cost" makes the later rules fail on a column that no longer exists.
+  const phase = (r: (typeof session.cleaningPlan)[number]) => {
+    const t = String((r.recommendedOp as { type?: string } | undefined)?.type || '');
+    return t === 'standardize_column_names' || t === 'rename_column' ? 2 : t === 'drop_column' ? 1 : 0;
+  };
+  const ordered = session.cleaningPlan.map((rule, i) => ({ rule, i })).sort((a, b) => phase(a.rule) - phase(b.rule) || a.i - b.i).map((x) => x.rule);
+  for (const rule of ordered) {
     rule.approved = approvedIds.includes(rule.id);
     if (rule.approved && !rule.applied) {
       try {
@@ -1122,11 +1147,26 @@ export async function approveStage1Cleaning(
   // Apply approved Smart Enrichments & Modeling transformations (dim_date, calculated columns, measures, reshaping)
   let enrichmentsApplied = 0;
   if (session.enrichmentPlan && Array.isArray(approvedEnrichmentIds)) {
-    for (const enr of session.enrichmentPlan) {
+    // Stack partitioned tables (one sheet per month) before building the calendar, and link the calendar to
+    // the stacked table: a calendar tied to one month's sheet leaves every other month unfiltered.
+    const opOf = (e: (typeof session.enrichmentPlan)[number]) => (e as { op?: Record<string, unknown> }).op || {};
+    const enrOrder = (e: (typeof session.enrichmentPlan)[number]) => (opOf(e).type === 'append_tables' ? 0 : opOf(e).type === 'create_dim_date' ? 1 : 2);
+    const appendedInto = new Map<string, string>();
+    const orderedEnr = session.enrichmentPlan.map((e, i) => ({ e, i })).sort((a, b) => enrOrder(a.e) - enrOrder(b.e) || a.i - b.i).map((x) => x.e);
+    for (const enr of orderedEnr) {
       enr.approved = approvedEnrichmentIds.includes(enr.id);
       if (enr.approved && !enr.applied) {
         try {
+          const op = opOf(enr);
+          if (op.type === 'create_dim_date' && appendedInto.has(String(op.sourceTable))) {
+            const target = appendedInto.get(String(op.sourceTable))!;
+            (enr as { op?: Record<string, unknown> }).op = { ...op, sourceTable: target };
+            enr.tableName = target;
+          }
           await applyEnrichmentSuggestion(session.workspaceId, enr);
+          if (op.type === 'append_tables' && Array.isArray(op.tables)) {
+            for (const t of op.tables as string[]) appendedInto.set(t, String(op.outputTable));
+          }
           enr.applied = true;
           enrichmentsApplied++;
         } catch (err) {

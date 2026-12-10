@@ -1311,7 +1311,10 @@ export function pickFactTable(schemas: TableSchema[]): TableSchema | undefined {
 export async function autoDetectRelationships(workspaceId: string): Promise<TableRelationship[]> {
   const schemas = await getAllTableSchemas(workspaceId);
   const cache = new Map<string, KeyStats>();
-  const isKeyName = (n: string) => /(_id|_key|_code|_no|_number|id)$/i.test(n) && !/(zip|prefix)/i.test(n);
+  // Row numbers / surrogate keys (row_key 1..n added to every table) are unique in every table and
+  // overlap by accident; joining on them pairs unrelated rows and breaks totals and filters.
+  const isRowIndex = (n: string) => /^(row_?(key|id|num|number|no|index)|rownum|row|idx|index|surrogate_key|sk|_?wt_.*)$/i.test(n);
+  const isKeyName = (n: string) => /(_id|_key|_code|_no|_number|id)$/i.test(n) && !/(zip|prefix)/i.test(n) && !isRowIndex(n);
 
   // Natural keys: a text column with the same name in several tables (e.g. parliament_constituency,
   // country_code, sku) also links tables when one side is unique and values overlap almost fully.
@@ -1322,6 +1325,7 @@ export async function autoDetectRelationships(workspaceId: string): Promise<Tabl
     !(c.isMeasure ?? isMeasureColumn(c.name, c.type)) &&
     (c.semanticType === 'text' || c.semanticType === 'categorical' || c.semanticType === 'id') &&
     c.distinctCount >= 10 &&
+    !isRowIndex(c.name) &&
     !/^(name|title|description|status|type|category|notes?|comment|label|value)$/i.test(c.name);
   const naturalNames = new Set<string>();
 

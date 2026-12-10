@@ -678,14 +678,23 @@ export async function analyzeWorkspaceEnrichments(workspaceId: string): Promise<
   if (schemas.length >= 2) {
     const groups: TableSchema[][] = [];
     const used = new Set<string>();
+    // Compare the columns that carry data. Excel sheets often pick up blank, auto-named columns
+    // ("column6", "total") from stray formatting or a totals cell; those must not keep a sheet out of
+    // the stack (one missing month silently drops its rows from every total).
+    const dataCols = (t: TableSchema) =>
+      new Set(
+        t.columns
+          .filter((c) => !(c.nullPercent >= 90 && /^(column_?\d+|unnamed.*|field_?\d+|total|_?wt_.*)$/i.test(c.name)))
+          .map((c) => c.name.toLowerCase())
+      );
     for (let i = 0; i < schemas.length; i++) {
       if (used.has(schemas[i].name)) continue;
-      const colsA = new Set(schemas[i].columns.map((c) => c.name.toLowerCase()));
+      const colsA = dataCols(schemas[i]);
       if (colsA.size < 3) continue;
       const cluster = [schemas[i]];
       for (let j = i + 1; j < schemas.length; j++) {
         if (used.has(schemas[j].name)) continue;
-        const colsB = new Set(schemas[j].columns.map((c) => c.name.toLowerCase()));
+        const colsB = dataCols(schemas[j]);
         const inter = [...colsA].filter((c) => colsB.has(c)).length;
         const union = new Set([...colsA, ...colsB]).size;
         if (union > 0 && inter / union >= 0.8) {
@@ -763,13 +772,27 @@ async function buildEnrichmentSql(
     const src = String(op.sourceTable);
     const col = String(op.dateColumn);
     const out = sanitizeTableName(String(op.outputTable || 'dim_date'));
+    // Span every date in the workspace, not only the source table: with one sheet per period (Sept-Dec 2018,
+    // Jan 2019 ...) a calendar built from one sheet stops at its last day, and every later row then drops out
+    // of Year/Quarter/Month filters and any chart that joins the calendar.
+    const dateSources: string[] = [`SELECT TRY_CAST(${quoteIdent(col)} AS DATE) AS d FROM main.${quoteIdent(src)}`];
+    try {
+      for (const t of await getAllTableSchemas(workspaceId)) {
+        if (t.name === src || t.name === out || /(_quarantine$|^dim_|^s_\d)/i.test(t.name)) continue;
+        for (const c of t.columns) {
+          if (/^(DATE|TIMESTAMP)/i.test(c.type)) dateSources.push(`SELECT TRY_CAST(${quoteIdent(c.name)} AS DATE) AS d FROM main.${quoteIdent(t.name)}`);
+        }
+      }
+    } catch {
+      // fall back to the source table only
+    }
     const sql = `CREATE OR REPLACE TABLE ${targetRef(out)} AS
       WITH bounds AS (
         SELECT
-          COALESCE(MIN(CAST(${quoteIdent(col)} AS DATE)), DATE '2020-01-01') AS min_d,
-          COALESCE(MAX(CAST(${quoteIdent(col)} AS DATE)), CURRENT_DATE) AS max_d
-        FROM main.${quoteIdent(src)}
-        WHERE ${quoteIdent(col)} IS NOT NULL
+          COALESCE(MIN(d), DATE '2020-01-01') AS min_d,
+          COALESCE(MAX(d), CURRENT_DATE) AS max_d
+        FROM (${dateSources.join(' UNION ALL ')}) _all_dates
+        WHERE d IS NOT NULL AND d BETWEEN DATE '1900-01-01' AND DATE '2100-12-31'
       ),
       cal AS (
         SELECT CAST(d AS DATE) AS date_key
