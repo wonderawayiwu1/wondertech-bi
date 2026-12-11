@@ -15,10 +15,14 @@
     "dev": "concurrently -n API,WEB -c cyan,magenta \"npm run dev -w @wondertech/api\" \"npm run dev -w @wondertech/web\"",
     "build": "npm run build -w @wondertech/shared && npm run build -w @wondertech/api && npm run build -w @wondertech/web",
     "typecheck": "npm run typecheck -w @wondertech/shared && npm run typecheck -w @wondertech/api && npm run typecheck -w @wondertech/web",
+    "pretest": "npm run build -w @wondertech/shared",
+    "test": "vitest run",
+    "test:watch": "vitest",
     "start": "npm run start -w @wondertech/api"
   },
   "devDependencies": {
     "concurrently": "^9.1.2",
-    "typescript": "^5.7.3"
+    "typescript": "^5.7.3",
+    "vitest": "^5.1.2"
   }
 }

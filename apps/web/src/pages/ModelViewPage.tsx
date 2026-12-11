@@ -21,6 +21,7 @@ import type {
   GlossaryTerm
 } from '@wondertech/shared';
 import { apiFetch } from '../api';
+import { FullName } from '../components/FullName';
 
 interface ModelViewPageProps {
   workspaceId: string;
@@ -397,7 +398,7 @@ export const ModelViewPage: React.FC<ModelViewPageProps> = ({ workspaceId }) => 
                 }}
                 className="px-3 py-2 bg-[#509EE3] text-white cursor-grab active:cursor-grabbing flex items-center justify-between gap-2"
               >
-                <span className="text-xs font-bold truncate" title={t.name}>{t.name}</span>
+                <FullName name={t.name} className="text-xs font-bold leading-snug" />
                 <span className="text-[10px] bg-white/20 px-1.5 py-0.5 rounded-full shrink-0">
                   {t.rowCount.toLocaleString()}
                 </span>

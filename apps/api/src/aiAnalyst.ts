@@ -1256,6 +1256,7 @@ interface PlannedSection {
     categoryColors?: Record<string, string>;
     geoMap?: string;
     mapStyle?: 'filled' | 'bubble';
+    forecastPeriods?: number;
     drillFilter?: { table?: string; column: string; value: string };
   }[];
 }
@@ -1268,15 +1269,22 @@ async function planBriefSection(cfg: AISettings, schemaContext: string, section:
         role: 'system',
         content: `You are a principal BI developer building ${multiPage ? 'ONE page' : 'a report'} of a Power BI-style dashboard on DuckDB. Return ONLY JSON:
 {"description":"one sentence","kind":"report|details","slicers":[{"table":"t","column":"c","label":"State","defaultFirst":true}],
- "items":[{"title":"","businessQuestion":"","sql":"SELECT ...","chartType":"kpi","pageName":"","cardStyle":"strip|record","colorField":"","categoryColors":{"A":"#F97316"},"geoMap":"","drillFilter":{"table":"t","column":"c","value":"v"}}]}
+ "items":[{"title":"","businessQuestion":"","sql":"SELECT ...","chartType":"kpi","pageName":"","cardStyle":"strip|record","colorField":"","categoryColors":{"A":"#F97316"},"geoMap":"","forecastPeriods":0,"drillFilter":{"table":"t","column":"c","value":"v"}}]}
 Visual types:
 - kpi: 1 row x 1 numeric column.
 - multi_kpi: 1 row x 2-6 columns shown as a row of KPI tiles (e.g. total votes, EVM votes, postal votes, candidates).
 - cards: one card per row. cardStyle "strip" = many rows of label + number (e.g. each party with its seats, ordered desc). cardStyle "record" = 1-4 rows with several fields (e.g. winner / runner-up / 2nd runner-up with name, party, votes, vote share); put a position/label column first.
-- bar, bar_horizontal (rankings, many categories), bar_stacked (columns: category, series, value), donut (shares, <=8 slices), treemap, combo, line, area, heatmap, table (detail grid).
+- bar, bar_horizontal (rankings, many categories), bar_stacked (columns: category, series, value), bar_stacked_100, donut (shares, <=8 slices), pie, treemap (category, [sub-category], value: a hierarchy "Category > Sub-Category" returns both columns), sunburst (hierarchy), combo (dual axis: category, bar measure, line measure), line, area, waterfall, funnel, heatmap (row dim, column dim, value), table (detail grid).
+- scatter: one row per point, columns (label, x measure, y measure), e.g. product or order line with SUM(sales), SUM(profit); never a table.
+- gauge: 1 row with the value and, when known, a target/max column (e.g. profit_margin_pct and 100), for a "gauge", "dial" or "scorecard" ratio.
+- Use EXACTLY the chart type the brief names for each visual (pie stays pie, donut stays donut, gauge stays gauge, scatter stays scatter, dual-axis = combo, horizontal bar = bar_horizontal, filled map = map).
+- Totals follow the brief: when it asks for all-time / full-dataset totals, never filter any KPI or chart to one year (no WHERE year = ...); years are slicers. Only filter to a period when the brief asks for that period.
+- Every filter the brief lists (region blocks, year buttons, segment, ship mode, …) must be a slicer; set defaultFirst only when the brief says a value is pre-selected ("no year selected by default" means defaultFirst false).
+- A month-of-year chart ("January–December", "seasonality across all years") groups by month number and name (strftime(date, '%m') AS month_no, strftime(date, '%B') AS month) ordered by month_no; a quarter chart uses 'Q' || quarter(date).
 ${mapPackPrompt()}
 Rules:
 - Build EVERY KPI, chart and table the section asks for, in order; one kpi per number.
+- Forecasts / projections ("with a 6-month forecast", "forecast the next 12 months"): a line chart of the monthly series (month, value) with forecastPeriods set to the number of months asked for (3, 6 or 12); the chart draws the projection and its range.
 - "grid", "grid view", "matrix" or "details table" means chartType "table". "<X>-wise result" / "by <X>" means exactly one row per X: GROUP BY only X (plus attributes of X such as its alliance), never by a finer key like a candidate.
 - Percentages: one row, x100, ROUND(..., 2), alias ending _pct.
 - MoM (Month-over-Month) KPIs MUST return percentage change: ROUND(100.0 * (curr_val - prev_val) / NULLIF(prev_val, 0), 2) AS mom_change_pct (NEVER raw count difference!).
@@ -1399,7 +1407,8 @@ export async function approveStage2ModelAndPlan(
               colorField: it.colorField,
               categoryColors: it.categoryColors,
               geoMap: it.geoMap,
-              mapStyle: it.mapStyle
+              mapStyle: it.mapStyle,
+              ...(Number(it.forecastPeriods) > 0 ? { forecastPeriods: Math.min(12, Math.max(1, Math.round(Number(it.forecastPeriods)))) } : {})
             },
             pageName,
             drillFilter: it.drillFilter?.column && it.drillFilter.value != null ? { ...it.drillFilter, value: String(it.drillFilter.value) } : undefined,
@@ -1429,6 +1438,32 @@ export async function approveStage2ModelAndPlan(
     }
     // The landing hub is always the first page, whatever position the brief described it in.
     pagePlan.sort((a, b) => Number(b.kind === 'landing') - Number(a.kind === 'landing'));
+    // Every filter the brief names ("Segment and Ship Mode filters", "Region selector") is a slicer on each report
+    // page, even when the AI left it out. Only text columns of the main table named in a filter sentence count.
+    try {
+      const filterText = session.clientBrief
+        .split(/(?<=[.!?\n])/)
+        .filter((s) => /(filter|slicer|selector|drop-?down|toggle|buttons?)/i.test(s))
+        .join(' ')
+        .toLowerCase();
+      const fact = [...schemas].sort((a, b) => b.rowCount - a.rowCount)[0];
+      if (filterText && fact) {
+        const wanted = fact.columns.filter((c) => {
+          if (!/VARCHAR|TEXT/i.test(c.type) || c.distinctCount < 2 || c.distinctCount > 200) return false;
+          const phrase = c.name.replace(/_/g, ' ').toLowerCase();
+          const hyphen = c.name.replace(/_/g, '-').toLowerCase();
+          return new RegExp(`\\b(${phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}|${hyphen.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})s?\\b`).test(filterText);
+        });
+        for (const p of pagePlan) {
+          if (p.kind === 'landing' || p.kind === 'details') continue;
+          const have = new Set((p.slicers || []).map((s) => s.column.toLowerCase()));
+          const add = wanted.filter((c) => !have.has(c.name.toLowerCase())).map((c) => ({ table: fact.name, column: c.name, label: c.name.replace(/_/g, ' ').replace(/\b\w/g, (l) => l.toUpperCase()) }));
+          if (add.length) p.slicers = [...(p.slicers || []), ...add];
+        }
+      }
+    } catch {
+      // slicers are an addition; planning stands without them
+    }
     // A multi-page report always gets a navigation hub, like a Power BI landing page.
     const reportPages = pagePlan.filter((p) => p.kind !== 'landing');
     if (reportPages.length >= 3 && !pagePlan.some((p) => p.kind === 'landing')) {
@@ -1880,6 +1915,19 @@ Return ONLY valid JSON:
       cards
     }));
   }
+
+  // The AI copies verified figures digit for digit, including floating-point noise (1,161,401.3449999888,
+  // 0.15646739130434525): round those for reading. Figures with 3 or fewer decimals are left as written.
+  const tidyNumbers = (text: string) =>
+    String(text || '').replace(/-?\d{1,3}(?:,\d{3})*(?:\.\d{4,})|-?\d+\.\d{4,}/g, (m) => {
+      const v = Number(m.replace(/,/g, ''));
+      if (!Number.isFinite(v)) return m;
+      return Math.abs(v) >= 1
+        ? v.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 2 })
+        : v.toLocaleString('en-US', { maximumFractionDigits: 3 });
+    });
+  executiveSummary = tidyNumbers(executiveSummary);
+  recommendations = recommendations.map(tidyNumbers);
 
   const ws = store.data.workspaces.find((w) => w.id === session.workspaceId);
   const dashboard: Dashboard = {
@@ -4465,7 +4513,9 @@ function applyCertification(item: AgentPlanItem, state: CertificationState): Age
   if (c.metricId) {
     const r = state.snapshot?.results.find((x) => x.id === c.metricId);
     if (r) {
-      next.calculation = r.audit;
+      // The card's SQL may name the value after the brief ("sales" instead of "net_sales_before_refunds"):
+      // the lineage records the SQL the card actually runs.
+      next.calculation = r.audit ? { ...r.audit, sql: item.sql } : r.audit;
       const shown = Number(Object.values(item.previewRows?.[0] || {})[0]);
       if (r.status === 'failed') {
         next.verified = false;

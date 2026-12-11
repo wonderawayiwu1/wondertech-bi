@@ -113,11 +113,15 @@ export const WonderBotCanvasPage: React.FC<WonderBotCanvasPageProps> = ({
 
       const detail = await apiFetch<{ dashboard: Dashboard }>(`/api/v1/workspaces/${workspaceId}/dashboards/${dashId}`);
       const pages = [...detail.dashboard.pages];
-      if (pages.length === 0) {
-        pages.push({ id: `page_${Date.now()}`, name: 'Overview', slicers: [], whatIfParams: [], cards: [] });
+      // Never the landing ("Home") page: it only shows navigation tiles, so a card there is invisible.
+      let idx = pages.findIndex((p) => p.kind !== 'landing');
+      if (idx < 0) {
+        pages.push({ id: `page_${Date.now()}`, name: pages.length ? 'Pinned Visuals' : 'Overview', kind: 'report', slicers: [], whatIfParams: [], cards: [] });
+        idx = pages.length - 1;
       }
-      const targetPage = { ...pages[0] };
+      const targetPage = { ...pages[idx] };
       const isKpi = v.chartConfig.chartType === 'kpi';
+      const bottom = targetPage.cards.reduce((m, c) => Math.max(m, (c.y || 0) + (c.h || 4)), 0);
       targetPage.cards = [
         ...targetPage.cards,
         {
@@ -125,12 +129,12 @@ export const WonderBotCanvasPage: React.FC<WonderBotCanvasPageProps> = ({
           kind: 'question',
           questionId: savedQ.id,
           x: 0,
-          y: targetPage.cards.length,
+          y: bottom,
           w: isKpi ? 4 : 12,
           h: isKpi ? 3 : 7
         }
       ];
-      pages[0] = targetPage;
+      pages[idx] = targetPage;
 
       await apiFetch(`/api/v1/workspaces/${workspaceId}/dashboards/${dashId}`, {
         method: 'PUT',
@@ -138,7 +142,8 @@ export const WonderBotCanvasPage: React.FC<WonderBotCanvasPageProps> = ({
       });
 
       setPinnedIds((prev) => ({ ...prev, [v.id]: true }));
-      setStatusMsg(`Pinned "${stripMarkdown(v.title)}" to dashboard.`);
+      const dashName = dashboards.find((d) => d.id === dashId)?.name || detail.dashboard.name;
+      setStatusMsg(`Pinned "${stripMarkdown(v.title)}" to "${dashName}", page "${targetPage.name}" (bottom of the page).`);
     } catch (err) {
       setStatusMsg(`Pin failed: ${err instanceof Error ? err.message : String(err)}`);
     }

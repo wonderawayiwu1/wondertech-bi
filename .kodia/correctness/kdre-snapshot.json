@@ -2,7 +2,7 @@
   "workspaceRoot": "c:\\Ai_Data_Analysis",
   "systemState": "ready",
   "statusLabel": "Diagnostics current",
-  "updatedAtMs": 1796869995012,
+  "updatedAtMs": 1797004080532,
   "totalEditorDiagnostics": 0,
   "confirmedErrorCount": 0,
   "potentialFalsePositiveCount": 0,
@@ -17,248 +17,160 @@
       "binaryPath": "node_modules/typescript",
       "workspaceConfigured": true,
       "restartCount": 0,
-      "lastCheckedAtMs": 1796865812734
+      "lastCheckedAtMs": 1797001140524
     }
   ],
   "classifiedDiagnostics": [],
   "conflicts": [],
   "recentEvents": [
     {
-      "eventId": "kdre-ev-86-1796869955218",
-      "sequence": 86,
-      "timestampMs": 1796869955218,
+      "eventId": "kdre-ev-19-1797004044909",
+      "sequence": 19,
+      "timestampMs": 1797004044909,
       "type": "config_scanned",
       "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
       "severity": "success"
     },
     {
-      "eventId": "kdre-ev-85-1796869954829",
-      "sequence": 85,
-      "timestampMs": 1796869954829,
+      "eventId": "kdre-ev-18-1797004044823",
+      "sequence": 18,
+      "timestampMs": 1797004044823,
       "type": "config_scanned",
       "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
       "severity": "success"
     },
     {
-      "eventId": "kdre-ev-84-1796869954514",
-      "sequence": 84,
-      "timestampMs": 1796869954514,
+      "eventId": "kdre-ev-17-1797003921648",
+      "sequence": 17,
+      "timestampMs": 1797003921648,
       "type": "config_scanned",
       "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
       "severity": "success"
     },
     {
-      "eventId": "kdre-ev-83-1796869954326",
-      "sequence": 83,
-      "timestampMs": 1796869954326,
+      "eventId": "kdre-ev-16-1797003916555",
+      "sequence": 16,
+      "timestampMs": 1797003916555,
       "type": "config_scanned",
       "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
       "severity": "success"
     },
     {
-      "eventId": "kdre-ev-82-1796869954184",
-      "sequence": 82,
-      "timestampMs": 1796869954184,
+      "eventId": "kdre-ev-15-1797003916071",
+      "sequence": 15,
+      "timestampMs": 1797003916071,
       "type": "config_scanned",
       "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
       "severity": "success"
     },
     {
-      "eventId": "kdre-ev-81-1796869954046",
-      "sequence": 81,
-      "timestampMs": 1796869954046,
+      "eventId": "kdre-ev-14-1797003915043",
+      "sequence": 14,
+      "timestampMs": 1797003915043,
       "type": "config_scanned",
       "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
       "severity": "success"
     },
     {
-      "eventId": "kdre-ev-80-1796869953597",
-      "sequence": 80,
-      "timestampMs": 1796869953597,
+      "eventId": "kdre-ev-13-1797003914390",
+      "sequence": 13,
+      "timestampMs": 1797003914390,
       "type": "config_scanned",
       "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
       "severity": "success"
     },
     {
-      "eventId": "kdre-ev-79-1796869953266",
-      "sequence": 79,
-      "timestampMs": 1796869953266,
+      "eventId": "kdre-ev-12-1797003914113",
+      "sequence": 12,
+      "timestampMs": 1797003914113,
       "type": "config_scanned",
       "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
       "severity": "success"
     },
     {
-      "eventId": "kdre-ev-78-1796869952934",
-      "sequence": 78,
-      "timestampMs": 1796869952934,
+      "eventId": "kdre-ev-11-1797003908624",
+      "sequence": 11,
+      "timestampMs": 1797003908624,
       "type": "config_scanned",
       "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
       "severity": "success"
     },
     {
-      "eventId": "kdre-ev-77-1796869952750",
-      "sequence": 77,
-      "timestampMs": 1796869952750,
+      "eventId": "kdre-ev-10-1797003894458",
+      "sequence": 10,
+      "timestampMs": 1797003894458,
       "type": "config_scanned",
       "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
       "severity": "success"
     },
     {
-      "eventId": "kdre-ev-76-1796869952234",
-      "sequence": 76,
-      "timestampMs": 1796869952234,
+      "eventId": "kdre-ev-9-1797003893635",
+      "sequence": 9,
+      "timestampMs": 1797003893635,
       "type": "config_scanned",
       "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
       "severity": "success"
     },
     {
-      "eventId": "kdre-ev-75-1796869952091",
-      "sequence": 75,
-      "timestampMs": 1796869952091,
+      "eventId": "kdre-ev-8-1797003893178",
+      "sequence": 8,
+      "timestampMs": 1797003893178,
       "type": "config_scanned",
       "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
       "severity": "success"
     },
     {
-      "eventId": "kdre-ev-74-1796869951579",
-      "sequence": 74,
-      "timestampMs": 1796869951579,
+      "eventId": "kdre-ev-7-1797003892602",
+      "sequence": 7,
+      "timestampMs": 1797003892602,
       "type": "config_scanned",
       "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
       "severity": "success"
     },
     {
-      "eventId": "kdre-ev-73-1796869950472",
-      "sequence": 73,
-      "timestampMs": 1796869950472,
+      "eventId": "kdre-ev-6-1797003891991",
+      "sequence": 6,
+      "timestampMs": 1797003891991,
       "type": "config_scanned",
       "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
       "severity": "success"
     },
     {
-      "eventId": "kdre-ev-72-1796869949388",
-      "sequence": 72,
-      "timestampMs": 1796869949388,
+      "eventId": "kdre-ev-5-1797003891894",
+      "sequence": 5,
+      "timestampMs": 1797003891894,
       "type": "config_scanned",
       "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
       "severity": "success"
     },
     {
-      "eventId": "kdre-ev-71-1796869948905",
-      "sequence": 71,
-      "timestampMs": 1796869948905,
-      "type": "config_scanned",
-      "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
+      "eventId": "kdre-ev-4-1797001140546",
+      "sequence": 4,
+      "timestampMs": 1797001140546,
+      "type": "diagnostics_classified",
+      "message": "Classified 0 diagnostic(s) (0 compiler-confirmed, 0 stale)",
+      "severity": "info"
+    },
+    {
+      "eventId": "kdre-ev-3-1797001140526",
+      "sequence": 3,
+      "timestampMs": 1797001140526,
+      "type": "server_health_updated",
+      "message": "Probed 1 language service(s)",
       "severity": "success"
     },
     {
-      "eventId": "kdre-ev-70-1796869948626",
-      "sequence": 70,
-      "timestampMs": 1796869948626,
-      "type": "config_scanned",
-      "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
+      "eventId": "kdre-ev-2-1797001140522",
+      "sequence": 2,
+      "timestampMs": 1797001140522,
+      "type": "dependencies_checked",
+      "message": "Dependency resolution paths verified healthy",
       "severity": "success"
     },
     {
-      "eventId": "kdre-ev-69-1796869947765",
-      "sequence": 69,
-      "timestampMs": 1796869947765,
-      "type": "config_scanned",
-      "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
-      "severity": "success"
-    },
-    {
-      "eventId": "kdre-ev-68-1796869946496",
-      "sequence": 68,
-      "timestampMs": 1796869946496,
-      "type": "config_scanned",
-      "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
-      "severity": "success"
-    },
-    {
-      "eventId": "kdre-ev-67-1796869945540",
-      "sequence": 67,
-      "timestampMs": 1796869945540,
-      "type": "config_scanned",
-      "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
-      "severity": "success"
-    },
-    {
-      "eventId": "kdre-ev-66-1796869945048",
-      "sequence": 66,
-      "timestampMs": 1796869945048,
-      "type": "config_scanned",
-      "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
-      "severity": "success"
-    },
-    {
-      "eventId": "kdre-ev-65-1796869944400",
-      "sequence": 65,
-      "timestampMs": 1796869944400,
-      "type": "config_scanned",
-      "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
-      "severity": "success"
-    },
-    {
-      "eventId": "kdre-ev-64-1796869944012",
-      "sequence": 64,
-      "timestampMs": 1796869944012,
-      "type": "config_scanned",
-      "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
-      "severity": "success"
-    },
-    {
-      "eventId": "kdre-ev-63-1796869943239",
-      "sequence": 63,
-      "timestampMs": 1796869943239,
-      "type": "config_scanned",
-      "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
-      "severity": "success"
-    },
-    {
-      "eventId": "kdre-ev-62-1796869943057",
-      "sequence": 62,
-      "timestampMs": 1796869943057,
-      "type": "config_scanned",
-      "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
-      "severity": "success"
-    },
-    {
-      "eventId": "kdre-ev-61-1796869942477",
-      "sequence": 61,
-      "timestampMs": 1796869942477,
-      "type": "config_scanned",
-      "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
-      "severity": "success"
-    },
-    {
-      "eventId": "kdre-ev-60-1796869941690",
-      "sequence": 60,
-      "timestampMs": 1796869941690,
-      "type": "config_scanned",
-      "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
-      "severity": "success"
-    },
-    {
-      "eventId": "kdre-ev-59-1796869940676",
-      "sequence": 59,
-      "timestampMs": 1796869940676,
-      "type": "config_scanned",
-      "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
-      "severity": "success"
-    },
-    {
-      "eventId": "kdre-ev-58-1796869940289",
-      "sequence": 58,
-      "timestampMs": 1796869940289,
-      "type": "config_scanned",
-      "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
-      "severity": "success"
-    },
-    {
-      "eventId": "kdre-ev-57-1796869939601",
-      "sequence": 57,
-      "timestampMs": 1796869939601,
+      "eventId": "kdre-ev-1-1797001140497",
+      "sequence": 1,
+      "timestampMs": 1797001140497,
       "type": "config_scanned",
       "message": "Scanned 8 config file(s); detected JavaScript, TypeScript",
       "severity": "success"
@@ -266,7 +178,7 @@
   ],
   "projectConfig": {
     "workspaceRoot": "c:\\Ai_Data_Analysis",
-    "scannedAtMs": 1796869995011,
+    "scannedAtMs": 1797004080532,
     "detectedLanguages": [
       "JavaScript",
       "TypeScript"
@@ -346,7 +258,7 @@
   },
   "dependencyHealth": {
     "workspaceRoot": "c:\\Ai_Data_Analysis",
-    "checkedAtMs": 1796865812731,
+    "checkedAtMs": 1797001140504,
     "nodeModulesPresent": true,
     "hasTypesPackages": true,
     "pnpmWorkspaceDetected": false,

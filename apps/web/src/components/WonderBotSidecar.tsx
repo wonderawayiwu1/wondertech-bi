@@ -130,7 +130,7 @@ export const WonderBotSidecar: React.FC<WonderBotSidecarProps> = ({
       .find((x) => x.role === 'user')?.text;
     const resp = turn.response;
     try {
-      await apiFetch(`/api/v1/workspaces/${workspaceId}/chat-insights`, {
+      const saved = await apiFetch<{ promotion?: { pageName?: string; alreadyOnDashboard?: boolean } }>(`/api/v1/workspaces/${workspaceId}/chat-insights`, {
         method: 'POST',
         body: JSON.stringify({
           title: stripMarkdown(resp?.chartConfig?.title || '') || (prevUser || 'Chat Insight').slice(0, 80),
@@ -150,7 +150,9 @@ export const WonderBotSidecar: React.FC<WonderBotSidecarProps> = ({
       const dashName = dashboards.find((d) => d.id === promoteDashId)?.name;
       setPromotedTurns((prev) => ({
         ...prev,
-        [turn.id]: dashName ? `Added to "${dashName}"` : 'Saved to Chat Insights'
+        [turn.id]: dashName
+          ? `${saved.promotion?.alreadyOnDashboard ? 'Already on' : 'Added to'} "${dashName}"${saved.promotion?.pageName ? ` › ${saved.promotion.pageName}` : ''}`
+          : 'Saved to Chat Insights'
       }));
       setPromotingTurnId(null);
     } catch {
@@ -738,17 +740,8 @@ export const WonderBotSidecar: React.FC<WonderBotSidecarProps> = ({
                   if (textareaRef.current) textareaRef.current.style.height = 'auto';
                 }
               });
-              // Explicitly insert a newline at the cursor for Shift+Enter (reliable across browsers)
-              if (result === 'newline' && textareaRef.current) {
-                const el = textareaRef.current;
-                const start = el.selectionStart ?? 0;
-                const end = el.selectionEnd ?? 0;
-                setInput(`${input.slice(0, start)}\n${input.slice(end)}`);
-                el.selectionStart = start + 1;
-                el.selectionEnd = start + 1;
-                el.style.height = 'auto';
-                el.style.height = `${Math.min(el.scrollHeight, 140)}px`;
-              }
+              // Shift+Enter: the textarea inserts the newline itself; onChange resizes it.
+              void result;
             }}
             placeholder={webMode ? 'Search live web... (Shift+Enter for new line)' : 'Ask a question or transform data (@ to mention · Shift+Enter for new line)...'}
             className="flex-1 text-xs bg-transparent text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none resize-none max-h-[140px] leading-relaxed py-0.5"

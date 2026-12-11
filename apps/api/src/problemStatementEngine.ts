@@ -290,7 +290,9 @@ function buildDraft(workspaceName: string, tables: TableInfo[], rels: TableRelat
   const geos = [...byRole(fact, 'geo'), ...linkedAttrs.filter((c) => c.role === 'geo')];
   const targets = byRole(fact, 'target');
   const flags = byRole(fact, 'flag');
-  const ids = byRole(fact, 'id');
+  // Business identifiers only: a row number (row_key / row_id, added by the app or the source) is not an entity
+  // a client counts, so it never becomes a "Unique Row Key" KPI.
+  const ids = byRole(fact, 'id').filter((c) => !/^(row_?(key|id|no|num|number|index)|index|sk|surrogate_key)$/i.test(c.name));
   const dateCol = byRole(fact, 'date')[0];
   const period = fact.dateRange ? `${fact.dateRange.from} to ${fact.dateRange.to}` : '';
   const title = `${workspaceName.replace(/\b\w/g, (l) => l.toUpperCase())} — ${domain.replace(/\s+Analysis$/i, '')} Analysis`;

@@ -38,6 +38,41 @@ const CATEGORY_META: Record<AnomalyCategory, { label: string; color: string }> =
   schema: { label: 'Schema Hygiene', color: 'text-slate-600 dark:text-slate-300 bg-slate-500/10 border-slate-500/30' }
 };
 
+/**
+ * A cell value with its invisible characters made visible: a browser collapses extra and trailing spaces, so a
+ * value with a trailing space or a double space would look identical to the clean one. Spaces at the edges and
+ * runs of spaces show as "·", tabs as "⇥", line breaks as "↵", non-breaking spaces as "⍽", other control
+ * characters as "␀", each highlighted. Text is rendered as React text (never HTML).
+ */
+function CellValue({ value, showInvisible = false }: { value: unknown; showInvisible?: boolean }) {
+  if (value === null || value === undefined) return <span className="text-rose-500 font-mono italic">NULL</span>;
+  const s = String(value);
+  if (s === '') return <span className="text-slate-400 font-mono italic">(empty)</span>;
+  if (!showInvisible || !/^[ \t]|[ \t]$|\s{2,}|[\t\r\n \u0000-\u001f]/.test(s)) return <>{s}</>;
+  const out: React.ReactNode[] = [];
+  const mark = (txt: string, key: string, title: string) => (
+    <span key={key} title={title} className="mx-px px-0.5 rounded bg-rose-500/20 text-rose-600 dark:text-rose-300 font-mono">
+      {txt}
+    </span>
+  );
+  const re = /(^ +| +$| {2,}|\t|\r?\n|\r| |[\u0000-\u0008\u000b\u000c\u000e-\u001f])/g;
+  let last = 0;
+  let i = 0;
+  for (const m of s.matchAll(re)) {
+    const idx = m.index ?? 0;
+    if (idx > last) out.push(s.slice(last, idx));
+    const t = m[0];
+    if (t === '\t') out.push(mark('⇥', `m${i++}`, 'tab'));
+    else if (/\r|\n/.test(t)) out.push(mark('↵', `m${i++}`, 'line break'));
+    else if (t === ' ') out.push(mark('⍽', `m${i++}`, 'non-breaking space'));
+    else if (/^ +$/.test(t)) out.push(mark('·'.repeat(t.length), `m${i++}`, `${t.length} space(s)`));
+    else out.push(mark('␀', `m${i++}`, `control character U+${t.charCodeAt(0).toString(16).padStart(4, '0')}`));
+    last = idx + t.length;
+  }
+  if (last < s.length) out.push(s.slice(last));
+  return <>{out}</>;
+}
+
 interface LiveLogEntry {
   id: string;
   label: string;
@@ -710,9 +745,21 @@ export const LiveAuditWorkbench: React.FC<LiveAuditWorkbenchProps> = ({
                           {f.sampleValues.slice(0, 6).map((sv, i) => (
                             <span
                               key={i}
-                              className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300"
+                              className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 whitespace-pre"
                             >
-                              {sv}
+                              {/* Show hidden spaces inside quoted values ("Desk  Lamp" vs "Desk Lamp") so a sample is never two identical-looking strings. */}
+                              {String(sv)
+                                .split(/("[^"]*")/)
+                                .filter((part) => part !== '')
+                                .map((part, pi) =>
+                                  /^".*"$/.test(part) ? (
+                                    <React.Fragment key={pi}>
+                                      "<CellValue value={part.slice(1, -1)} showInvisible />"
+                                    </React.Fragment>
+                                  ) : (
+                                    <CellValue key={pi} value={part} showInvisible={false} />
+                                  )
+                                )}
                             </span>
                           ))}
                         </div>
@@ -829,7 +876,8 @@ export const LiveAuditWorkbench: React.FC<LiveAuditWorkbenchProps> = ({
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                       <span className="font-bold text-sky-700 dark:text-sky-300 flex items-center gap-1.5">
                         <Table2 className="w-3.5 h-3.5" />
-                        Live Table Inspector — Showing {inspected.rows.length} affected row(s) from {inspected.tableName}
+                        Live Table Inspector — Showing {inspected.rows.length.toLocaleString()}
+                        {inspected.totalAffected > inspected.rows.length ? ` of ${inspected.totalAffected.toLocaleString()}` : ''} affected row(s) from {inspected.tableName}
                       </span>
                       <span className="text-slate-500">{inspected.note}</span>
                     </div>
@@ -842,14 +890,15 @@ export const LiveAuditWorkbench: React.FC<LiveAuditWorkbenchProps> = ({
                             <tr>
                               {inspected.columns.slice(0, 14).map((c) => {
                                 const isTarget = c.name === inspected.highlightColumn;
+                                const isIssue = c.name === inspected.issueColumn;
                                 return (
                                   <th
                                     key={c.name}
                                     className={`px-2.5 py-1.5 font-mono font-bold whitespace-nowrap ${
-                                      isTarget ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300' : ''
+                                      isTarget ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300' : isIssue ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300' : ''
                                     }`}
                                   >
-                                    {c.name}
+                                    {isIssue ? 'problem found' : c.name}
                                   </th>
                                 );
                               })}
@@ -860,19 +909,16 @@ export const LiveAuditWorkbench: React.FC<LiveAuditWorkbenchProps> = ({
                               <tr key={ri} className="hover:bg-slate-50 dark:hover:bg-slate-900/60">
                                 {inspected.columns.slice(0, 14).map((c) => {
                                   const isTarget = c.name === inspected.highlightColumn;
+                                  const isIssue = c.name === inspected.issueColumn;
                                   const val = r[c.name];
                                   return (
                                     <td
                                       key={c.name}
-                                      className={`px-2.5 py-1 whitespace-nowrap max-w-[200px] truncate ${
-                                        isTarget ? 'bg-amber-500/10 font-semibold text-amber-800 dark:text-amber-200' : ''
+                                      className={`px-2.5 py-1 whitespace-pre ${isTarget ? 'max-w-[360px]' : 'max-w-[200px] truncate'} ${
+                                        isTarget ? 'bg-amber-500/10 font-semibold text-amber-800 dark:text-amber-200' : isIssue ? 'bg-rose-500/5 text-rose-700 dark:text-rose-300 font-semibold' : ''
                                       }`}
                                     >
-                                      {val === null || val === undefined ? (
-                                        <span className="text-rose-500 font-mono italic">NULL</span>
-                                      ) : (
-                                        String(val)
-                                      )}
+                                      <CellValue value={val} showInvisible={isTarget} />
                                     </td>
                                   );
                                 })}
@@ -1011,6 +1057,59 @@ export const LiveAuditWorkbench: React.FC<LiveAuditWorkbenchProps> = ({
               </div>
             )}
 
+            {/* Exact cell-level changes (same row before vs after), for fixes that keep every row */}
+            {dryRun.preview.rowDelta === 0 && dryRun.preview.changedRows !== undefined && (
+              <div className="space-y-1.5">
+                <div className="text-xs font-bold text-indigo-600 dark:text-indigo-300">
+                  EXACT CHANGES: {dryRun.preview.changedRows.toLocaleString()} row(s) change
+                  {dryRun.preview.comparedRows && dryRun.preview.comparedRows < dryRun.preview.rowsBefore
+                    ? ` in the first ${dryRun.preview.comparedRows.toLocaleString()} rows compared`
+                    : ` of ${dryRun.preview.rowsBefore.toLocaleString()}`}
+                  {(dryRun.preview.changedByColumn || []).length > 0 && (
+                    <span className="font-semibold text-slate-500">
+                      {' '}· {(dryRun.preview.changedByColumn || []).map((x) => `${x.column}: ${x.count.toLocaleString()} cell(s)`).join(', ')}
+                    </span>
+                  )}
+                  {(dryRun.preview.addedColumns || []).length > 0 && (
+                    <span className="font-semibold text-emerald-600"> · new column(s): {(dryRun.preview.addedColumns || []).join(', ')}</span>
+                  )}
+                </div>
+                {(dryRun.preview.cellChanges || []).length > 0 ? (
+                  <div className="overflow-auto max-h-64 rounded-xl border border-indigo-500/30">
+                    <table className="w-full text-[11px] text-left">
+                      <thead className="bg-indigo-500/10 sticky top-0">
+                        <tr>
+                          <th className="px-2 py-1.5 font-bold whitespace-nowrap">Row #</th>
+                          <th className="px-2 py-1.5 font-bold whitespace-nowrap">Column</th>
+                          <th className="px-2 py-1.5 font-bold whitespace-nowrap text-rose-600">Before (current value)</th>
+                          <th className="px-2 py-1.5 font-bold whitespace-nowrap text-emerald-600">After (fixed value)</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                        {(dryRun.preview.cellChanges || []).slice(0, 40).map((ch, i) => (
+                          <tr key={`${ch.row}-${ch.column}-${i}`}>
+                            <td className="px-2 py-1 font-mono text-slate-500">{ch.row.toLocaleString()}</td>
+                            <td className="px-2 py-1 font-mono">{ch.column}</td>
+                            <td className="px-2 py-1 whitespace-pre bg-rose-500/5 text-rose-800 dark:text-rose-200">
+                              <CellValue value={ch.before} showInvisible />
+                            </td>
+                            <td className="px-2 py-1 whitespace-pre bg-emerald-500/5 text-emerald-800 dark:text-emerald-200">
+                              <CellValue value={ch.after} showInvisible />
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  <div className="text-xs text-slate-400">No existing values change{(dryRun.preview.addedColumns || []).length ? ' (the fix only adds column(s))' : ''}.</div>
+                )}
+                <div className="text-[10.5px] text-slate-400">
+                  · = space, ⇥ = tab, ↵ = line break, ⍽ = non-breaking space (shown so you can see what is removed).
+                </div>
+              </div>
+            )}
+
             {/* Side-by-Side Before vs After Tables */}
             <div className="grid md:grid-cols-2 gap-3">
               {/* BEFORE */}
@@ -1043,11 +1142,7 @@ export const LiveAuditWorkbench: React.FC<LiveAuditWorkbenchProps> = ({
                                   changed ? 'bg-rose-500/15 text-rose-700 dark:text-rose-300 font-bold' : ''
                                 }`}
                               >
-                                {beforeVal === null || beforeVal === undefined ? (
-                                  <span className="text-rose-400 italic">NULL</span>
-                                ) : (
-                                  String(beforeVal)
-                                )}
+                                <CellValue value={beforeVal} showInvisible={changed} />
                               </td>
                             );
                           })}
@@ -1088,11 +1183,7 @@ export const LiveAuditWorkbench: React.FC<LiveAuditWorkbenchProps> = ({
                                   changed ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-bold' : ''
                                 }`}
                               >
-                                {afterVal === null || afterVal === undefined ? (
-                                  <span className="text-rose-400 italic">NULL</span>
-                                ) : (
-                                  String(afterVal)
-                                )}
+                                <CellValue value={afterVal} showInvisible={changed} />
                               </td>
                             );
                           })}

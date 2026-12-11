@@ -1,0 +1,3 @@
+cities.json is derived from the GeoNames geographical database (https://www.geonames.org),
+licensed under Creative Commons Attribution 4.0 (https://creativecommons.org/licenses/by/4.0/).
+City locations: GeoNames. Regenerate with: node scripts/build-city-geo.mjs <citiesNNNN.txt>

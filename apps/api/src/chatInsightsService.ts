@@ -118,19 +118,26 @@ export interface PromoteChatInsightResult {
   card: DashboardCard;
   question?: SavedQuestion;
   alreadyOnDashboard: boolean;
+  /** Page the card is on, so the UI can say where it went. */
+  pageName?: string;
 }
 
-function getOrCreateTargetPage(dashboard: { pages: DashboardPage[] }, pageId?: string): DashboardPage {
-  if (!Array.isArray(dashboard.pages) || dashboard.pages.length === 0) {
-    dashboard.pages = [
-      { id: 'page_overview', name: 'Overview', slicers: [], whatIfParams: [], cards: [] }
-    ];
-  }
+/**
+ * Page a pinned visual goes to: the requested page, else the first page that shows cards. A landing ("Home")
+ * page only shows navigation tiles, so a card pinned there would be saved but never visible; when a dashboard
+ * has no other page, a "Pinned Visuals" page is added.
+ */
+export function getOrCreateTargetPage(dashboard: { pages: DashboardPage[] }, pageId?: string): DashboardPage {
+  if (!Array.isArray(dashboard.pages)) dashboard.pages = [];
   if (pageId) {
-    const found = dashboard.pages.find((p) => p.id === pageId);
+    const found = dashboard.pages.find((p) => p.id === pageId && p.kind !== 'landing');
     if (found) return found;
   }
-  return dashboard.pages[0];
+  const visible = dashboard.pages.find((p) => p.kind !== 'landing');
+  if (visible) return visible;
+  const page: DashboardPage = { id: newId('page'), name: dashboard.pages.length ? 'Pinned Visuals' : 'Overview', kind: 'report', slicers: [], whatIfParams: [], cards: [] };
+  dashboard.pages.push(page);
+  return page;
 }
 
 /**
@@ -164,7 +171,7 @@ export function promoteChatInsightToDashboard(
         store.save();
       }
       const q = store.data.questions.find((x) => x.id === deterministicQuestionId);
-      return { insight, dashboardId, card: existingCard, question: q, alreadyOnDashboard: true };
+      return { insight, dashboardId, card: existingCard, question: q, alreadyOnDashboard: true, pageName: p.name };
     }
   }
 
@@ -243,7 +250,7 @@ export function promoteChatInsightToDashboard(
   insight.updatedAt = new Date().toISOString();
   store.save();
 
-  return { insight, dashboardId, card, question: savedQuestion, alreadyOnDashboard: false };
+  return { insight, dashboardId, card, question: savedQuestion, alreadyOnDashboard: false, pageName: targetPage.name };
 }
 
 export function removeChatInsightFromDashboard(

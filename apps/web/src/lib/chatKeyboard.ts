@@ -5,6 +5,7 @@ export interface ChatComposerKeyEvent {
   metaKey?: boolean;
   isComposing?: boolean;
   keyCode?: number;
+  nativeEvent?: { isComposing?: boolean };
   preventDefault: () => void;
 }
 
@@ -24,15 +25,16 @@ export function handleChatComposerKeyDown(
   }
 ): 'submit' | 'newline' | 'ignore' {
   // Ignore IME composition (CJK / accented input)
-  if (e.isComposing || e.keyCode === 229) {
+  if (e.isComposing || e.nativeEvent?.isComposing || e.keyCode === 229) {
     return 'ignore';
   }
   if (e.key !== 'Enter') {
     return 'ignore';
   }
-  // Shift + Enter MUST insert a newline, never submit
+  // Shift + Enter MUST insert a newline, never submit. Do NOT preventDefault:
+  // the textarea inserts the newline natively, keeping the caret, undo history
+  // and selection replacement correct.
   if (e.shiftKey) {
-    e.preventDefault();
     return 'newline';
   }
   // Plain Enter or Ctrl/Cmd + Enter submits
@@ -42,4 +44,14 @@ export function handleChatComposerKeyDown(
   }
   options.onSubmit();
   return 'submit';
+}
+
+/**
+ * Single-line <input> fields that run an action on Enter.
+ * Returns true only for a plain Enter (no Shift, not IME composing).
+ */
+export function isPlainEnter(e: { key: string; shiftKey: boolean; isComposing?: boolean; keyCode?: number; nativeEvent?: { isComposing?: boolean } }): boolean {
+  if (e.key !== 'Enter' || e.shiftKey) return false;
+  if (e.isComposing || e.nativeEvent?.isComposing || e.keyCode === 229) return false;
+  return true;
 }

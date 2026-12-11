@@ -286,7 +286,16 @@ async function buildSemanticModel(workspaceId: string, schemas: TableSchema[], f
     const K = q(of.key.name);
 
     // Status column with a recognisable "successful transaction" value
-    const statusCol = of.t.columns.find((c) => STATUS_COL_RE.test(c.name) && /VARCHAR/i.test(c.type) && c.distinctCount >= 2 && c.distinctCount <= 20);
+    // An order lifecycle status (Delivered / Cancelled / Returned), not an analytic label that happens to end in
+    // "_status" (profitability_status, credit_status, risk_status), which says nothing about completed sales.
+    const statusCol = of.t.columns.find(
+      (c) =>
+        STATUS_COL_RE.test(c.name) &&
+        !/(profit|margin|risk|credit|loan|tier|segment|health|loyalty|churn|employment|marital|verification|member|account|kyc|quality)/i.test(c.name) &&
+        /VARCHAR/i.test(c.type) &&
+        c.distinctCount >= 2 &&
+        c.distinctCount <= 20
+    );
     if (statusCol) {
       const values = await distinctValues(workspaceId, T, statusCol.name);
       const valid = values.filter((v) => VALID_STATUS_RE.test(v.trim()));
@@ -315,7 +324,19 @@ async function buildSemanticModel(workspaceId: string, schemas: TableSchema[], f
       sourceCols.push(of.amount!.name);
     }
     const disc = col(of.t, DISCOUNT_RE, NUMERIC);
-    if (disc) {
+    // A recorded sales / revenue amount (Superstore "Sales") is what was charged: the discount is already in it.
+    // Subtracting the rate again would understate sales, so net = the amount as recorded and gross is derived.
+    const realizedAmount =
+      !(of.qty && of.price) && of.amount && /(^|_)(sales|sale_amount|revenue|net|paid|amount_paid|charged|billed)(_|$)/i.test(of.amount.name) && !/(gross|list|before|pre_?discount|original)/i.test(of.amount.name);
+    const discMax = disc ? Number(disc.max ?? 0) : 0;
+    if (disc && realizedAmount && discMax <= 100) {
+      const rate = discMax <= 1 ? `COALESCE(${q(disc.name)}, 0)` : `COALESCE(${q(disc.name)}, 0) / 100.0`;
+      netExpr = grossExpr;
+      grossExpr = `${netExpr} / NULLIF(1 - ${rate}, 0)`;
+      discountExpr = `(${grossExpr}) - (${netExpr})`;
+      discountNote = `${of.amount!.name} is recorded after discount; ${disc.name} is the rate given, so gross = ${of.amount!.name} / (1 - ${disc.name})`;
+      sourceCols.push(disc.name);
+    } else if (disc) {
       const maxV = Number(disc.max ?? 0);
       const pctLike = /(pct|percent|rate|%)/i.test(disc.name) || maxV <= 1;
       if (pctLike && maxV <= 1) {
@@ -1068,13 +1089,25 @@ export async function certifyPlanItem<T extends CertifiablePlanItem>(
   if (SINGLE_VALUE_TYPES.has(item.chartType)) {
     const m = matchMetric(model, item.title);
     if (m && m.unit !== 'date') {
-      const sql = metricSql(model, m.id);
+      let sql = metricSql(model, m.id);
+      // Keep the brief's own name for the number ("sales", "total_profit"), not the metric's internal alias
+      // ("net_sales_before_refunds"): the card label must read what the brief asked for.
+      const briefAlias =
+        item.chartConfig?.yFields?.[0] || item.sql.match(/\bAS\s+"?([a-z_][a-z0-9_]*)"?\s+FROM\b/i)?.[1];
+      let alias = outputAlias(m);
+      if (briefAlias && /^[a-z_][a-z0-9_]*$/i.test(briefAlias) && briefAlias !== alias) {
+        const quoted = ` AS ${q(alias)}`;
+        if (sql.includes(quoted)) {
+          sql = sql.split(quoted).join(` AS ${q(briefAlias)}`);
+          alias = briefAlias;
+        }
+      }
       if (sql.replace(/\s+/g, ' ') !== item.sql.replace(/\s+/g, ' ')) notes.push(`Certified metric "${m.name}" (${m.formula}) replaced the AI-written SQL.`);
       return {
         item: {
           ...item,
           sql,
-          chartConfig: { ...item.chartConfig, yFields: [outputAlias(m)], numberFormat: m.numberFormat, ...(m.currencySymbol ? { currencySymbol: m.currencySymbol } : {}) }
+          chartConfig: { ...item.chartConfig, yFields: [alias], numberFormat: m.numberFormat, ...(m.currencySymbol ? { currencySymbol: m.currencySymbol } : {}) }
         },
         certified: m,
         notes,
@@ -1093,7 +1126,9 @@ export async function certifyPlanItem<T extends CertifiablePlanItem>(
 /** Numbers quoted in AI narrative must exist in the validated results (tolerates rounding, K/M/B, % and thousands separators). */
 export function findUnsupportedNumbers(text: string, allowed: number[]): string[] {
   const pool = allowed.filter((n) => Number.isFinite(n));
-  const tokens = [...String(text || '').matchAll(/(-?\d[\d,]*(?:\.\d+)?)\s*(%|[kKmMbB]\b|million|billion|thousand)?/g)];
+  // A "-" right after a digit or letter is a range or hyphen ("20-30%", "Q1-2017"), not a minus sign; a trailing
+  // comma is punctuation, not part of the number.
+  const tokens = [...String(text || '').matchAll(/((?:(?<![\w)%])-)?\d(?:[\d,]*\d)?(?:\.\d+)?)\s*(%|[kKmMbB]\b|million|billion|thousand)?/g)];
   const bad: string[] = [];
   for (const t of tokens) {
     let v = Number(t[1].replace(/,/g, ''));

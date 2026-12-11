@@ -742,6 +742,10 @@ export interface FindingInspectResult {
   highlightColumn?: string;
   inspectSql: string;
   note?: string;
+  /** Rows shown (totalAffected is the real number of affected rows in the table when it can be counted). */
+  shownRows?: number;
+  /** Column holding a per-row description of the exact problem (e.g. "trailing space, double space"). */
+  issueColumn?: string;
 }
 
 export type EnrichmentCategory =
@@ -802,6 +806,19 @@ export interface DryRunPreviewResult {
   removedSample?: Record<string, unknown>[];
   columns: { name: string; type: string }[];
   executionMs: number;
+  /**
+   * Exact cell-level changes for fixes that keep every row (trim, cast, replace, impute…): the same row
+   * compared before and after, only where a value differs. `row` is the 1-based position in the table.
+   */
+  cellChanges?: { row: number; column: string; before: unknown; after: unknown }[];
+  /** How many cells change in each column (over the compared rows). */
+  changedByColumn?: { column: string; count: number }[];
+  /** Rows with at least one changed value. */
+  changedRows?: number;
+  /** Rows compared (the whole table, or the first N rows of a very large one). */
+  comparedRows?: number;
+  /** Columns the fix adds (e.g. an "_is_outlier" flag). */
+  addedColumns?: string[];
 }
 
 export interface CleaningSuggestion {

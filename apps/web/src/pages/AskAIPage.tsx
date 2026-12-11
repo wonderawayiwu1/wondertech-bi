@@ -15,6 +15,7 @@ import { apiFetch } from '../api';
 import { handleChatComposerKeyDown } from '../lib/chatKeyboard';
 import { VisualRenderer } from '../visuals/VisualRenderer';
 import { MarkdownView } from '../components/MarkdownView';
+import { swalToast } from '../lib/swal';
 
 interface AskAIPageProps {
   workspaceId: string;
@@ -116,7 +117,7 @@ export const AskAIPage: React.FC<AskAIPageProps> = ({ workspaceId, darkMode }) =
       chartType: entry.overrideChartType || entry.response.chartConfig.chartType
     };
     // Persist in Saved Chat Insights + promote directly to dashboard (deduplicated, with provenance)
-    await apiFetch(`/api/v1/workspaces/${workspaceId}/chat-insights`, {
+    const saved = await apiFetch<{ promotion?: { pageName?: string } }>(`/api/v1/workspaces/${workspaceId}/chat-insights`, {
       method: 'POST',
       body: JSON.stringify({
         title: cfg.title || entry.question.slice(0, 60),
@@ -134,6 +135,7 @@ export const AskAIPage: React.FC<AskAIPageProps> = ({ workspaceId, darkMode }) =
       })
     });
     setEntries((prev) => prev.map((e) => (e.id === entry.id ? { ...e, pinned: true } : e)));
+    if (dash) swalToast(`Pinned to "${dash.name}"${saved.promotion?.pageName ? `, page "${saved.promotion.pageName}"` : ''}`, 'success');
   };
 
   return (
@@ -188,16 +190,8 @@ export const AskAIPage: React.FC<AskAIPageProps> = ({ workspaceId, darkMode }) =
                 busy: loading,
                 onSubmit: () => ask()
               });
-              if (result === 'newline' && textareaRef.current) {
-                const el = textareaRef.current;
-                const start = el.selectionStart ?? 0;
-                const end = el.selectionEnd ?? 0;
-                setQuestion(`${question.slice(0, start)}\n${question.slice(end)}`);
-                el.selectionStart = start + 1;
-                el.selectionEnd = start + 1;
-                el.style.height = 'auto';
-                el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
-              }
+              // Shift+Enter: the textarea inserts the newline itself; onChange resizes it.
+              void result;
             }}
             placeholder="Ask anything about your data... (Enter to send, Shift+Enter for a new line)"
             className="flex-1 px-4 py-3 rounded-xl bg-slate-100 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 text-sm focus:outline-none focus:border-blue-500 resize-none max-h-[180px]"

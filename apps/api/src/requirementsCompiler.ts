@@ -15,7 +15,7 @@
  * Every item is still executed and verified by the normal Autopilot pipeline.
  */
 import type { AgentPlanItem, ChartType, TableSchema } from '@wondertech/shared';
-import { quoteIdent, runRawSql, escapeSqlLiteral } from './duckdb.js';
+import { quoteIdent, runRawSql, escapeSqlLiteral, isMeasureColumn } from './duckdb.js';
 import { columnValueCounts, domainSuggestions } from './valueGrouping.js';
 import { newId } from './store.js';
 import { resolveRegions } from './geoRegions.js';
@@ -28,6 +28,8 @@ export interface CompiledPlan {
   /** Columns / measures the compiled items cover (used to drop duplicate AI items). */
   coveredDimensions: string[];
   coveredMeasures: string[];
+  /** Measures that got a CY KPI card (AI KPI cards on these are duplicates). */
+  kpiMeasures?: string[];
   currentYear?: number;
   previousYear?: number;
 }
@@ -37,8 +39,22 @@ const TITLE = (s: string) => s.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUp
 const words = (s: string) => s.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
 const singular = (w: string) => w.replace(/ies$/, 'y').replace(/(ses|xes)$/, (m) => m.slice(0, -2)).replace(/s$/, '');
 
+/**
+ * The brief wants totals over the whole dataset ("all-time totals", "across the full dataset", "no year should be
+ * pre-selected"): KPIs and charts must not be narrowed to one year, even if it also mentions an optional YoY view.
+ */
+export function briefWantsAllTimeTotals(brief: string): boolean {
+  return /all[- ]time|across (the )?(full|entire|whole|complete) (data ?set|dataset|data)|(full|entire|whole|complete) data ?set|across all years|aggregated across all years|not (be )?filtered to (any )?(a )?single year|no year (should be |is |must be )?(pre-?)?selected|(with|without) no year filter|grand totals?/i.test(brief);
+}
+
+/**
+ * The brief asks for a current-year vs previous-year view as its main lens: "current year vs previous year",
+ * "CY / PY", "2016 vs 2015". A year range ("2014–2017") is the data's span, not a comparison, and an all-time
+ * brief keeps all-time figures (an optional YoY indicator is left to the per-page planner).
+ */
 export function briefAsksForYearComparison(brief: string): boolean {
-  return /current year|previous year|prior year|last year|this year|\bcy\b|\bpy\b|year[- ]over[- ]year|\byoy\b|year on year|\b(19|20)\d{2}\b[^.]{0,40}\b(19|20)\d{2}\b/i.test(brief);
+  if (briefWantsAllTimeTotals(brief)) return false;
+  return /current year|previous year|prior year|last year|this year|\bcy\b|\bpy\b|year[- ]over[- ]year|\byoy\b|year on year|\b(19|20)\d{2}\b\s*(vs\.?|versus|compared (with|to)|against|and)\s*\b(19|20)\d{2}\b/i.test(brief);
 }
 
 /** Phrases that point at a column, e.g. vehicle_type -> "vehicle type", "type of vehicle", "vehicle". */
@@ -88,11 +104,16 @@ export async function compileRequirementPlan(workspaceId: string, brief: string,
   if (py === undefined) return empty;
 
   // Measures named in the brief: numeric columns whose meaningful word appears ("casualties" -> number_of_casualties).
-  const numeric = fact.columns.filter((c) => /INT|DOUBLE|DECIMAL|FLOAT|NUMERIC|REAL/i.test(c.type));
-  const measureCols = numeric.filter((c) => {
+  // Real measures only: a row number or key (row_key, row_id, order_no) is never summed, even when the brief names it.
+  const numeric = fact.columns.filter((c) => /INT|DOUBLE|DECIMAL|FLOAT|NUMERIC|REAL/i.test(c.type) && c.isMeasure !== false && isMeasureColumn(c.name, c.type));
+  const lowerBrief = brief.toLowerCase();
+  const firstMention = (c: { name: string }) => {
     const core = words(c.name).filter((w) => !['number', 'of', 'no', 'num', 'total', 'count', 'qty'].includes(w));
-    return core.length > 0 && core.some((w) => mentions(brief, w) || mentions(brief, singular(w)));
-  });
+    const hits = core.flatMap((w) => [w, singular(w)]).map((w) => lowerBrief.search(new RegExp(`\\b${w}`))).filter((i) => i >= 0);
+    return hits.length ? Math.min(...hits) : Infinity;
+  };
+  // In the order the brief names them ("Total Sales, Total Profit…"), so the headline measure is the brief's first.
+  const measureCols = numeric.filter((c) => firstMention(c) < Infinity).sort((a, b) => firstMention(a) - firstMention(b));
   const primary = measureCols[0];
   if (!primary) return empty;
   const mWord = TITLE(words(primary.name).filter((w) => !['number', 'of', 'no', 'num', 'total'].includes(w)).join(' ') || primary.name);
@@ -104,9 +125,14 @@ export async function compileRequirementPlan(workspaceId: string, brief: string,
   const GENERIC_TABLE_WORDS = new Set(['data', 'dataset', 'table', 'tbl', 'sheet', 'sheet1', 'raw', 'clean', 'cleaned', 'final', 'export', 'file', 'csv', 'xlsx', 'main', 'master', 'fact', 'records', 'record', 'info', 'details', 'v1', 'v2', 'new', 'copy', 'analysis', 'report']);
   const tableWords = words(fact.name).filter((w) => !GENERIC_TABLE_WORDS.has(w) && !/^\d+$/.test(w));
   const entityWord = singular(tableWords.slice(-1)[0] || 'record');
-  const idCol = fact.columns.find((c) => /(^|_)(id|index|ref|key|no)$/i.test(c.name) && c.distinctCount === fact.rowCount);
+  // A business entity id (order_id: one order spans several lines) names what is counted: "Orders", not "Superstores".
+  // A row number (row_key / row_id) is not an entity; it only counts rows.
+  const ROW_NUMBER_RE = /^(row_?(key|id|no|num|number|index)|index|sk|surrogate_key)$/i;
+  const entityIdCol = fact.columns.find((c) => /^(order|invoice|transaction|booking|ticket|claim|loan|accident|encounter|shipment|sale)s?_?(id|no|number|ref)$/i.test(c.name) && c.distinctCount >= 2);
+  const idCol = entityIdCol || fact.columns.find((c) => /(^|_)(id|index|ref|key|no)$/i.test(c.name) && !ROW_NUMBER_RE.test(c.name) && c.distinctCount === fact.rowCount);
   const countExpr = idCol ? `COUNT(DISTINCT ${quoteIdent(idCol.name)})` : 'COUNT(*)';
-  const entityTitle = TITLE(`${entityWord}s`);
+  const entityWordFinal = entityIdCol ? singular(words(entityIdCol.name)[0]) : entityWord;
+  const entityTitle = TITLE(`${entityWordFinal}s`);
 
   const items: DraftItem[] = [];
   const notes: string[] = [];
@@ -142,11 +168,39 @@ export async function compileRequirementPlan(workspaceId: string, brief: string,
     ),
     kpi(
       `Total CY ${entityTitle}`,
-      `Number of ${entityWord}s in ${cy} compared with ${py}.`,
-      `SELECT ${countExpr} FILTER (WHERE ${yr} = ${cy}) AS total_cy_${entityWord}s, ${countExpr} FILTER (WHERE ${yr} = ${py}) AS total_py_${entityWord}s FROM ${T}`,
-      `total_cy_${entityWord}s`
+      `Number of ${entityWordFinal}s in ${cy} compared with ${py}.`,
+      `SELECT ${countExpr} FILTER (WHERE ${yr} = ${cy}) AS total_cy_${entityWordFinal}s, ${countExpr} FILTER (WHERE ${yr} = ${py}) AS total_py_${entityWordFinal}s FROM ${T}`,
+      `total_cy_${entityWordFinal}s`
     )
   );
+  // More headline KPIs: every other measure the brief names (up to 5), each CY with PY; rates, prices, discounts
+  // and durations are averaged, amounts summed. Customers are counted when there is a customer id.
+  const extraMeasures = measureCols.slice(1, 6);
+  for (const c of extraMeasures) {
+    const avg = /(rate|pct|percent|ratio|discount|price|days|duration|score|rating|age|margin)/i.test(c.name);
+    const word = TITLE(words(c.name).filter((w) => !['number', 'of', 'no', 'num', 'total'].includes(w)).join(' ') || c.name);
+    const key = words(c.name).join('_') || c.name;
+    const agg = `${avg ? 'AVG' : 'SUM'}(${quoteIdent(c.name)})`;
+    items.push(
+      kpi(
+        `${avg ? 'Average' : 'Total'} CY ${word}`,
+        `${avg ? 'Average' : 'Total'} ${word.toLowerCase()} in ${cy} compared with ${py}.`,
+        `SELECT ${agg} FILTER (WHERE ${yr} = ${cy}) AS ${avg ? 'avg' : 'total'}_cy_${key}, ${agg} FILTER (WHERE ${yr} = ${py}) AS ${avg ? 'avg' : 'total'}_py_${key} FROM ${T}`,
+        `${avg ? 'avg' : 'total'}_cy_${key}`
+      )
+    );
+  }
+  const customerCol = fact.columns.find((c) => /^(customer|client|patient|member|user|borrower)s?_?(id|key|no|number)$/i.test(c.name));
+  if (customerCol) {
+    items.push(
+      kpi(
+        `CY ${TITLE(singular(words(customerCol.name)[0]))}s`,
+        `Distinct ${words(customerCol.name)[0]}s in ${cy} compared with ${py}.`,
+        `SELECT COUNT(DISTINCT ${quoteIdent(customerCol.name)}) FILTER (WHERE ${yr} = ${cy}) AS cy_customers, COUNT(DISTINCT ${quoteIdent(customerCol.name)}) FILTER (WHERE ${yr} = ${py}) AS py_customers FROM ${T}`,
+        'cy_customers'
+      )
+    );
+  }
 
   // Dimensions named in the brief.
   const cats = fact.columns.filter((c) => /VARCHAR|TEXT|STRING/i.test(c.type) && c.name !== idCol?.name && c.distinctCount >= 2 && c.distinctCount <= 500);
@@ -302,19 +356,27 @@ export async function compileRequirementPlan(workspaceId: string, brief: string,
   }
 
   notes.unshift(`Time intelligence: current year = ${cy}, previous year = ${py} (from "${date!.name}"); KPIs show CY values with the change vs ${py}.`);
-  return { items, notes, coveredDimensions, coveredMeasures: [primary.name], currentYear: cy, previousYear: py };
+  return { items, notes, coveredDimensions, coveredMeasures: [primary.name], kpiMeasures: [primary.name, ...extraMeasures.map((c) => c.name)], currentYear: cy, previousYear: py };
 }
 
 /** Drops AI-planned items that duplicate compiled ones (same measure KPI, or a breakdown by a covered column). */
 export function withoutDuplicates(aiItems: DraftItem[], compiled: CompiledPlan): DraftItem[] {
   if (compiled.items.length === 0) return aiItems;
+  // A duplicate is the SAME measure shown the same way: "Profit by Region" is not a duplicate of "CY Sales by
+  // Region", and a brief's page of Profitability visuals must survive even when a CY breakdown uses the column.
+  const usesMeasure = (sql: string, list: string[]) => list.some((m) => new RegExp(`\\b${m.toLowerCase().replace(/[^a-z0-9_]/g, '')}\\b`).test(sql));
+  const kpiMeasures = compiled.kpiMeasures?.length ? compiled.kpiMeasures : compiled.coveredMeasures;
+  // Compiled items sit on one page; a visual the brief asks for on ANOTHER page ("Segment Deep-Dive: Sales by
+  // Segment") is that page's content, not a duplicate.
+  const compiledPage = compiled.items[0]?.pageName;
   return aiItems.filter((it) => {
+    if (compiledPage && it.pageName && it.pageName !== compiledPage) return true;
     const sql = it.sql.toLowerCase();
-    const groupsByCovered = compiled.coveredDimensions.some((d) => /group\s+by/.test(sql) && sql.includes(d.toLowerCase()));
-    const kpiOnMeasure = it.chartType === 'kpi' && compiled.coveredMeasures.some((m) => sql.includes(m.toLowerCase()));
-    const trendOnMeasure = /trend|monthly/i.test(it.title) && compiled.coveredMeasures.some((m) => sql.includes(m.toLowerCase()));
-    // The compiled KPIs are current-year values: an all-years KPI beside them would be inconsistent and misleading.
-    const kpiNotYearScoped = it.chartType === 'kpi' && !/year\s*\(|extract\s*\(\s*year|strftime/i.test(sql);
-    return !groupsByCovered && !kpiOnMeasure && !trendOnMeasure && !kpiNotYearScoped;
+    const onCovered = usesMeasure(sql, compiled.coveredMeasures);
+    const groupsByCovered = onCovered && compiled.coveredDimensions.some((d) => /group\s+by/.test(sql) && sql.includes(d.toLowerCase()));
+    // A KPI card on a measure that already has a CY card (same number twice, one all-years and one CY).
+    const kpiOnMeasure = it.chartType === 'kpi' && usesMeasure(sql, kpiMeasures) && !/count\s*\(/.test(sql);
+    const trendOnMeasure = /trend|monthly/i.test(it.title) && /cy|current year|vs\s*py|previous year/i.test(it.title) && onCovered;
+    return !groupsByCovered && !kpiOnMeasure && !trendOnMeasure;
   });
 }

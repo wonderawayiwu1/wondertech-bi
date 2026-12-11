@@ -36,6 +36,8 @@ import { swalConfirm, swalPrompt, swalDualPrompt, swalToast } from '../lib/swal'
 import { WonderPrepStudio } from '../components/WonderPrepStudio';
 import { ColumnFilterMenu } from '../components/ColumnFilterMenu';
 import { GroupValuesDialog } from '../components/GroupValuesDialog';
+import { FullName } from '../components/FullName';
+import { isPlainEnter } from '../lib/chatKeyboard';
 
 interface DataSourcesPageProps {
   workspaceId: string;
@@ -1438,9 +1440,9 @@ This is not an automatic fix: it can change the meaning of your data. Apply it o
                     : 'border-transparent hover:bg-slate-100 dark:hover:bg-slate-800/70'
                 }`}
               >
-                <div className="min-w-0">
-                  <div className="text-xs font-bold truncate flex items-center gap-1.5">
-                    <TableIcon className="w-3.5 h-3.5 text-blue-400 shrink-0" /> {t.name}
+                <div className="flex-1 min-w-0">
+                  <div className="text-xs font-bold flex items-start gap-1.5 leading-snug">
+                    <TableIcon className="w-3.5 h-3.5 text-blue-400 shrink-0 mt-px" /> <FullName name={t.name} />
                   </div>
                   <div className="text-[11px] text-slate-400 mt-0.5">
                     {t.rowCount.toLocaleString()} rows • {t.columns.length} cols
@@ -2074,7 +2076,7 @@ This is not an automatic fix: it can change the meaning of your data. Apply it o
                           <input
                             value={aiTransformPrompt}
                             onChange={(e) => setAiTransformPrompt(e.target.value)}
-                            onKeyDown={(e) => e.key === 'Enter' && runAiTransform()}
+                            onKeyDown={(e) => isPlainEnter(e) && runAiTransform()}
                             placeholder={`Tell AI how to transform "${activeSchema.name}" (e.g. "Split ${activeCol} by space", "Remove duplicates", "Add margin_pct column")...`}
                             className="flex-1 min-w-[240px] px-3 py-1.5 rounded-xl bg-white dark:bg-slate-950 border border-indigo-200 dark:border-slate-700 text-xs focus:outline-none focus:border-indigo-500"
                           />

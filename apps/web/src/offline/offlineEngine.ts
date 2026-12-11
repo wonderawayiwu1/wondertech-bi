@@ -41,6 +41,8 @@ export interface OfflineDashboardBundle {
   cardData: Record<string, OfflineCardPayload>;
   geoMaps?: Record<string, unknown>;
   geoManifest?: { id: string; file: string; regions: string[] }[];
+  /** Cities placed on maps (only the matched ones). */
+  geoCities?: { cities: [string, string, string, number, number, number][]; packByCountry: Record<string, string> };
   /** Tables + schema for exact offline filtering with DuckDB-WASM (absent when the data was too large to embed). */
   sqlData?: OfflineSqlData;
 }

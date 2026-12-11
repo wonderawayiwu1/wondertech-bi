@@ -31,7 +31,12 @@ function installGeoShim(b: OfflineDashboardBundle): void {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url;
     if (url.startsWith('/geo/')) {
       const file = url.slice('/geo/'.length);
-      const body = file === 'manifest.json' ? { maps: manifest } : b.geoMaps?.[manifest.find((p) => p.file === file)?.id || ''];
+      const body =
+        file === 'manifest.json'
+          ? { maps: manifest }
+          : file === 'cities.json'
+            ? b.geoCities
+            : b.geoMaps?.[manifest.find((p) => p.file === file)?.id || ''];
       if (body) return Promise.resolve(new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' } }));
       return Promise.resolve(new Response('{}', { status: 404 }));
     }

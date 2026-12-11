@@ -1748,6 +1748,75 @@ interface GeoPack {
 }
 let geoManifestPromise: Promise<GeoPack[]> | null = null;
 const geoLoaded = new Map<string, Promise<void>>();
+
+/** One city of the GeoNames index (public/geo/cities.json, CC BY 4.0). */
+interface CityPoint {
+  name: string;
+  cc: string;
+  lat: number;
+  lon: number;
+  pop: number;
+}
+interface CityIndex {
+  byName: Map<string, CityPoint[]>;
+  packByCountry: Record<string, string>;
+}
+let cityIndexPromise: Promise<CityIndex | null> | null = null;
+const normCity = (s: string) =>
+  s
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .replace(/&/g, ' and ')
+    .replace(/[^a-z0-9]+/g, '');
+
+/** Loaded only when a column looks like cities (2 MB in the app; offline exports embed just the matched cities). */
+function loadCityIndex(): Promise<CityIndex | null> {
+  const attempt = (cityIndexPromise ??= fetch('/geo/cities.json')
+    .then((r) => (r.ok ? r.json() : null))
+    .then((j: { cities?: [string, string, string, number, number, number][]; packByCountry?: Record<string, string> } | null) => {
+      if (!j?.cities?.length) return null;
+      const byName = new Map<string, CityPoint[]>();
+      for (const [name, alts, cc, lat, lon, pop] of j.cities) {
+        const point = { name, cc, lat, lon, pop };
+        for (const n of new Set([name, ...(alts ? alts.split('|') : [])].map(normCity))) {
+          if (!n) continue;
+          const list = byName.get(n);
+          if (list) list.push(point);
+          else byName.set(n, [point]);
+        }
+      }
+      return { byName, packByCountry: j.packByCountry || {} };
+    })
+    .catch(() => null));
+  return attempt.then((idx) => {
+    if (!idx && cityIndexPromise === attempt) cityIndexPromise = null;
+    return idx;
+  });
+}
+
+/**
+ * Place a column's values as cities: the country most of them belong to wins (so "Victoria" or "Perth" resolve
+ * to the dataset's country), then each value takes that country's most populous city of that name.
+ */
+function matchCities(idx: CityIndex, values: string[]): { cc: string; points: Map<string, CityPoint>; missing: string[] } | null {
+  const distinct = [...new Set(values.map((v) => v.trim()).filter(Boolean))];
+  if (distinct.length < 2) return null;
+  const votes = new Map<string, number>();
+  for (const v of distinct) for (const cc of new Set((idx.byName.get(normCity(v)) || []).map((p) => p.cc))) votes.set(cc, (votes.get(cc) || 0) + 1);
+  const cc = [...votes.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+  if (!cc) return null;
+  const points = new Map<string, CityPoint>();
+  const missing: string[] = [];
+  for (const v of distinct) {
+    const hit = (idx.byName.get(normCity(v)) || []).filter((p) => p.cc === cc).sort((a, b) => b.pop - a.pop)[0];
+    if (hit) points.set(v, hit);
+    else missing.push(v);
+  }
+  // Most values must be places in one country; otherwise this is not a city column.
+  if (points.size < 2 || points.size / distinct.length < 0.4) return null;
+  return { cc, points, missing };
+}
 /** Bounding box per region, for zooming to a selected state. */
 const geoBounds = new Map<string, Map<string, [number, number, number, number]>>();
 
@@ -1816,11 +1885,15 @@ const normRegion = (s: string, packId = '') => {
 };
 
 function loadGeoManifest(): Promise<GeoPack[]> {
-  geoManifestPromise ??= fetch('/geo/manifest.json')
+  const attempt = (geoManifestPromise ??= fetch('/geo/manifest.json')
     .then((r) => (r.ok ? r.json() : { maps: [] }))
     .then((j: { maps?: GeoPack[] }) => j.maps || [])
-    .catch(() => []);
-  return geoManifestPromise;
+    .catch(() => []));
+  // A failed or empty load is not cached: one network hiccup must not disable maps for the whole session.
+  return attempt.then((maps) => {
+    if (!maps.length && geoManifestPromise === attempt) geoManifestPromise = null;
+    return maps;
+  });
 }
 
 function ensureGeoRegistered(pack: GeoPack): Promise<void> {
@@ -1910,6 +1983,8 @@ const MapVisual: React.FC<{
   const [matchedRegionCol, setMatchedRegionCol] = useState<string>('');
   const [matchedCount, setMatchedCount] = useState<number>(-1);
   const [error, setError] = useState('');
+  // City column (Gladstone, Logan City…): values placed as points on the country map instead of filled regions.
+  const [cityMode, setCityMode] = useState<{ col: string; cc: string; points: Map<string, CityPoint>; missing: string[] } | null>(null);
   const clickRef = useRef(onDataClick);
   clickRef.current = onDataClick;
 
@@ -1938,9 +2013,37 @@ const MapVisual: React.FC<{
           }
         }
       }
+      // No region names matched (or only a stray one): try the values as cities on their country's map.
+      if ((best?.hits ?? 0) < 2) {
+        const idx = await loadCityIndex();
+        if (cancelled) return;
+        let city: ({ col: string } & NonNullable<ReturnType<typeof matchCities>>) | null = null;
+        for (const col of idx ? candidateCols : []) {
+          const m = matchCities(idx!, rows.map((r) => String(r[col] ?? '')));
+          if (m && (!city || m.points.size > city.points.size)) city = { col, ...m };
+        }
+        if (city) {
+          const packId = idx!.packByCountry[city.cc];
+          const target = packs.find((p) => p.id === packId) || packs.find((p) => p.id === 'world_countries');
+          if (target) {
+            await ensureGeoRegistered(target);
+            if (cancelled) return;
+            setCityMode(city);
+            setMatchedRegionCol(city.col);
+            setMatchedCount(city.points.size);
+            setPack(target);
+            return;
+          }
+        }
+      }
+      if (!cancelled) setCityMode(null);
       const chosen = best?.p || packs.find((p) => p.id === config.geoMap) || packs[0];
       if (!chosen) {
-        if (!cancelled) setError('No map pack is installed (apps/web/public/geo).');
+        // No map geometry available here (e.g. an older offline export): show the breakdown instead of an error.
+        if (!cancelled) {
+          setMatchedRegionCol(candidateCols[0] || '');
+          setMatchedCount(0);
+        }
         return;
       }
       if (!cancelled) {
@@ -1960,6 +2063,84 @@ const MapVisual: React.FC<{
 
   useEffect(() => {
     if (!pack || !divRef.current || matchedCount === 0) return;
+    if (cityMode) {
+      const numColsC = columns.filter((c) => isNumericCol(c, rows) && !isIdName(c.name)).map((c) => c.name);
+      const valueColC = (config.yFields || []).find((f) => numColsC.includes(f)) || numColsC[0];
+      const byCity = new Map<string, { r: Record<string, unknown>; v: number; n: number }>();
+      for (const r of rows) {
+        const key = String(r[cityMode.col] ?? '').trim();
+        if (!cityMode.points.has(key)) continue;
+        const cur = byCity.get(key);
+        const v = valueColC ? toNum(r[valueColC]) : 1;
+        if (cur) {
+          cur.v += v;
+          cur.n++;
+        } else byCity.set(key, { r, v, n: 1 });
+      }
+      const maxC = Math.max(1, ...[...byCity.values()].map((x) => x.v));
+      const color = palette[0] || '#2563EB';
+      const pts = [...byCity.entries()].map(([name, x]) => {
+        const p = cityMode.points.get(name)!;
+        return { name, value: [p.lon, p.lat, x.v], itemStyle: { color, opacity: 0.85, borderColor: '#ffffff', borderWidth: 1, shadowBlur: 6, shadowColor: `${color}55` } };
+      });
+      // Frame the cities, not the whole country (e.g. east-coast towns fill the card instead of a dot on Australia).
+      const lons = pts.map((p) => p.value[0] as number);
+      const lats = pts.map((p) => p.value[1] as number);
+      const packBoxes = [...(geoBounds.get(pack.id)?.values() || [])];
+      const fullW = packBoxes.length ? Math.max(...packBoxes.map((b) => b[2])) - Math.min(...packBoxes.map((b) => b[0])) : 360;
+      const fullH = packBoxes.length ? Math.max(...packBoxes.map((b) => b[3])) - Math.min(...packBoxes.map((b) => b[1])) : 180;
+      const spanW = Math.max(...lons) - Math.min(...lons);
+      const spanH = Math.max(...lats) - Math.min(...lats);
+      const zoomC = Math.min(12, Math.max(1, (Math.max(fullW, fullH) / Math.max(spanW, spanH, 1)) * 0.7));
+      const chartC = echarts.init(divRef.current, undefined, { renderer: 'canvas' });
+      chartC.setOption({
+        tooltip: {
+          trigger: 'item',
+          backgroundColor: darkMode ? '#0f172a' : '#ffffff',
+          borderColor: darkMode ? '#334155' : '#e2e8f0',
+          textStyle: { color: darkMode ? '#f1f5f9' : '#0f172a', fontSize: 12 },
+          formatter: (p: { name: string }) => {
+            const x = byCity.get(p.name);
+            if (!x) return p.name;
+            const lines = Object.entries(x.r)
+              .filter(([k]) => k !== cityMode.col)
+              .map(([k, v]) => `${labelOf(k)}: <strong>${fmtCell(k, k === valueColC ? x.v : v, config)}</strong>`);
+            return `<strong>${p.name}</strong><br/>${x.n > 1 ? `Records: <strong>${x.n}</strong><br/>` : ''}${lines.join('<br/>')}`;
+          }
+        },
+        geo: {
+          map: pack.id,
+          roam: true,
+          scaleLimit: { min: 0.8, max: 40 },
+          layoutCenter: ['50%', '50%'],
+          layoutSize: '92%',
+          center: [(Math.max(...lons) + Math.min(...lons)) / 2, (Math.max(...lats) + Math.min(...lats)) / 2],
+          zoom: zoomC,
+          itemStyle: { areaColor: darkMode ? '#1e293b' : '#e2e8f0', borderColor: darkMode ? '#0f172a' : '#ffffff', borderWidth: 0.7 },
+          emphasis: { itemStyle: { areaColor: darkMode ? '#334155' : '#cbd5e1' }, label: { show: false } }
+        },
+        series: [
+          {
+            type: 'scatter',
+            coordinateSystem: 'geo',
+            symbolSize: (val: number[]) => Math.max(8, Math.min(36, 8 + Math.sqrt(Math.max(0, val[2] || 0) / maxC) * 28)),
+            label: { show: pts.length <= 25, formatter: '{b}', position: 'right', fontSize: 9, color: darkMode ? '#cbd5e1' : '#334155' },
+            emphasis: { label: { show: true, fontWeight: 'bold' } },
+            data: pts
+          }
+        ]
+      } as echarts.EChartsOption);
+      chartC.on('click', (params: { name?: string }) => {
+        const x = params.name ? byCity.get(params.name) : undefined;
+        if (x) clickRef.current?.(cityMode.col, String(x.r[cityMode.col]), x.r);
+      });
+      const obsC = new ResizeObserver(() => !chartC.isDisposed() && chartC.resize());
+      obsC.observe(divRef.current);
+      return () => {
+        obsC.disconnect();
+        chartC.dispose();
+      };
+    }
     const regionCol = matchedRegionCol || (config.xField && columns.some((c) => c.name === config.xField) ? config.xField : textCols[0]?.name) || '';
     const numCols = columns.filter((c) => isNumericCol(c, rows) && !isIdName(c.name)).map((c) => c.name);
     const valueCol = (config.yFields || []).find((f) => numCols.includes(f)) || numCols[0];
@@ -2120,7 +2301,7 @@ const MapVisual: React.FC<{
       chart.dispose();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pack, rows, columns, darkMode, mapStyle, config.colorField, config.categoryColors, config.xField, (focusValues || []).join('|')]);
+  }, [pack, cityMode, rows, columns, darkMode, mapStyle, config.colorField, config.categoryColors, config.xField, (focusValues || []).join('|')]);
 
   const legendCats = useMemo(() => {
     const catCol = config.colorField && columns.some((c) => c.name === config.colorField) ? config.colorField : undefined;
@@ -2143,7 +2324,7 @@ const MapVisual: React.FC<{
     return (
       <div className="space-y-2">
         <div className="text-[11px] px-3 py-1.5 rounded-lg bg-[#EEF6FC] dark:bg-sky-500/10 border border-[#509EE3]/25 text-[#2C6FA8] dark:text-sky-300">
-          Granular <strong>{labelOf(dimCol)}</strong> boundaries are not in the GeoJSON map pack — displaying interactive breakdown by <strong>{labelOf(dimCol)}</strong> ({rows.length} rows).
+          No map shapes are available for <strong>{labelOf(dimCol)}</strong> values (maps cover countries and states / provinces), so this shows a ranked breakdown by <strong>{labelOf(dimCol)}</strong> ({rows.length} rows).
         </div>
         <EChartVisual
           config={{ ...config, chartType: 'bar_horizontal', xField: dimCol, yFields: [fallbackY] }}
@@ -2173,7 +2354,16 @@ const MapVisual: React.FC<{
           ))}
         </div>
       )}
-      <div className="absolute top-2 right-2 z-10 flex items-center gap-1 bg-white/90 dark:bg-slate-900/90 backdrop-blur-xs p-0.5 rounded-lg border border-[#E8EDF3] dark:border-slate-800 text-[10px] font-bold">
+      {cityMode && (
+        <div className="absolute bottom-1 left-2 right-2 z-10 flex flex-wrap items-end justify-between gap-2 text-[10px] text-[#696E7B] dark:text-slate-400 pointer-events-none">
+          <span className="bg-white/85 dark:bg-slate-900/85 px-1.5 py-0.5 rounded">
+            {cityMode.points.size} {labelOf(cityMode.col)} value{cityMode.points.size === 1 ? '' : 's'} placed
+            {cityMode.missing.length > 0 ? ` · not found: ${cityMode.missing.slice(0, 6).join(', ')}${cityMode.missing.length > 6 ? ` +${cityMode.missing.length - 6}` : ''}` : ''}
+          </span>
+          <span className="bg-white/85 dark:bg-slate-900/85 px-1.5 py-0.5 rounded">City locations: GeoNames (CC BY 4.0)</span>
+        </div>
+      )}
+      <div className={`absolute top-2 right-2 z-10 flex items-center gap-1 bg-white/90 dark:bg-slate-900/90 backdrop-blur-xs p-0.5 rounded-lg border border-[#E8EDF3] dark:border-slate-800 text-[10px] font-bold ${cityMode ? 'hidden' : ''}`}>
         <button
           type="button"
           onClick={() => setMapStyle('filled')}

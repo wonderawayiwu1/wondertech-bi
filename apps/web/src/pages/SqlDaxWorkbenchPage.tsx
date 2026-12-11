@@ -29,6 +29,8 @@ import { apiFetch } from '../api';
 import { swalPrompt, swalToast } from '../lib/swal';
 import { VisualRenderer } from '../visuals/VisualRenderer';
 import { QueryExportShareBar } from '../components/QueryExportShareBar';
+import { FullName } from '../components/FullName';
+import { isPlainEnter } from '../lib/chatKeyboard';
 
 interface SqlDaxWorkbenchPageProps {
   workspaceId: string;
@@ -424,10 +426,10 @@ export const SqlDaxWorkbenchPage: React.FC<SqlDaxWorkbenchPageProps> = ({
                         <button
                           type="button"
                           onClick={() => setExpandedTables((prev) => ({ ...prev, [t.name]: !open }))}
-                          className="flex items-center gap-1.5 text-xs font-bold text-[#22242B] dark:text-slate-100 truncate cursor-pointer flex-1 text-left"
+                          className="flex items-start gap-1.5 text-xs font-bold text-[#22242B] dark:text-slate-100 cursor-pointer flex-1 min-w-0 text-left leading-snug"
                         >
                           {open ? <ChevronDown className="w-3.5 h-3.5 shrink-0 text-[#509EE3]" /> : <ChevronRight className="w-3.5 h-3.5 shrink-0 text-slate-400" />}
-                          <span className="truncate">{t.name}</span>
+                          <FullName name={t.name} />
                         </button>
                         <button
                           type="button"
@@ -451,9 +453,9 @@ export const SqlDaxWorkbenchPage: React.FC<SqlDaxWorkbenchPageProps> = ({
                               onClick={() =>
                                 insertAtCursor(mode === 'sql' ? `"${c.name}"` : `${t.name}[${c.name}]`)
                               }
-                              className="w-full px-2 py-1 rounded-lg hover:bg-[#EEF6FC] dark:hover:bg-slate-800 flex items-center justify-between text-[11px] cursor-pointer text-left"
+                              className="w-full px-2 py-1 rounded-lg hover:bg-[#EEF6FC] dark:hover:bg-slate-800 flex items-start justify-between gap-1 text-[11px] cursor-pointer text-left"
                             >
-                              <span className="font-mono text-[#22242B] dark:text-slate-200 truncate">{c.name}</span>
+                              <FullName name={c.name} className="font-mono text-[#22242B] dark:text-slate-200" />
                               <span className="text-[9.5px] text-slate-400 uppercase shrink-0 ml-1">{c.type.slice(0, 7)}</span>
                             </button>
                           ))}
@@ -538,7 +540,7 @@ export const SqlDaxWorkbenchPage: React.FC<SqlDaxWorkbenchPageProps> = ({
                 <input
                   value={aiPrompt}
                   onChange={(e) => setAiPrompt(e.target.value)}
-                  onKeyDown={(e) => e.key === 'Enter' && generateWithAI()}
+                  onKeyDown={(e) => isPlainEnter(e) && !aiBusy && aiPrompt.trim() && generateWithAI()}
                   placeholder="Describe a query in plain English to generate DuckDB SQL (e.g. 'Top 10 states by total seats won')..."
                   className="flex-1 px-3 py-1.5 rounded-xl bg-[#F9FBFC] dark:bg-slate-950 border border-[#D8E0EA] dark:border-slate-700 text-xs focus:outline-none focus:border-[#509EE3]"
                 />

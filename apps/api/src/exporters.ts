@@ -95,10 +95,60 @@ interface OfflineDashboardBundle {
   questions?: SavedQuestion[];
   /** Manifest entries for the embedded map packs. */
   geoManifest?: { id: string; file: string; regions: string[] }[];
+  /** Cities placed on maps (subset of public/geo/cities.json: only the matched ones). */
+  geoCities?: { cities: [string, string, string, number, number, number][]; packByCountry: Record<string, string> };
+}
+
+type CityRow = [string, string, string, number, number, number];
+
+/**
+ * Cities for map visuals in an offline export: for every card with a column of city names (same matching as the
+ * app: the country most values belong to, then that country's most populous city of each name), embed only those
+ * cities plus the country's map pack id. The full index (public/geo/cities.json, GeoNames CC BY 4.0) stays out.
+ */
+function collectInlineCities(cardData: Record<string, OfflineCardPayload>): { geoCities?: OfflineDashboardBundle['geoCities']; packIds: string[] } {
+  const file = [path.join(EXPORTER_REPO_ROOT, 'apps/web/public/geo/cities.json'), path.join(EXPORTER_REPO_ROOT, 'apps/web/dist/geo/cities.json')].find((f) => fs.existsSync(f));
+  if (!file) return { packIds: [] };
+  let idx: { cities: CityRow[]; packByCountry: Record<string, string> };
+  try {
+    idx = JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return { packIds: [] };
+  }
+  const norm = (s: string) => s.toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, '');
+  const byName = new Map<string, CityRow[]>();
+  for (const c of idx.cities) {
+    for (const n of new Set([c[0], ...(c[1] ? c[1].split('|') : [])].map(norm))) {
+      if (!n) continue;
+      const list = byName.get(n);
+      if (list) list.push(c);
+      else byName.set(n, [c]);
+    }
+  }
+  const chosen = new Set<CityRow>();
+  const ccs = new Set<string>();
+  for (const card of Object.values(cardData)) {
+    const textCols = card.columns.filter((col) => !/(INT|DOUBLE|FLOAT|DECIMAL|NUMERIC)/i.test(col.type)).map((col) => col.name);
+    for (const tc of textCols) {
+      const distinct = [...new Set(card.rows.map((r) => String(r[tc] ?? '').trim()).filter(Boolean))];
+      if (distinct.length < 2) continue;
+      const votes = new Map<string, number>();
+      for (const v of distinct) for (const cc of new Set((byName.get(norm(v)) || []).map((c) => c[2]))) votes.set(cc, (votes.get(cc) || 0) + 1);
+      const cc = [...votes.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
+      if (!cc) continue;
+      const hits = distinct.map((v) => (byName.get(norm(v)) || []).filter((c) => c[2] === cc).sort((a, b) => b[5] - a[5])[0]).filter(Boolean) as CityRow[];
+      if (hits.length < 2 || hits.length / distinct.length < 0.4) continue;
+      hits.forEach((h) => chosen.add(h));
+      ccs.add(cc);
+    }
+  }
+  if (!chosen.size) return { packIds: [] };
+  const packByCountry = Object.fromEntries([...ccs].filter((cc) => idx.packByCountry[cc]).map((cc) => [cc, idx.packByCountry[cc]]));
+  return { geoCities: { cities: [...chosen], packByCountry }, packIds: [...new Set([...Object.values(packByCountry), 'world_countries'])] };
 }
 
 /** Load any GeoJSON map packs referenced by map cards (or auto-matched by region names) so maps work 100% offline! */
-function collectInlineGeoMaps(cardData: Record<string, OfflineCardPayload>): Record<string, unknown> {
+function collectInlineGeoMaps(cardData: Record<string, OfflineCardPayload>, extraPackIds: string[] = []): Record<string, unknown> {
   const geoDirCandidates = [
     path.join(EXPORTER_REPO_ROOT, 'apps/web/public/geo'),
     path.join(EXPORTER_REPO_ROOT, 'apps/web/dist/geo')
@@ -106,8 +156,12 @@ function collectInlineGeoMaps(cardData: Record<string, OfflineCardPayload>): Rec
   const geoDir = geoDirCandidates.find((d) => fs.existsSync(path.join(d, 'manifest.json')));
   if (!geoDir) return {};
 
-  const mapCards = Object.values(cardData).filter((c) => c.chartConfig.chartType === 'map');
-  if (mapCards.length === 0) return {};
+  // Every card whose data names regions gets its map pack, not only cards that are maps at export time:
+  // the offline report lets the reader switch any visual to "map", and that must work without a server.
+  const allCards = Object.values(cardData);
+  const mapCards = allCards.filter((c) => c.chartConfig.chartType === 'map');
+  const otherCards = allCards.filter((c) => c.chartConfig.chartType !== 'map');
+  if (allCards.length === 0 && extraPackIds.length === 0) return {};
 
   let manifest: { maps?: { id: string; file: string; regions: string[] }[] } = {};
   try {
@@ -145,28 +199,39 @@ function collectInlineGeoMaps(cardData: Record<string, OfflineCardPayload>): Rec
     if (packId.includes('australia') && AU_CODES[base]) return AU_CODES[base];
     return base;
   };
-  const neededIds = new Set<string>();
+  // Country maps under city bubbles come first, so the 8-pack cap never drops them.
+  const neededIds = new Set<string>(extraPackIds.filter((id) => packs.some((p) => p.id === id)));
+  const regionSets = new Map(packs.map((p) => [p.id, new Set(p.regions.map((r) => normForPack(r, p.id)))]));
+  /** Best pack for a card's rows: the most distinct values that are region names of one pack. */
+  const bestPackFor = (c: OfflineCardPayload): { id: string; hits: number; distinct: number } => {
+    const textCols = c.columns.filter((col) => !/(INT|DOUBLE|FLOAT|DECIMAL|NUMERIC)/i.test(col.type)).map((col) => col.name);
+    let best = { id: '', hits: 0, distinct: 0 };
+    for (const tc of textCols) {
+      const values = [...new Set(c.rows.map((r) => String(r[tc] ?? '').trim()).filter(Boolean))];
+      if (!values.length) continue;
+      for (const p of packs) {
+        const rSet = regionSets.get(p.id)!;
+        const hits = values.filter((v) => rSet.has(normForPack(v, p.id))).length;
+        if (hits > best.hits) best = { id: p.id, hits, distinct: values.length };
+      }
+    }
+    return best;
+  };
 
   for (const c of mapCards) {
     if (c.chartConfig.geoMap && packs.some((p) => p.id === c.chartConfig.geoMap)) {
       neededIds.add(c.chartConfig.geoMap);
       continue;
     }
-    // Auto-match best pack from rows
-    const textCols = c.columns.filter((col) => !/(INT|DOUBLE|FLOAT|DECIMAL|NUMERIC)/i.test(col.type)).map((col) => col.name);
-    let bestId = '';
-    let bestHits = 0;
-    for (const p of packs) {
-      const rSet = new Set(p.regions.map((r) => normForPack(r, p.id)));
-      for (const tc of textCols) {
-        const hits = c.rows.filter((r) => rSet.has(normForPack(String(r[tc] ?? ''), p.id))).length;
-        if (hits > bestHits) {
-          bestHits = hits;
-          bestId = p.id;
-        }
-      }
-    }
-    if (bestId) neededIds.add(bestId);
+    const best = bestPackFor(c);
+    if (best.id) neededIds.add(best.id);
+  }
+  // Other visuals: only clear geographic columns (2+ values, at least half of them regions of one pack), so a
+  // stray word like "Victoria" in a product list does not pull in a map. At most 8 packs per export.
+  for (const c of otherCards) {
+    if (neededIds.size >= 8) break;
+    const best = bestPackFor(c);
+    if (best.id && best.hits >= 2 && best.hits / best.distinct >= 0.5) neededIds.add(best.id);
   }
 
   const out: Record<string, unknown> = {};
@@ -401,7 +466,8 @@ export async function generateOfflineInteractiveHtml(
     }
   }
 
-  const geoMaps = collectInlineGeoMaps(cardData);
+  const { geoCities, packIds: cityPackIds } = collectInlineCities(cardData);
+  const geoMaps = collectInlineGeoMaps(cardData, cityPackIds);
 
   const bundle: OfflineDashboardBundle = {
     exportedAt: new Date().toISOString(),
@@ -419,6 +485,7 @@ export async function generateOfflineInteractiveHtml(
     palettes: COLOR_PALETTES,
     questions: store.data.questions.filter((q) => dashboard.pages.some((p) => p.cards.some((c) => c.questionId === q.id)) && q.workspaceId === workspaceId),
     geoManifest: geoManifestFor(Object.keys(geoMaps)),
+    geoCities,
     sqlData
   };
 

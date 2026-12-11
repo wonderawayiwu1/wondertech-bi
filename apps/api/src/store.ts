@@ -908,6 +908,27 @@ class MetadataStore {
         if (this.state.users.length === 0 && !this.state.bootstrapCompleted && process.env.NODE_ENV !== 'production') {
           this.state.users = defaults.users;
         }
+        // Visuals pinned onto a landing ("Home") page were saved but never shown (landing pages only render
+        // navigation tiles). Move them to the dashboard's first visible page, or a new "Pinned Visuals" page.
+        let rescued = 0;
+        for (const dash of this.state.dashboards) {
+          for (const page of dash.pages || []) {
+            if (page.kind !== 'landing' || !(page.cards || []).length) continue;
+            let target = dash.pages.find((p) => p.kind !== 'landing');
+            if (!target) {
+              target = { id: newId('page'), name: 'Pinned Visuals', kind: 'report', slicers: [], whatIfParams: [], cards: [] };
+              dash.pages.push(target);
+            }
+            const bottom = (target.cards || []).reduce((m, c) => Math.max(m, (c.y || 0) + (c.h || 4)), 0);
+            target.cards = [...(target.cards || []), ...page.cards.map((c, i) => ({ ...c, x: 0, y: bottom + i * (c.h || 4) }))];
+            rescued += page.cards.length;
+            page.cards = [];
+          }
+        }
+        if (rescued > 0) {
+          console.log(`Moved ${rescued} pinned visual(s) from dashboard Home pages to a visible page.`);
+          this.save();
+        }
         // Warn if plaintext credentials remain on disk without SECRETS_ENCRYPTION_KEY
         const plaintextCount = collectMetadataSecretFields(this.state as unknown as Record<string, unknown>).filter(
           (f) => {

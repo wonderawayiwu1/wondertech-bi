@@ -14,6 +14,7 @@ import {
   Trash2,
   RotateCcw,
   FileText,
+  Wand2,
   Loader2,
   Save
 } from 'lucide-react';
@@ -23,6 +24,7 @@ import { swalConfirm, swalToast } from '../lib/swal';
 import { VisualRenderer } from '../visuals/VisualRenderer';
 import { GovernedAutopilotPanel } from '../components/GovernedAutopilotPanel';
 import { MarkdownView, renderInline } from '../components/MarkdownView';
+import { isPlainEnter } from '../lib/chatKeyboard';
 
 interface AgentAutopilotPageProps {
   workspaceId: string;
@@ -63,6 +65,79 @@ export const AgentAutopilotPage: React.FC<AgentAutopilotPageProps> = ({
   const [autopilotMode, setAutopilotMode] = useState<'dashboard' | 'governed'>('dashboard');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  // Issues found by Autopilot (or typed by the user) fixed before the dashboard is built.
+  const [fixBusy, setFixBusy] = useState<string | null>(null);
+  const [customIssue, setCustomIssue] = useState('');
+  const [fixResults, setFixResults] = useState<{ issue: string; ok: boolean; explanation: string; sql?: string; undone?: boolean }[]>([]);
+  /** Notes that describe a problem (not purely informational ones such as the chosen current year). */
+  const isFixableNote = (n: string) =>
+    !/^(Time intelligence|Grouped "|Mapped "|Skipped AI planning|AI brief quoted|AI narrative quoted|Moved \d+)/i.test(n) &&
+    /(warning|none is|duplicate|missing|null|invalid|mismatch|not found|could not|inconsistent|negative|outlier|unparse|text|fan-?out|many-to-many|no order\/sales|failed)/i.test(n);
+
+  /** Plain-English meaning of an Autopilot note and what the user can do about it. */
+  const noteHelp = (n: string): string | null => {
+    const tm = n.match(/current year = (\d{4}), previous year = (\d{4})/);
+    if (tm) return `Information only. Your brief asks for a current-year vs previous-year comparison, so the "CY" KPI cards show ${tm[1]} (the latest year in the data) with the change vs ${tm[2]}. To compare other years, name them in the brief (e.g. "compare ${Number(tm[2])} with ${Number(tm[2]) - 1}") and run again.`;
+    if (/AI brief quoted figures not found|AI narrative quoted figures not found/i.test(n))
+      return 'Safety check, nothing is wrong with your data. The AI-written summary quoted a number that is not in any verified result, so that text was replaced by a summary written only from verified figures. Every number you see comes from your data.';
+    if (/AI brief was incomplete/i.test(n)) return 'The AI-written summary was missing parts, so the summary was written from verified figures instead. Nothing is wrong with your data.';
+    if (/^Grouped "/.test(n)) return 'Information only: long category lists were grouped so the chart stays readable. The ungrouped column is still available for slicers and tables.';
+    if (/^Mapped "/.test(n)) return 'Information only: location names were placed on the map shown. Locations not on the map are still counted in every total.';
+    if (/many-to-many|would duplicate rows/i.test(n)) return 'These joins would count rows more than once, so they were switched off to keep totals correct. Use Fix with AI (or Data Studio) if the tables should link by a different column.';
+    if (/AI quota|could not plan/i.test(n)) return 'The AI provider could not plan this part (quota or outage). Run again later, or the built-in planner covers it.';
+    return null;
+  };
+  const isInfoNote = (n: string) => /^(Time intelligence|AI brief quoted|AI narrative quoted|AI brief was incomplete|Grouped "|Mapped ")/i.test(n);
+
+  const fixIssue = async (issue: string) => {
+    setFixBusy(issue);
+    try {
+      const res = await apiFetch<{ ok: boolean; explanation: string; executedSql?: string }>(`/api/v1/workspaces/${workspaceId}/prep/ai-transform`, {
+        method: 'POST',
+        body: JSON.stringify({
+          prompt: `Fix this data issue so the dashboard figures are correct, changing only what is needed and keeping every valid row: ${issue}`
+        })
+      });
+      setFixResults((prev) => [...prev, { issue, ok: res.ok !== false, explanation: res.explanation, sql: res.executedSql }]);
+      if (issue === customIssue.trim()) setCustomIssue('');
+    } catch (err) {
+      setFixResults((prev) => [...prev, { issue, ok: false, explanation: err instanceof Error ? err.message : 'The AI could not fix this issue.' }]);
+    } finally {
+      setFixBusy(null);
+    }
+  };
+
+  const undoFix = async (i: number) => {
+    try {
+      await apiFetch(`/api/v1/workspaces/${workspaceId}/prep/undo`, { method: 'POST', body: JSON.stringify({}) });
+      setFixResults((prev) => prev.map((r, j) => (j === i ? { ...r, undone: true } : r)));
+    } catch (err) {
+      swalToast(err instanceof Error ? err.message : 'Undo failed', 'error');
+    }
+  };
+
+  /** Start the pipeline again on the corrected data, with the same brief. */
+  const rerunWithFixes = async () => {
+    if (!session) return;
+    const keepBrief = session.clientBrief || brief;
+    try {
+      await apiFetch(`/api/v1/workspaces/${workspaceId}/agent/sessions/${session.id}`, { method: 'DELETE' });
+    } catch {
+      // ignore
+    }
+    setSession(null);
+    setFixResults([]);
+    setBrief(keepBrief);
+    setBusy(true);
+    try {
+      const s = await apiFetch<AgentSession>(`/api/v1/workspaces/${workspaceId}/agent/start`, { method: 'POST', body: JSON.stringify({ clientBrief: keepBrief }) });
+      setSession(s);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to restart autopilot');
+    } finally {
+      setBusy(false);
+    }
+  };
   const [generating, setGenerating] = useState(false);
   // Long markdown briefs read as a formatted document; "Edit" switches back to the raw text box.
   const [briefView, setBriefView] = useState<'edit' | 'preview'>('edit');
@@ -352,13 +427,83 @@ export const AgentAutopilotPage: React.FC<AgentAutopilotPageProps> = ({
         </div>
       )}
 
-      {session?.notes && session.notes.length > 0 && (
-        <div className="px-4 py-3 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 text-xs text-amber-800 dark:text-amber-200 space-y-1">
-          {session.notes.map((n, i) => (
-            <div key={i} className="flex items-center gap-2">
-              <Info className="w-4 h-4 shrink-0" /> {n}
+      {session && ((session.notes?.length || 0) > 0 || session.stage < 5) && (
+        <div className="px-4 py-3 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 text-xs text-amber-800 dark:text-amber-200 space-y-2">
+          {(session.notes || []).map((n, i) => (
+            <div key={i} className={`flex items-start gap-2 ${isInfoNote(n) ? 'text-slate-600 dark:text-slate-300' : ''}`}>
+              <Info className={`w-4 h-4 shrink-0 mt-0.5 ${isInfoNote(n) ? 'text-sky-500' : ''}`} />
+              <span className="flex-1">
+                {isInfoNote(n) && <span className="mr-1 px-1.5 py-px rounded bg-sky-100 dark:bg-sky-500/15 text-sky-700 dark:text-sky-300 text-[10px] font-bold uppercase">Info</span>}
+                {n}
+                {noteHelp(n) && (
+                  <details className="mt-0.5">
+                    <summary className="cursor-pointer text-[11px] font-semibold opacity-80">What does this mean?</summary>
+                    <div className="mt-0.5 text-[11px] leading-relaxed opacity-90">{noteHelp(n)}</div>
+                  </details>
+                )}
+              </span>
+              {isFixableNote(n) && session.stage < 5 && (
+                <button
+                  type="button"
+                  disabled={Boolean(fixBusy)}
+                  onClick={() => fixIssue(n)}
+                  title="Ask the AI to correct the data, columns or measures behind this issue (recorded in Data Prep history; Undo available)"
+                  className="shrink-0 px-2 py-0.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                >
+                  {fixBusy === n ? <Loader2 className="w-3 h-3 animate-spin" /> : <Wand2 className="w-3 h-3" />} Fix with AI
+                </button>
+              )}
             </div>
           ))}
+          {/* Any other issue: paste a warning or describe a problem; it is fixed before the dashboard is built. */}
+          {session.stage < 5 && (<div className="flex flex-wrap items-center gap-2 pt-1 border-t border-amber-200/70 dark:border-amber-500/20">
+            <input
+              value={customIssue}
+              onChange={(e) => setCustomIssue(e.target.value)}
+              onKeyDown={(e) => isPlainEnter(e) && customIssue.trim() && !fixBusy && fixIssue(customIssue.trim())}
+              placeholder="Paste a warning or describe an issue to fix before building (e.g. 'order_id has duplicates', 'discount stored as text')"
+              className="flex-1 min-w-[260px] px-2.5 py-1.5 rounded-lg bg-white dark:bg-slate-900 border border-amber-200 dark:border-amber-500/30 text-xs text-slate-800 dark:text-slate-100 focus:outline-none focus:border-amber-500"
+            />
+            <button
+              type="button"
+              disabled={Boolean(fixBusy) || !customIssue.trim()}
+              onClick={() => fixIssue(customIssue.trim())}
+              className="px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+            >
+              {fixBusy === customIssue.trim() && fixBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Wand2 className="w-3 h-3" />} Fix before building
+            </button>
+          </div>)}
+          {fixResults.map((r, i) => (
+            <div key={i} className={`rounded-lg border px-2.5 py-2 ${r.ok ? 'bg-emerald-50 dark:bg-emerald-500/10 border-emerald-200 dark:border-emerald-500/30 text-emerald-800 dark:text-emerald-200' : 'bg-rose-50 dark:bg-rose-500/10 border-rose-200 dark:border-rose-500/30 text-rose-800 dark:text-rose-200'}`}>
+              <div className="font-bold">{r.ok ? 'Fixed' : 'Not fixed'}: <span className="font-normal">{r.issue}</span></div>
+              <div className="mt-0.5">{r.explanation}</div>
+              {r.sql && (
+                <details className="mt-1">
+                  <summary className="cursor-pointer text-[11px] opacity-80">SQL that was run</summary>
+                  <pre className="mt-1 p-2 rounded bg-white/70 dark:bg-slate-950 font-mono text-[10.5px] whitespace-pre-wrap">{r.sql}</pre>
+                </details>
+              )}
+              {r.ok && !r.undone && (
+                <button type="button" onClick={() => undoFix(i)} className="mt-1 text-[11px] font-bold underline cursor-pointer">
+                  Undo this fix
+                </button>
+              )}
+              {r.undone && <div className="mt-1 text-[11px] font-bold">Undone.</div>}
+            </div>
+          ))}
+          {fixResults.some((r) => r.ok && !r.undone) && (
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <span className="text-[11px]">The data changed. Re-run Autopilot so the audit, model and dashboard use the corrected data.</span>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={rerunWithFixes}
+                className="px-2.5 py-1 rounded-lg bg-[#509EE3] hover:bg-[#3d8bd0] text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+              >
+                <RotateCcw className="w-3 h-3" /> Re-run Autopilot with fixed data
+              </button>
+            </div>
+          )}
         </div>
       )}
 

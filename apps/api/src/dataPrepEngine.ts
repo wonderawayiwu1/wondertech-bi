@@ -1142,6 +1142,15 @@ export async function auditTableHealth(workspaceId: string, table: TableSchema, 
               `SELECT COUNT(*) AS c FROM ${qt} WHERE ${qc} IS NOT NULL AND LOWER(TRIM(CAST(${qc} AS VARCHAR))) NOT IN (${DISGUISED_NULL_SQL_LIST}) AND NOT regexp_matches(TRIM(CAST(${qc} AS VARCHAR)), '^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$')`
             );
             const badCnt = Number(badEmailRes.rows[0]?.c ?? 0);
+            // The exact invalid values, so the fix changes those cells only (a trim/lowercase would not make
+            // "not-an-email" valid, and a preview would show nothing changing).
+            const badValsRes = badCnt > 0 && badCnt <= 5000
+              ? await runRawSql(
+                  workspaceId,
+                  `SELECT DISTINCT TRIM(CAST(${qc} AS VARCHAR)) AS v FROM ${qt} WHERE ${qc} IS NOT NULL AND LOWER(TRIM(CAST(${qc} AS VARCHAR))) NOT IN (${DISGUISED_NULL_SQL_LIST}) AND NOT regexp_matches(TRIM(CAST(${qc} AS VARCHAR)), '^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$') LIMIT 500`
+                )
+              : null;
+            const badVals = (badValsRes?.rows || []).map((r) => String(r.v));
             if (badCnt > 0) {
               dims.validity -= Math.min(20, Math.max(5, roundPct(badCnt, totalRows)));
               findings.push({
@@ -1156,8 +1165,16 @@ export async function auditTableHealth(workspaceId: string, table: TableSchema, 
                 affectedRows: badCnt,
                 affectedPct: roundPct(badCnt, totalRows),
                 autoSafe: false,
-                recommendedAction: `Trim & lowercase "${col.name}" or filter invalid emails`,
-                recommendedOp: { type: 'clean_text', table: table.name, column: col.name, trim: true, caseMode: 'lower' }
+                sampleValues: badVals.slice(0, 5),
+                recommendedAction: badVals.length
+                  ? `Set the ${badCnt.toLocaleString()} invalid email(s) in "${col.name}" to empty (rows are kept)`
+                  : `Review invalid emails in "${col.name}"`,
+                recommendedOp: badVals.length
+                  ? { type: 'normalize_nulls', table: table.name, column: col.name, includeAmbiguous: true, onlyValues: badVals }
+                  : undefined,
+                alternativeFixes: [
+                  { label: 'Trim & lowercase only', description: `Fixes spacing / capitals; invalid addresses stay invalid`, autoSafe: false, op: { type: 'clean_text', table: table.name, column: col.name, trim: true, caseMode: 'lower' } }
+                ]
               });
             }
           }
@@ -3012,6 +3029,73 @@ export async function previewPrepTransform(
       }
     }
 
+    // Exact cell-level Before -> After for fixes that keep every row: the same row compared before and after,
+    // over every column both versions share, so the preview shows the real values that change (not the first
+    // rows of the table, which are usually untouched). Very large tables compare their first 500,000 rows.
+    let cellChanges: { row: number; column: string; before: unknown; after: unknown }[] | undefined;
+    let changedByColumn: { column: string; count: number }[] | undefined;
+    let changedRows: number | undefined;
+    let comparedRows: number | undefined;
+    const addedColumns = afterSampleRes.columns.map((c) => c.name).filter((n) => !beforeSchema.columns.some((b) => b.name === n));
+    if (rowsAfter === beforeSchema.rowCount) {
+      try {
+        const shared = beforeSchema.columns.map((c) => c.name).filter((n) => afterColNames.has(n)).slice(0, 80);
+        if (shared.length > 0) {
+          const window = Math.min(beforeSchema.rowCount, 500_000);
+          const differs = (n: string) => `CAST(_b.${quoteIdent(n)} AS VARCHAR) IS DISTINCT FROM CAST(_a.${quoteIdent(n)} AS VARCHAR)`;
+          const pair = `WITH _b AS (SELECT *, ROW_NUMBER() OVER () AS _wt_rn FROM main.${quoteIdent(sourceTable)} LIMIT ${window}),
+                            _a AS (SELECT *, ROW_NUMBER() OVER () AS _wt_rn FROM ${tmpRef} LIMIT ${window})`;
+          const countsRes = await runRawSql(
+            workspaceId,
+            `${pair} SELECT COUNT(*) FILTER (WHERE ${shared.map(differs).join(' OR ')}) AS _rows, ${shared
+              .map((n, i) => `COUNT(*) FILTER (WHERE ${differs(n)}) AS n_${i}`)
+              .join(', ')} FROM _b JOIN _a USING (_wt_rn)`
+          );
+          const cr = countsRes.rows[0] || {};
+          changedRows = Number(cr._rows ?? 0);
+          comparedRows = window;
+          changedByColumn = shared.map((n, i) => ({ column: n, count: Number(cr[`n_${i}`] ?? 0) })).filter((x) => x.count > 0);
+          const changedCols = changedByColumn.map((x) => x.column).slice(0, 12);
+          if (changedCols.length > 0) {
+            const diffRes = await runRawSql(
+              workspaceId,
+              `${pair} SELECT _wt_rn, ${changedCols
+                .map((n, i) => `CAST(_b.${quoteIdent(n)} AS VARCHAR) AS b_${i}, CAST(_a.${quoteIdent(n)} AS VARCHAR) AS a_${i}`)
+                .join(', ')} FROM _b JOIN _a USING (_wt_rn) WHERE ${changedCols.map(differs).join(' OR ')} ORDER BY _wt_rn LIMIT 40`
+            );
+            cellChanges = [];
+            for (const r of diffRes.rows) {
+              changedCols.forEach((n, i) => {
+                const b = r[`b_${i}`] ?? null;
+                const a = r[`a_${i}`] ?? null;
+                if (b !== a) cellChanges!.push({ row: Number(r._wt_rn), column: n, before: b, after: a });
+              });
+            }
+            // The side-by-side tables show those same rows, changed columns first.
+            const rnList = [...new Set(cellChanges.map((c) => c.row))].slice(0, 15).join(', ');
+            if (rnList) {
+              const order = [...changedCols, ...afterSampleRes.columns.map((c) => c.name).filter((n) => !changedCols.includes(n))];
+              const pick = (alias: string) => order.filter((n) => alias === '_a' || beforeSchema.columns.some((b) => b.name === n)).map(quoteIdent).join(', ');
+              const bRows = await runRawSql(workspaceId, `WITH _b AS (SELECT *, ROW_NUMBER() OVER () AS _wt_rn FROM main.${quoteIdent(sourceTable)}) SELECT ${pick('_b')} FROM _b WHERE _wt_rn IN (${rnList}) ORDER BY _wt_rn`);
+              const aRows = await runRawSql(workspaceId, `WITH _a AS (SELECT *, ROW_NUMBER() OVER () AS _wt_rn FROM ${tmpRef}) SELECT ${pick('_a')} FROM _a WHERE _wt_rn IN (${rnList}) ORDER BY _wt_rn`);
+              if (bRows.rows.length && aRows.rows.length) {
+                sampleBefore = bRows.rows;
+                sampleAfter = aRows.rows;
+              }
+            }
+          }
+        }
+      } catch {
+        // keep the row-level samples
+      }
+    }
+    // Columns for the side-by-side tables: changed and added columns first, then the rest.
+    const frontCols = [...(changedByColumn || []).map((x) => x.column), ...addedColumns];
+    const orderedColumns = [
+      ...afterSampleRes.columns.filter((c) => frontCols.includes(c.name)).sort((x, y) => frontCols.indexOf(x.name) - frontCols.indexOf(y.name)),
+      ...afterSampleRes.columns.filter((c) => !frontCols.includes(c.name))
+    ];
+
     const whatItWillDo = describePrepOperation(op, beforeSchema.rowCount, rowsAfter);
 
     return {
@@ -3031,8 +3115,13 @@ export async function previewPrepTransform(
       sampleBefore,
       sampleAfter,
       removedSample,
-      columns: afterSampleRes.columns,
-      executionMs: Math.round(performance.now() - started)
+      columns: orderedColumns,
+      executionMs: Math.round(performance.now() - started),
+      cellChanges,
+      changedByColumn,
+      changedRows,
+      comparedRows,
+      addedColumns
     };
   } finally {
     await executeStatement(workspaceId, `DROP TABLE IF EXISTS ${tmpRef}`).catch(() => undefined);
@@ -3230,22 +3319,52 @@ export async function inspectFindingRows(
       break;
   }
 
+  // Per-row description of the exact problem where it is not visible on screen (spaces, tabs, line breaks).
+  let issueExpr = '';
+  if (qc && detector === 'dirty_whitespace_control') {
+    const v = `CAST(${qc} AS VARCHAR)`;
+    issueExpr = `concat_ws(', ',
+      CASE WHEN regexp_matches(${v}, '^[ \\t\\r\\n]') THEN 'leading space' END,
+      CASE WHEN regexp_matches(${v}, '[ \\t\\r\\n]$') THEN 'trailing space' END,
+      CASE WHEN regexp_matches(${v}, '\\S  +\\S') THEN 'double space' END,
+      CASE WHEN contains(${v}, chr(9)) THEN 'tab' END,
+      CASE WHEN regexp_matches(${v}, '[\\r\\n]') THEN 'line break' END,
+      CASE WHEN contains(${v}, chr(160)) THEN 'non-breaking space' END,
+      CASE WHEN regexp_matches(${v}, '[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F]') THEN 'control character' END)`;
+  }
+  const issueCol = issueExpr ? '_issue' : undefined;
+  // The column the finding is about comes first, so it is never scrolled out of view.
+  const front = qc ? `${qc}${issueExpr ? `, ${issueExpr} AS _issue` : ''}, * EXCLUDE (${qc})` : '*';
   const inspectSql = customSelectSql
-    ? customSelectSql
+    ? qc
+      ? `SELECT ${front} FROM (${customSelectSql}) _wt_s`
+      : customSelectSql
     : whereSql
-      ? `SELECT * FROM ${qt} WHERE ${whereSql} LIMIT ${limit}`
-      : `SELECT * FROM ${qt} LIMIT ${limit}`;
+      ? `SELECT ${front} FROM ${qt} WHERE ${whereSql} LIMIT ${limit}`
+      : `SELECT ${front} FROM ${qt} LIMIT ${limit}`;
 
   const res = await runRawSql(workspaceId, inspectSql, { maxRows: limit });
+  // The real number of affected rows, not the size of the sample shown.
+  let totalAffected = res.rowCount;
+  if (whereSql) {
+    try {
+      const c = await runRawSql(workspaceId, `SELECT COUNT(*) AS n FROM ${qt} WHERE ${whereSql}`);
+      totalAffected = Number(c.rows[0]?.n ?? res.rowCount);
+    } catch {
+      // keep the sample size
+    }
+  }
   return {
     ok: true,
     tableName,
     columnName,
     detector,
-    totalAffected: res.rowCount,
+    totalAffected,
+    shownRows: res.rows.length,
     rows: res.rows,
     columns: res.columns,
     highlightColumn: columnName,
+    issueColumn: issueCol,
     inspectSql,
     note: note || `Showing sample rows from "${tableName}".`
   };
@@ -3315,6 +3434,12 @@ export function describePrepOperation(
       return `Grouped "${op.table}" by "${op.keys.join(', ')}", ${stratText}, and removed ${removed.toLocaleString()} extra duplicate row(s) (${rowsBefore.toLocaleString()} → ${rowsAfter.toLocaleString()} rows).${qNote}`;
     }
     case 'normalize_nulls':
+      if (op.onlyValues && op.onlyValues.length > 0) {
+        return `Set ${op.onlyValues.length.toLocaleString()} listed value(s)${op.column ? ` in "${op.column}"` : ''} (e.g. ${op.onlyValues
+          .slice(0, 3)
+          .map((v) => `"${v}"`)
+          .join(', ')}) to ${op.replaceWith ? `'${op.replaceWith}'` : 'empty (NULL)'}, plus placeholder text such as 'N/A'. All ${rowsAfter.toLocaleString()} rows were kept.`;
+      }
       return `Converted disguised placeholder strings ('', 'N/A', 'null', '-', 'TBD') and numeric/date sentinels (-999, 1900-01-01)${op.column ? ` in "${op.column}"` : ''} into ${op.replaceWith ? `'${op.replaceWith}'` : 'true SQL NULL'}. All ${rowsAfter.toLocaleString()} rows were kept.`;
     case 'fill_null':
       return `Filled missing (NULL) cells in "${op.column}" with "${op.fillValue}" while preserving the column's native data type. All ${rowsAfter.toLocaleString()} rows were kept.`;
